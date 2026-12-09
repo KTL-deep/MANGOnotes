@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
+import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
@@ -39,7 +40,6 @@ class Library extends ChangeNotifier {
     'duplicate',
     'popout',
     'fullscreen',
-    'hide_keyboard',
   ];
   static const List<String> defaultToolbarIds = [
     'table',
@@ -47,7 +47,6 @@ class Library extends ChangeNotifier {
     'checklist',
     'attach',
     'draw',
-    'hide_keyboard',
   ];
 
   final db = NoteDatabase();
@@ -76,10 +75,14 @@ class Library extends ChangeNotifier {
   bool quickNoteResumeLast = true;
   String quickNoteHotCorner = 'off';
   String quickNoteHotkey = 'Ctrl+Alt+Q';
+  Map<String, String> customShortcuts = {};
   List<String> customDictionary = [];
   List<String> toolbarItems = List<String>.from(defaultToolbarIds);
   bool saving = false;
   bool saveFailed = false;
+  final Set<String> _failedNoteIds = {};
+  final Map<String, ({String? snapshot, Map<String, dynamic> record, bool encrypt, Note note})> _coalescedSaves = {};
+  final Map<String, ({String data, String relPath, int size, String sha256, String mime})> _savedFileCache = {};
   int _pendingSaves = 0;
   Future<void> _queue = Future.value();
   Timer? _timer;
@@ -161,6 +164,7 @@ class Library extends ChangeNotifier {
   Future<void> retrySaving() async {
     await flush();
     saveFailed = false;
+    _failedNoteIds.clear();
     status = '';
     for (final n in notes) {
       changed(n);
@@ -175,6 +179,56 @@ class Library extends ChangeNotifier {
     }
     await flush();
     notifyListeners();
+  }
+
+  String shortcutFor(String actionId) {
+    if (actionId == 'quickNote') return quickNoteHotkey;
+    final custom = customShortcuts[actionId];
+    if (custom != null && custom.isNotEmpty) return custom;
+    return kShortcutSpecs
+            .where((s) => s.id == actionId)
+            .firstOrNull
+            ?.defaultCombo ??
+        '';
+  }
+
+  Future<void> setShortcut(String actionId, String combo) async {
+    if (actionId == 'quickNote') {
+      quickNoteHotkey = combo;
+      customShortcuts['quickNote'] = combo;
+      await db.setting('quickNoteHotkey', combo);
+      await db.setting('shortcuts', jsonEncode(customShortcuts));
+      await syncQuickNoteHostSettings();
+    } else {
+      customShortcuts[actionId] = combo;
+      await db.setting('shortcuts', jsonEncode(customShortcuts));
+    }
+    notifyListeners();
+  }
+
+  Future<void> resetShortcuts() async {
+    customShortcuts.clear();
+    quickNoteHotkey = 'Ctrl+Alt+Q';
+    await db.setting('quickNoteHotkey', quickNoteHotkey);
+    await db.setting('shortcuts', '{}');
+    await syncQuickNoteHostSettings();
+    notifyListeners();
+  }
+
+  void _loadShortcuts(String? raw) {
+    customShortcuts.clear();
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = Map<String, dynamic>.from(jsonDecode(raw));
+      for (final e in decoded.entries) {
+        if (e.value is String && (e.value as String).isNotEmpty) {
+          customShortcuts[e.key] = e.value as String;
+        }
+      }
+      if (customShortcuts.containsKey('quickNote')) {
+        quickNoteHotkey = customShortcuts['quickNote']!;
+      }
+    } catch (_) {}
   }
 
   String noteCount(int n) {
@@ -272,6 +326,7 @@ class Library extends ChangeNotifier {
         (await db.getSetting('quickNoteResumeLast') ?? 'true') != 'false';
     quickNoteHotCorner = await db.getSetting('quickNoteHotCorner') ?? 'off';
     quickNoteHotkey = await db.getSetting('quickNoteHotkey') ?? 'Ctrl+Alt+Q';
+    _loadShortcuts(await db.getSetting('shortcuts'));
     _loadCustomDictionary(await db.getSetting('customDictionary'));
     _loadToolbarSetting(await db.getSetting('toolbarItems'));
 
@@ -333,32 +388,52 @@ class Library extends ChangeNotifier {
         final data = b['data'] as String?;
         if (data != null) {
           final existingId = b['attachmentId'] as String?;
-          final meta = await attachments.saveBase64(
-            noteId: note.id,
-            name: (b['name'] as String?) ?? 'attachment',
-            base64Data: data,
-            existingId: owned.contains(existingId) ? existingId : null,
-          );
-          if (!owned.contains(meta.id)) createdFiles.add(meta.relPath);
-          await db.execute(
-            'INSERT OR REPLACE INTO attachments '
-            '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
-            '${NoteDatabase.quote(meta.id)}, '
-            '${NoteDatabase.quote(meta.noteId)}, '
-            '${NoteDatabase.quote(meta.name)}, '
-            '${NoteDatabase.quote(meta.mime)}, '
-            '${meta.sizeBytes}, '
-            '${NoteDatabase.quote(meta.relPath)}, '
-            '${NoteDatabase.quote(meta.sha256Hex)}, '
-            '${meta.createdAt})',
-          );
-          keepIds.add(meta.id);
-          b['attachmentId'] = meta.id;
-          b['relPath'] = meta.relPath;
-          b['size'] = meta.sizeBytes;
-          b['sha256'] = meta.sha256Hex;
-          b['mime'] = meta.mime;
-          b.remove('data');
+          final cached = existingId != null && owned.contains(existingId)
+              ? _savedFileCache[existingId]
+              : null;
+          if (cached != null && identical(cached.data, data)) {
+            keepIds.add(existingId!);
+            b['attachmentId'] = existingId;
+            b['relPath'] = cached.relPath;
+            b['size'] = cached.size;
+            b['sha256'] = cached.sha256;
+            b['mime'] = cached.mime;
+            b.remove('data');
+          } else {
+            final meta = await attachments.saveBase64(
+              noteId: note.id,
+              name: (b['name'] as String?) ?? 'attachment',
+              base64Data: data,
+              existingId: owned.contains(existingId) ? existingId : null,
+            );
+            if (!owned.contains(meta.id)) createdFiles.add(meta.relPath);
+            await db.execute(
+              'INSERT OR REPLACE INTO attachments '
+              '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
+              '${NoteDatabase.quote(meta.id)}, '
+              '${NoteDatabase.quote(meta.noteId)}, '
+              '${NoteDatabase.quote(meta.name)}, '
+              '${NoteDatabase.quote(meta.mime)}, '
+              '${meta.sizeBytes}, '
+              '${NoteDatabase.quote(meta.relPath)}, '
+              '${NoteDatabase.quote(meta.sha256Hex)}, '
+              '${meta.createdAt})',
+            );
+            _savedFileCache[meta.id] = (
+              data: data,
+              relPath: meta.relPath,
+              size: meta.sizeBytes,
+              sha256: meta.sha256Hex,
+              mime: meta.mime,
+            );
+            keepIds.add(meta.id);
+            b['attachmentId'] = meta.id;
+            b['relPath'] = meta.relPath;
+            b['size'] = meta.sizeBytes;
+            b['sha256'] = meta.sha256Hex;
+            b['mime'] = meta.mime;
+            b.remove('data');
+          }
         } else if (owned.contains(b['attachmentId'])) {
           keepIds.add(b['attachmentId'] as String);
         } else {
@@ -377,6 +452,7 @@ class Library extends ChangeNotifier {
       final id = row.substring(0, sep);
       final rel = row.substring(sep + 1);
       if (!keepIds.contains(id)) {
+        _savedFileCache.remove(id);
         await db.execute(
           'INSERT OR IGNORE INTO attachment_cleanup VALUES '
           '(${NoteDatabase.quote(rel)})',
@@ -455,9 +531,13 @@ class Library extends ChangeNotifier {
 
   Future<void> _removeStoredAttachmentsForNote(String noteId) async {
     final rows = await db.query(
-      'SELECT rel_path FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
+      'SELECT id || "|" || rel_path FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
     );
-    for (final rel in rows) {
+    for (final row in rows) {
+      final sep = row.indexOf('|');
+      if (sep <= 0) continue;
+      _savedFileCache.remove(row.substring(0, sep));
+      final rel = row.substring(sep + 1);
       await db.execute(
         'INSERT OR IGNORE INTO attachment_cleanup VALUES '
         '(${NoteDatabase.quote(rel)})',
@@ -468,7 +548,22 @@ class Library extends ChangeNotifier {
     );
   }
 
-  Future<void> _enqueue(Future<void> Function() action) {
+  static dynamic _cloneJson(dynamic value) {
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final e in value.entries) e.key.toString(): _cloneJson(e.value),
+      };
+    }
+    if (value is List) {
+      return [for (final item in value) _cloneJson(item)];
+    }
+    return value;
+  }
+
+  Future<void> _enqueue(
+    Future<void> Function() action, {
+    bool affectSaveState = true,
+  }) {
     saving = true;
     _pendingSaves++;
     if (!saveFailed) status = '';
@@ -476,8 +571,10 @@ class Library extends ChangeNotifier {
     final result = _queue.then((_) => action());
     _queue = result
         .catchError((Object e) {
-          saveFailed = true;
-          status = e.toString();
+          if (affectSaveState) {
+            saveFailed = true;
+            status = e.toString();
+          }
         })
         .whenComplete(() {
           saving = --_pendingSaves > 0;
@@ -490,37 +587,65 @@ class Library extends ChangeNotifier {
 
   void changed(Note note) {
     note.updated = DateTime.now().millisecondsSinceEpoch;
-    // Snapshot synchronously: later edits cannot change an in-flight save.
-    final snapshot = jsonEncode(note.content());
-    final record = jsonDecode(jsonEncode(note.json())) as Map<String, dynamic>;
+    // Snapshot structurally without re-encoding huge base64 payloads on every keystroke.
     final encrypt = note.locked && unlocked.contains(note.id);
+    final snapshot = encrypt ? jsonEncode(note.content()) : null;
+    final record = _cloneJson(note.json()) as Map<String, dynamic>;
+    final alreadyQueued = _coalescedSaves.containsKey(note.id);
+    _coalescedSaves[note.id] = (
+      snapshot: snapshot,
+      record: record,
+      encrypt: encrypt,
+      note: note,
+    );
+    if (alreadyQueued) {
+      notifyListeners();
+      return;
+    }
     _enqueue(() async {
-      Map<String, dynamic> toWrite = record;
-      if (encrypt || (note.locked && record['locked'] == false)) {
-        toWrite = {
-          ...record,
-          'locked': true,
-          'title': '',
-          'tags': '',
-          'blocks': [],
-        };
-        toWrite['cipher'] = note.cipher = await Native.protect(snapshot);
-      } else if (!note.locked && !note.purged) {
-        await _attachmentTransaction((created) async {
-          toWrite = await _prepareRecordForStorage(
-            note,
-            record,
-            created,
-          );
-          await db.put(note.id, 'note', toWrite);
-        });
-        _applyCommittedFiles(note, toWrite);
-        await _finishAttachmentCleanup();
-        await Native.notifyChanged(noteId: note.id);
-        return;
+      final pending = _coalescedSaves.remove(note.id);
+      if (pending == null) return;
+      final target = pending.note;
+      Map<String, dynamic> toWrite = pending.record;
+      try {
+        if (pending.encrypt ||
+            (target.locked && pending.record['locked'] == false)) {
+          toWrite = {
+            ...pending.record,
+            'locked': true,
+            'title': '',
+            'tags': '',
+            'blocks': [],
+          };
+          final plain = pending.snapshot ?? jsonEncode(target.content());
+          toWrite['cipher'] = target.cipher = await Native.protect(plain);
+          await db.put(target.id, 'note', toWrite);
+        } else if (!target.locked && !target.purged) {
+          await _attachmentTransaction((created) async {
+            toWrite = await _prepareRecordForStorage(
+              target,
+              pending.record,
+              created,
+            );
+            await db.put(target.id, 'note', toWrite);
+          });
+          _applyCommittedFiles(target, toWrite);
+          await _finishAttachmentCleanup();
+        } else {
+          await db.put(target.id, 'note', toWrite);
+        }
+        _failedNoteIds.remove(target.id);
+        if (_failedNoteIds.isEmpty && saveFailed) {
+          saveFailed = false;
+          status = '';
+        }
+      } catch (_) {
+        _failedNoteIds.add(target.id);
+        rethrow;
       }
-      await db.put(note.id, 'note', toWrite);
-      await Native.notifyChanged(noteId: note.id);
+      try {
+        await Native.notifyChanged(noteId: target.id);
+      } catch (_) {}
     });
   }
 
@@ -533,7 +658,7 @@ class Library extends ChangeNotifier {
         'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
         '(${NoteDatabase.quote(note.id)}, $now)',
       );
-    });
+    }, affectSaveState: false);
   }
 
   void _loadCustomDictionary(String? raw) {

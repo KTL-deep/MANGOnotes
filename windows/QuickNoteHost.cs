@@ -93,6 +93,8 @@ internal sealed class QuickNoteHost : IDisposable
 
     static Icon CreateTrayIcon()
     {
+        var embedded = Program.LoadAppIcon(SystemInformation.SmallIconSize);
+        if (embedded != null) return embedded;
         using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -186,7 +188,22 @@ internal sealed class QuickNoteHost : IDisposable
                     mods |= ModWin;
                     break;
                 default:
-                    if (Enum.TryParse<Keys>(rawPart, ignoreCase: true, out var parsed))
+                    if (rawPart.Length == 1 && char.IsDigit(rawPart[0]))
+                    {
+                        key = (Keys)((int)Keys.D0 + (rawPart[0] - '0'));
+                    }
+                    else if (rawPart == "\\") key = Keys.Oem5;
+                    else if (rawPart == ",") key = Keys.Oemcomma;
+                    else if (rawPart == ".") key = Keys.OemPeriod;
+                    else if (rawPart == "/") key = Keys.OemQuestion;
+                    else if (rawPart == "-") key = Keys.OemMinus;
+                    else if (rawPart == "=") key = Keys.Oemplus;
+                    else if (rawPart == "[") key = Keys.OemOpenBrackets;
+                    else if (rawPart == "]") key = Keys.Oem6;
+                    else if (rawPart == ";") key = Keys.Oem1;
+                    else if (rawPart == "'") key = Keys.Oem7;
+                    else if (rawPart == "`") key = Keys.Oemtilde;
+                    else if (Enum.TryParse<Keys>(rawPart, ignoreCase: true, out var parsed))
                     {
                         key = parsed;
                     }

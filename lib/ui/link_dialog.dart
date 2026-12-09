@@ -29,7 +29,7 @@ class LinkDialogResult {
   const LinkDialogResult({
     this.removed = false,
     this.isInternal = false,
-    this.displayMode = LinkDisplayMode.inline,
+    this.displayMode = LinkDisplayMode.compact,
     this.displayText = '',
     this.url,
     this.noteId,
@@ -50,7 +50,7 @@ Future<LinkDialogResult?> showLinkDialog({
   String? initialNoteId,
   String? initialSectionId,
   bool initialAutoTitle = true,
-  LinkDisplayMode initialDisplayMode = LinkDisplayMode.inline,
+  LinkDisplayMode initialDisplayMode = LinkDisplayMode.compact,
   bool editing = false,
 }) => showDialog<LinkDialogResult>(
   context: context,
@@ -86,7 +86,7 @@ class _LinkDialog extends StatefulWidget {
     this.initialNoteId,
     this.initialSectionId,
     this.initialAutoTitle = true,
-    this.initialDisplayMode = LinkDisplayMode.inline,
+    this.initialDisplayMode = LinkDisplayMode.compact,
     this.editing = false,
   });
 

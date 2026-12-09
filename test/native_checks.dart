@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../lib/main.dart' as app;
 import '../lib/database.dart';
 import '../lib/data/attachment_store.dart';
+import '../lib/data/image_cache.dart';
 import '../lib/data/smart_folder_rules.dart';
 import '../lib/library.dart';
 import '../lib/models.dart';
@@ -1335,6 +1336,76 @@ void main(List<String> args) async {
     check(
       find.byType(InteractiveViewer).evaluate().isEmpty,
       'Image preview closes back to the editor',
+    );
+    // Verify image block shows clean rounded image with 3-dot menu (no filename tile) and cached provider
+    final imgMenuFinder = find.byKey(ValueKey('img-menu-${imageBlock['id']}'));
+    final p1 = ImageByteCache.providerFor(
+      imageBlock['data'] as String,
+      idHint: imageBlock['id'] as String,
+    );
+    final p2 = ImageByteCache.providerFor(
+      imageBlock['data'] as String,
+      idHint: imageBlock['id'] as String,
+    );
+    check(
+      imgMenuFinder.evaluate().isNotEmpty &&
+          find
+              .descendant(
+                of: find.byKey(ValueKey(imageBlock['id'])),
+                matching: find.text(imageBlock['name'] as String),
+              )
+              .evaluate()
+              .isEmpty &&
+          identical(p1, p2),
+      'Image block renders cleanly without filename bar, exposes 3-dot menu, and reuses cached MemoryImage',
+    );
+    // Verify Done / hide_keyboard toolbar button is removed
+    check(
+      find.byIcon(Icons.keyboard_hide_outlined).evaluate().isEmpty &&
+          !lib.toolbarItems.contains('hide_keyboard'),
+      'Toolbar has no Done (hide_keyboard) button; formatting toggles via Aa',
+    );
+    // Verify bilingual spellcheck does not flag correct Russian under en-US or correct English under ru-RU
+    final ruUnderEn = await Native.spellCheck(
+      'Привет мир это правильный текст',
+      lang: 'en-US',
+    );
+    final enUnderRu = await Native.spellCheck(
+      'Hello world this is valid text',
+      lang: 'ru-RU',
+    );
+    check(
+      ruUnderEn.isEmpty && enUnderRu.isEmpty,
+      'Spellcheck validates Russian and English per-script without false red underlines',
+    );
+    // Verify custom keyboard shortcuts persist across reopening
+    await lib.setShortcut('newNote', 'Ctrl+Shift+M');
+    final shortcutCheck = Library();
+    await shortcutCheck.open(directory: path);
+    check(
+      shortcutCheck.shortcutFor('newNote') == 'Ctrl+Shift+M',
+      'Custom keyboard shortcuts persist in SQLite settings',
+    );
+    shortcutCheck.dispose();
+    await lib.resetShortcuts();
+    // Verify table width resize updates colWidths cleanly
+    final tblState = uiController.state<TableBlockWidgetState>(
+      find.byType(TableBlockWidget).first,
+    );
+    tblState.resizeTableWidth(60);
+    await uiController.pump(const Duration(milliseconds: 80));
+    final resizedWidths = tblState.widget.block['colWidths'] as List?;
+    check(
+      resizedWidths != null &&
+          resizedWidths.isNotEmpty &&
+          (resizedWidths.first as num) > 165,
+      'Table width resize updates persisted column widths',
+    );
+    tblState.resetTableWidths();
+    // Verify default LinkDialogResult displayMode is compact
+    check(
+      const LinkDialogResult().displayMode == LinkDisplayMode.compact,
+      'Links default to compact display mode instead of raw URL text',
     );
     await lib.flush();
     await uiController.pump(const Duration(milliseconds: 350));

@@ -8,8 +8,8 @@ android {
         applicationId = "studio.folio.app"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
     buildTypes {
         getByName("release") {

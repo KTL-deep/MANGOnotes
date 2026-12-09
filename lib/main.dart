@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'data/image_cache.dart';
+import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'editor.dart';
 import 'editor/link_utils.dart';
@@ -51,8 +53,11 @@ void main(List<String> args) async {
     error = e.toString();
   }
   Native.channel.setMessageHandler((message) async {
-    if (message == 'closing') {
+    if (message == 'closing' ||
+        (message != null && message.contains('"event":"closing"'))) {
       await lib.flush();
+      if (lib.saveFailed) await lib.retrySaving();
+      await Native.tryCall('closeReply', {'ready': !lib.saveFailed});
       return lib.saveFailed ? 'failed' : 'ready';
     }
     return '';
@@ -301,12 +306,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     Native.channel.setMessageHandler((message) async {
       if (message == 'closing') {
         await lib.flush();
+        if (lib.saveFailed) await lib.retrySaving();
         return lib.saveFailed ? 'failed' : 'ready';
       }
       if (message != null && message.startsWith('{')) {
         try {
           final data = jsonDecode(message) as Map<String, dynamic>;
           switch (data['event']) {
+            case 'closing':
+              await lib.flush();
+              if (lib.saveFailed) await lib.retrySaving();
+              await Native.tryCall('closeReply', {'ready': !lib.saveFailed});
+              return lib.saveFailed ? 'failed' : 'ready';
             case 'reload':
               await lib.reloadFromDisk(activeNoteId: selected?.id);
               if (mounted && selected != null) {
@@ -1231,56 +1242,191 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  Map<ShortcutActivator, Intent> _buildShortcuts() {
+    final map = <ShortcutActivator, Intent>{
+      const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
+          const _SearchIntent(),
+      const SingleActivator(LogicalKeyboardKey.digit0, control: true):
+          const _FocusMainIntent(),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+          const _NavBackIntent(),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
+          const _NavForwardIntent(),
+      const SingleActivator(LogicalKeyboardKey.f2): const _RenameIntent(),
+      const SingleActivator(LogicalKeyboardKey.f6): const _CyclePaneIntent(),
+      const SingleActivator(LogicalKeyboardKey.escape): const _EscapeIntent(),
+    };
+    void bind(String id, Intent intent) {
+      final act = ShortcutCodec.parse(lib.shortcutFor(id));
+      if (act != null) map[act] = intent;
+    }
+
+    bind('newNote', const _NewIntent());
+    bind('newFolder', const _NewFolderIntent());
+    bind('duplicateNote', const _DuplicateIntent());
+    bind('search', const _SearchIntent());
+    bind('settings', const _SettingsIntent());
+    bind('closeWindow', const _CloseWindowIntent());
+    bind('listView', const _ListViewIntent());
+    bind('galleryView', const _GalleryViewIntent());
+    bind('quickNote', const _QuickNoteIntent());
+    bind('toggleSidebar', const _ToggleSidebarIntent());
+    bind('toggleFullscreen', const _ToggleFullscreenIntent());
+    return map;
+  }
+
+  void _showMovedToTrashSnackBar(Note n) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    final ctrl = messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        content: Text(
+          lib.t(
+            'Moved to Recently Deleted',
+            'Перемещено в недавно удалённые',
+          ),
+        ),
+        action: SnackBarAction(
+          label: lib.t('Undo', 'Отменить'),
+          onPressed: () => lib.restore(n),
+        ),
+      ),
+    );
+    Timer(const Duration(seconds: 2), () {
+      if (mounted) ctrl.close();
+    });
+  }
+
+  Future<String?> _captureShortcutDialog(ShortcutSpec spec) async {
+    String? captured;
+    String? conflictLabel;
+    final focusNode = FocusNode();
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => Focus(
+            focusNode: focusNode,
+            autofocus: true,
+            onKeyEvent: (_, event) {
+              if (event is! KeyDownEvent) return KeyEventResult.ignored;
+              if (event.logicalKey == LogicalKeyboardKey.escape) {
+                Navigator.pop(ctx);
+                return KeyEventResult.handled;
+              }
+              final combo = ShortcutCodec.formatFromEvent(event);
+              if (combo != null) {
+                final existing = kShortcutSpecs
+                    .where(
+                      (s) =>
+                          s.id != spec.id &&
+                          lib.shortcutFor(s.id).toLowerCase() ==
+                              combo.toLowerCase(),
+                    )
+                    .firstOrNull;
+                setDlg(() {
+                  captured = combo;
+                  conflictLabel = existing == null
+                      ? null
+                      : lib.t(existing.en, existing.ru);
+                });
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.handled;
+            },
+            child: AlertDialog(
+              title: Text(lib.t(spec.en, spec.ru)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    lib.t(
+                      'Press a new key combination (e.g. Ctrl+Shift+K or F11):',
+                      'Нажмите новое сочетание клавиш (например, Ctrl+Shift+K или F11):',
+                    ),
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 14,
+                    ),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Theme.of(ctx).colorScheme.primary,
+                      ),
+                    ),
+                    child: Text(
+                      captured ??
+                          (lib.shortcutFor(spec.id).toLowerCase() == 'off'
+                              ? lib.t('Disabled', 'Отключено')
+                              : lib.shortcutFor(spec.id)),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (conflictLabel != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      lib.t(
+                        'Already used by: $conflictLabel',
+                        'Уже используется для: $conflictLabel',
+                      ),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(ctx).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                if (spec.isGlobal)
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, 'off'),
+                    child: Text(lib.t('Disable', 'Отключить')),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, spec.defaultCombo),
+                  child: Text(lib.t('Default', 'По умолчанию')),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(lib.t('Cancel', 'Отмена')),
+                ),
+                FilledButton(
+                  onPressed: captured == null
+                      ? null
+                      : () => Navigator.pop(ctx, captured),
+                  child: Text(lib.t('Save', 'Сохранить')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      focusNode.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final wide = MediaQuery.sizeOf(context).width >= 1000;
     final medium = MediaQuery.sizeOf(context).width >= 700;
     return Shortcuts(
-      shortcuts: {
-        const SingleActivator(LogicalKeyboardKey.keyN, control: true):
-            const _NewIntent(),
-        const SingleActivator(
-          LogicalKeyboardKey.keyN,
-          control: true,
-          shift: true,
-        ): const _NewFolderIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyD, control: true):
-            const _DuplicateIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-            const _SearchIntent(),
-        const SingleActivator(
-          LogicalKeyboardKey.keyF,
-          control: true,
-          shift: true,
-        ): const _SearchIntent(),
-        const SingleActivator(LogicalKeyboardKey.comma, control: true):
-            const _SettingsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyW, control: true):
-            const _CloseWindowIntent(),
-        const SingleActivator(LogicalKeyboardKey.digit0, control: true):
-            const _FocusMainIntent(),
-        const SingleActivator(LogicalKeyboardKey.digit1, control: true):
-            const _ListViewIntent(),
-        const SingleActivator(LogicalKeyboardKey.digit2, control: true):
-            const _GalleryViewIntent(),
-        const SingleActivator(
-          LogicalKeyboardKey.keyQ,
-          control: true,
-          alt: true,
-        ): const _QuickNoteIntent(),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
-            const _NavBackIntent(),
-        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
-            const _NavForwardIntent(),
-        const SingleActivator(LogicalKeyboardKey.backslash, control: true):
-            const _ToggleSidebarIntent(),
-        const SingleActivator(LogicalKeyboardKey.f11):
-            const _ToggleFullscreenIntent(),
-        const SingleActivator(LogicalKeyboardKey.f2): const _RenameIntent(),
-        const SingleActivator(LogicalKeyboardKey.f6): const _CyclePaneIntent(),
-        const SingleActivator(LogicalKeyboardKey.escape): const _EscapeIntent(),
-      },
+      shortcuts: _buildShortcuts(),
       child: Actions(
         actions: {
           _NewIntent: CallbackAction<_NewIntent>(
@@ -2453,6 +2599,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         setState(() {
           if (selected?.id == n.id) selected = null;
         });
+        _showMovedToTrashSnackBar(n);
       case 'restore':
         lib.restore(n);
     }
@@ -2835,20 +2982,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     selectedIds.remove(n.id);
                                     if (selected?.id == n.id) selected = null;
                                   });
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        lib.t(
-                                          'Moved to Recently Deleted',
-                                          'Перемещено в недавно удалённые',
-                                        ),
-                                      ),
-                                      action: SnackBarAction(
-                                        label: lib.t('Undo', 'Отменить'),
-                                        onPressed: () => lib.restore(n),
-                                      ),
-                                    ),
-                                  );
+                                  _showMovedToTrashSnackBar(n);
                                 },
                                 child: noteCard(n, notes),
                               ),
@@ -3164,8 +3298,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     padding: const EdgeInsets.only(left: 12),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(8),
-                      child: Image.memory(
-                        base64Decode(image['data']),
+                      child: Image(
+                        image: ImageByteCache.providerFor(
+                          image['data'] as String,
+                          idHint: (image['sha256'] ??
+                                  image['attachmentId'] ??
+                                  image['id'])
+                              ?.toString(),
+                        ),
+                        gaplessPlayback: true,
                         width: 54,
                         height: 54,
                         fit: BoxFit.cover,
@@ -3299,6 +3440,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   onPressed: () {
                     lib.trash(n);
                     setState(() => selected = null);
+                    _showMovedToTrashSnackBar(n);
                   },
                   icon: const Icon(Icons.delete_outline, size: 20),
                 ),
@@ -3669,108 +3811,57 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       },
                     ),
                     const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: const [
-                              'Ctrl+Alt+Q',
-                              'Ctrl+Shift+Q',
-                              'Alt+Shift+Q',
-                              'off',
-                            ].contains(lib.quickNoteHotkey)
-                                ? lib.quickNoteHotkey
-                                : 'Ctrl+Alt+Q',
-                            decoration: InputDecoration(
-                              labelText: lib.t(
-                                'Global hotkey',
-                                'Глобальная клавиша',
-                              ),
-                              isDense: true,
-                            ),
-                            items: [
-                              const DropdownMenuItem(
-                                value: 'Ctrl+Alt+Q',
-                                child: Text('Ctrl+Alt+Q'),
-                              ),
-                              const DropdownMenuItem(
-                                value: 'Ctrl+Shift+Q',
-                                child: Text('Ctrl+Shift+Q'),
-                              ),
-                              const DropdownMenuItem(
-                                value: 'Alt+Shift+Q',
-                                child: Text('Alt+Shift+Q'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'off',
-                                child: Text(lib.t('Disabled', 'Отключено')),
-                              ),
-                            ],
-                            onChanged: (v) async {
-                              if (v != null) {
-                                await lib.preference('quickNoteHotkey', v);
-                                await lib.syncQuickNoteHostSettings();
-                                update(() {});
-                              }
-                            },
+                    DropdownButtonFormField<String>(
+                      initialValue: const [
+                        'off',
+                        'bottomRight',
+                        'bottomLeft',
+                        'topRight',
+                        'topLeft',
+                      ].contains(lib.quickNoteHotCorner)
+                          ? lib.quickNoteHotCorner
+                          : 'off',
+                      decoration: InputDecoration(
+                        labelText: lib.t('Hot corner', 'Активный угол'),
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: 'off',
+                          child: Text(lib.t('Off', 'Выкл')),
+                        ),
+                        DropdownMenuItem(
+                          value: 'bottomRight',
+                          child: Text(
+                            lib.t('Bottom right', 'Правый нижний'),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: const [
-                              'off',
-                              'bottomRight',
-                              'bottomLeft',
-                              'topRight',
-                              'topLeft',
-                            ].contains(lib.quickNoteHotCorner)
-                                ? lib.quickNoteHotCorner
-                                : 'off',
-                            decoration: InputDecoration(
-                              labelText: lib.t('Hot corner', 'Активный угол'),
-                              isDense: true,
-                            ),
-                            items: [
-                              DropdownMenuItem(
-                                value: 'off',
-                                child: Text(lib.t('Off', 'Выкл')),
-                              ),
-                              DropdownMenuItem(
-                                value: 'bottomRight',
-                                child: Text(
-                                  lib.t('Bottom right', 'Правый нижний'),
-                                ),
-                              ),
-                              DropdownMenuItem(
-                                value: 'bottomLeft',
-                                child: Text(
-                                  lib.t('Bottom left', 'Левый нижний'),
-                                ),
-                              ),
-                              DropdownMenuItem(
-                                value: 'topRight',
-                                child: Text(
-                                  lib.t('Top right', 'Правый верхний'),
-                                ),
-                              ),
-                              DropdownMenuItem(
-                                value: 'topLeft',
-                                child: Text(
-                                  lib.t('Top left', 'Левый верхний'),
-                                ),
-                              ),
-                            ],
-                            onChanged: (v) async {
-                              if (v != null) {
-                                await lib.preference('quickNoteHotCorner', v);
-                                await lib.syncQuickNoteHostSettings();
-                                update(() {});
-                              }
-                            },
+                        DropdownMenuItem(
+                          value: 'bottomLeft',
+                          child: Text(
+                            lib.t('Bottom left', 'Левый нижний'),
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: 'topRight',
+                          child: Text(
+                            lib.t('Top right', 'Правый верхний'),
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: 'topLeft',
+                          child: Text(
+                            lib.t('Top left', 'Левый верхний'),
                           ),
                         ),
                       ],
+                      onChanged: (v) async {
+                        if (v != null) {
+                          await lib.preference('quickNoteHotCorner', v);
+                          await lib.syncQuickNoteHostSettings();
+                          update(() {});
+                        }
+                      },
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -3849,7 +3940,72 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       }
                     },
                   ),
-                  const SizedBox(height: 23),
+                  const SizedBox(height: 17),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          lib.t('Keyboard shortcuts', 'Горячие клавиши'),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          await lib.resetShortcuts();
+                          update(() {});
+                        },
+                        child: Text(
+                          lib.t('Reset defaults', 'Сбросить'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  for (final spec in kShortcutSpecs)
+                    if (!spec.isGlobal || Platform.isWindows)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                lib.t(spec.en, spec.ru),
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                            OutlinedButton(
+                              key: ValueKey('shortcut-btn-${spec.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                              ),
+                              onPressed: () async {
+                                final next = await _captureShortcutDialog(spec);
+                                if (next != null) {
+                                  await lib.setShortcut(spec.id, next);
+                                  update(() {});
+                                }
+                              },
+                              child: Text(
+                                lib.shortcutFor(spec.id).toLowerCase() == 'off'
+                                    ? lib.t('Disabled', 'Отключено')
+                                    : lib.shortcutFor(spec.id),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  const SizedBox(height: 17),
                   const Divider(),
                   const SizedBox(height: 12),
                   Text(

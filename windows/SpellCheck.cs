@@ -82,36 +82,58 @@ internal static class EditorServices
         return false;
     }
 
-    internal static List<object> CheckSpelling(string text, string? preferredLang, HashSet<string> customWords)
+    static bool HasLatin(string text)
     {
-        var results = new List<object>();
-        if (string.IsNullOrWhiteSpace(text)) return results;
-
-        var langs = new List<string>();
-        if (!string.IsNullOrWhiteSpace(preferredLang)) langs.Add(preferredLang);
-        if (HasCyrillic(text))
+        foreach (char ch in text)
         {
-            if (!langs.Contains("ru-RU")) langs.Add("ru-RU");
-            if (!langs.Contains("en-US")) langs.Add("en-US");
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) return true;
         }
-        else
-        {
-            if (!langs.Contains("en-US")) langs.Add("en-US");
-            if (!langs.Contains("ru-RU")) langs.Add("ru-RU");
-        }
+        return false;
+    }
 
-        ISpellChecker? checker = null;
-        foreach (var lang in langs)
+    static bool ShouldSkipWord(string text, int start, int len, string word, HashSet<string> customWords)
+    {
+        if (len <= 1) return true;
+        if (customWords.Contains(word.ToLowerInvariant())) return true;
+        // Skip hashtags (#tag)
+        if (start > 0 && text[start - 1] == '#') return true;
+        // Skip words containing digits, URLs, emails, or paths
+        foreach (char ch in word)
         {
-            checker = CreateChecker(lang);
-            if (checker != null) break;
+            if (char.IsDigit(ch) || ch == '@' || ch == '/' || ch == '\\' || ch == ':' || ch == '_') return true;
         }
-        if (checker == null) return results;
+        if (start > 0 && (text[start - 1] == '@' || text[start - 1] == '/')) return true;
+        // Skip ALL-CAPS acronyms (API, PDF, HTML, SQL)
+        bool hasLetter = false;
+        bool allUpper = true;
+        int internalUpper = 0;
+        for (int i = 0; i < word.Length; i++)
+        {
+            char ch = word[i];
+            if (char.IsLetter(ch))
+            {
+                hasLetter = true;
+                if (!char.IsUpper(ch)) allUpper = false;
+                else if (i > 0) internalUpper++;
+            }
+        }
+        if (!hasLetter || (allUpper && len >= 2)) return true;
+        // Skip CamelCase identifiers (Nextcloud, GitHub, MANGOnotes)
+        if (internalUpper > 0 && !allUpper) return true;
+        return false;
+    }
 
+    static void CollectErrors(
+        ISpellChecker checker,
+        string text,
+        bool expectCyrillic,
+        HashSet<string> customWords,
+        SortedDictionary<int, (int start, int length, string word, List<string> suggestions)> merged)
+    {
         try
         {
             checker.Check(text, out var errors);
-            if (errors == null) return results;
+            if (errors == null) return;
             int guard = 0;
             while (errors.Next(out var err) == 0 && err != null && guard++ < 150)
             {
@@ -119,8 +141,15 @@ internal static class EditorServices
                 err.get_Length(out uint len);
                 err.get_CorrectiveAction(out int action);
                 if (start + len > (uint)text.Length || len == 0) continue;
-                string word = text.Substring((int)start, (int)len);
-                if (customWords.Contains(word.ToLowerInvariant())) continue;
+                int s = (int)start;
+                int l = (int)len;
+                string word = text.Substring(s, l);
+                bool cyr = HasCyrillic(word);
+                bool lat = HasLatin(word);
+                // Only accept errors for the script that matches this dictionary (never flag Russian with en-US or English with ru-RU).
+                if (expectCyrillic && (!cyr || lat)) continue;
+                if (!expectCyrillic && (!lat || cyr)) continue;
+                if (ShouldSkipWord(text, s, l, word, customWords)) continue;
 
                 var suggestions = new List<string>();
                 if (action == 2) // CORRECTIVE_ACTION_REPLACE
@@ -146,18 +175,53 @@ internal static class EditorServices
                     continue;
                 }
 
-                results.Add(new
+                if (!merged.ContainsKey(s))
                 {
-                    start = (int)start,
-                    length = (int)len,
-                    word,
-                    suggestions,
-                });
+                    merged[s] = (s, l, word, suggestions);
+                }
             }
         }
         catch
         {
             // Never crash editing if OS spellcheck COM throws.
+        }
+    }
+
+    internal static List<object> CheckSpelling(string text, string? preferredLang, HashSet<string> customWords)
+    {
+        var results = new List<object>();
+        if (string.IsNullOrWhiteSpace(text)) return results;
+
+        var merged = new SortedDictionary<int, (int start, int length, string word, List<string> suggestions)>();
+        if (HasCyrillic(text))
+        {
+            var ruChecker = CreateChecker("ru-RU");
+            if (ruChecker != null)
+            {
+                CollectErrors(ruChecker, text, expectCyrillic: true, customWords, merged);
+            }
+        }
+        if (HasLatin(text))
+        {
+            string enTag = (!string.IsNullOrWhiteSpace(preferredLang) && preferredLang.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+                ? preferredLang
+                : "en-US";
+            var enChecker = CreateChecker(enTag) ?? CreateChecker("en-US");
+            if (enChecker != null)
+            {
+                CollectErrors(enChecker, text, expectCyrillic: false, customWords, merged);
+            }
+        }
+
+        foreach (var item in merged.Values)
+        {
+            results.Add(new
+            {
+                start = item.start,
+                length = item.length,
+                word = item.word,
+                suggestions = item.suggestions,
+            });
         }
         return results;
     }

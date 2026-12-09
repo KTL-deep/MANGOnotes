@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
+import 'data/image_cache.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
 import 'editor/emoji_picker.dart';
@@ -844,12 +845,18 @@ class NoteEditorState extends State<NoteEditor> {
         dictionary: lib.customDictionary,
       );
       if (!mounted || c.text != text) return;
+      final cursor = c.selection.isValid && c.selection.isCollapsed
+          ? c.selection.baseOffset
+          : -1;
       c.misspelled = [
         for (final i in issues)
-          (
-            start: (i['start'] as num).toInt(),
-            end: (i['start'] as num).toInt() + (i['length'] as num).toInt(),
-          ),
+          if (cursor < (i['start'] as num).toInt() ||
+              cursor >
+                  (i['start'] as num).toInt() + (i['length'] as num).toInt())
+            (
+              start: (i['start'] as num).toInt(),
+              end: (i['start'] as num).toInt() + (i['length'] as num).toInt(),
+            ),
       ];
       setState(() {});
     });
@@ -1038,6 +1045,8 @@ class NoteEditorState extends State<NoteEditor> {
       initialNoteId: editLink?.noteId,
       initialSectionId: editLink?.sectionBlockId,
       initialAutoTitle: editLink?.autoTitle ?? true,
+      initialDisplayMode:
+          editLink != null ? LinkDisplayMode.inline : LinkDisplayMode.compact,
       editing: editLink != null && !editLink.isAutoDetected,
     );
     if (result == null || !mounted) return;
@@ -1226,6 +1235,15 @@ class NoteEditorState extends State<NoteEditor> {
     }
     active = c;
     activeId = b['id'] as String;
+    // If clipboard holds a standalone URL, insert it as a compact link pill (without showing raw URL text).
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (clip?.text ?? '').trim();
+    if (raw.isNotEmpty &&
+        !raw.contains(RegExp(r'\s')) &&
+        RegExp(r'^https?://[^\s]+$', caseSensitive: false).hasMatch(raw)) {
+      await addLinkPreviewCard(raw, displayMode: 'compact');
+      return;
+    }
     await pasteWithMode('original');
   }
 
@@ -3059,11 +3077,6 @@ class NoteEditorState extends State<NoteEditor> {
             color: cs.primary,
           ),
         );
-      case 'hide_keyboard':
-        return tool(Icons.keyboard_hide_outlined, lib.t('Done', 'Готово'), () {
-          FocusManager.instance.primaryFocus?.unfocus();
-          setState(() => showFormatting = false);
-        });
       default:
         return null;
     }
@@ -4388,78 +4401,211 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
       case 'file':
-        final name = b['name'] as String;
+        final name = (b['name'] as String?) ?? 'file';
+        final rawData = (b['data'] as String?) ?? '';
         final image = RegExp(
           r'\.(png|jpe?g|gif|webp|bmp)$',
           caseSensitive: false,
         ).hasMatch(name);
-        final bytes = base64Decode(b['data']);
-        return Container(
-          decoration: BoxDecoration(
-            border: Border.all(color: cs.outlineVariant),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (image)
-                InkWell(
-                  onTap: () => showDialog(
-                    context: context,
-                    builder: (_) => Dialog(
-                      child: Stack(
-                        children: [
-                          InteractiveViewer(child: Image.memory(bytes)),
-                          Positioned(
-                            right: 4,
-                            top: 4,
-                            child: IconButton(
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(Icons.close),
+        final cacheHint =
+            (b['sha256'] ?? b['attachmentId'] ?? b['id'])?.toString();
+        if (image) {
+          final provider = ImageByteCache.providerFor(
+            rawData,
+            idHint: cacheHint,
+          );
+          void openFullImage() {
+            showDialog(
+              context: context,
+              builder: (_) => Dialog(
+                backgroundColor: Colors.transparent,
+                insetPadding: const EdgeInsets.all(24),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    color: cs.surface,
+                    child: Stack(
+                      children: [
+                        InteractiveViewer(
+                          maxScale: 5.0,
+                          child: Image(
+                            image: provider,
+                            gaplessPlayback: true,
+                          ),
+                        ),
+                        Positioned(
+                          right: 8,
+                          top: 8,
+                          child: IconButton.filledTonal(
+                            onPressed: () => Navigator.pop(context),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(
+                children: [
+                  GestureDetector(
+                    onTap: openFullImage,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 360),
+                      child: Image(
+                        image: provider,
+                        gaplessPlayback: true,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Padding(
+                          padding: EdgeInsets.all(20),
+                          child: Icon(Icons.broken_image_outlined),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
+                    top: 8,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.48),
+                      shape: const CircleBorder(),
+                      child: PopupMenuButton<String>(
+                        key: ValueKey('img-menu-${b['id']}'),
+                        tooltip: lib.t('Image actions', 'Действия с изображением'),
+                        icon: const Icon(
+                          Icons.more_vert,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                        padding: const EdgeInsets.all(4),
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        onSelected: (action) async {
+                          if (action == 'open') {
+                            openFullImage();
+                          } else if (action == 'download') {
+                            try {
+                              final savedPath = await Native.saveToDownloads(
+                                name,
+                                rawData,
+                              );
+                              if (savedPath != null && mounted) {
+                                final messenger = ScaffoldMessenger.of(context);
+                                messenger.hideCurrentSnackBar();
+                                final ctrl = messenger.showSnackBar(
+                                  SnackBar(
+                                    duration: const Duration(seconds: 2),
+                                    behavior: SnackBarBehavior.floating,
+                                    content: Text(
+                                      lib.t(
+                                        'Saved to Downloads',
+                                        'Сохранено в Загрузки',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                                Timer(const Duration(seconds: 2), () {
+                                  if (mounted) ctrl.close();
+                                });
+                              }
+                            } catch (e) {
+                              error(e);
+                            }
+                          } else if (action == 'delete') {
+                            setState(() => note.blocks.remove(b));
+                            recordChange();
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'open',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.fullscreen, size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t('Open full size', 'Открыть полностью'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'download',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.download_outlined, size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t(
+                                    'Save to Downloads',
+                                    'Скачать в Загрузки',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: cs.error,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t('Delete', 'Удалить'),
+                                  style: TextStyle(color: cs.error),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  child: ClipRRect(
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(9),
-                    ),
-                    child: Image.memory(
-                      bytes,
-                      height: 240,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Padding(
-                        padding: EdgeInsets.all(20),
-                        child: Icon(Icons.broken_image_outlined),
-                      ),
-                    ),
-                  ),
-                ),
-              ListTile(
-                dense: true,
-                leading: Icon(
-                  name.toLowerCase().endsWith('.pdf')
-                      ? Icons.picture_as_pdf_outlined
-                      : Icons.insert_drive_file_outlined,
-                  color: cs.primary,
-                ),
-                title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                  '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
-                  style: const TextStyle(fontSize: 11),
-                ),
-                trailing: const Icon(Icons.open_in_new, size: 16),
-                onTap: () async {
-                  try {
-                    await Native.open(name, b['data']);
-                  } catch (e) {
-                    error(e);
-                  }
-                },
+                ],
               ),
-            ],
+            ),
+          );
+        }
+        final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);
+        return Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: cs.outlineVariant),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: ListTile(
+            dense: true,
+            leading: Icon(
+              name.toLowerCase().endsWith('.pdf')
+                  ? Icons.picture_as_pdf_outlined
+                  : Icons.insert_drive_file_outlined,
+              color: cs.primary,
+            ),
+            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
+              style: const TextStyle(fontSize: 11),
+            ),
+            trailing: const Icon(Icons.open_in_new, size: 16),
+            onTap: () async {
+              try {
+                await Native.open(name, rawData);
+              } catch (e) {
+                error(e);
+              }
+            },
           ),
         );
       default:

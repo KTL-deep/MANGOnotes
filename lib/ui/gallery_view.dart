@@ -1,5 +1,5 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../data/image_cache.dart';
 import '../drawing.dart';
 import '../library.dart';
 import '../models.dart';
@@ -323,8 +323,12 @@ class GalleryViewWidget<TDrag extends Object> extends StatelessWidget {
         )
         .firstOrNull;
     if (img != null) {
-      return Image.memory(
-        base64Decode(img['data'] as String),
+      return Image(
+        image: ImageByteCache.providerFor(
+          img['data'] as String,
+          idHint: (img['sha256'] ?? img['attachmentId'] ?? img['id'])?.toString(),
+        ),
+        gaplessPlayback: true,
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => const Center(
           child: Icon(Icons.image_not_supported_outlined, size: 28),

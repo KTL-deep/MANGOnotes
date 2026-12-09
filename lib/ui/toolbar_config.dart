@@ -108,12 +108,6 @@ class ToolbarCatalog {
       ru: 'Полноэкранный режим',
       shortcut: 'F11',
     ),
-    ToolbarActionMeta(
-      id: 'hide_keyboard',
-      icon: Icons.keyboard_hide_outlined,
-      en: 'Done',
-      ru: 'Готово',
-    ),
   ];
 
   static ToolbarActionMeta? byId(String id) =>

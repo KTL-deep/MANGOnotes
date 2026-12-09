@@ -77,6 +77,14 @@ class Native {
 
   static Future<bool> export(String name, String data) async =>
       await call('export', {'name': name, 'data': data}) == true;
+  static Future<String?> saveToDownloads(String name, String data) async {
+    if (Platform.isWindows) {
+      final res = await call('saveToDownloads', {'name': name, 'data': data});
+      return res is String ? res : null;
+    }
+    final ok = await export(name, data);
+    return ok ? name : null;
+  }
 
   static Future<String> protect(String data) async =>
       await call('protect', {'data': data}) as String;

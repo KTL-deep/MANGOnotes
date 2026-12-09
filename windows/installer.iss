@@ -25,6 +25,7 @@ OutputBaseFilename=MANGOnotes-Windows-x64-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=app.ico
 UninstallDisplayIcon={app}\MANGOnotes.exe
 CloseApplications=yes
 

@@ -18,6 +18,20 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new WindowManager(args));
     }
+
+    internal static Icon? LoadAppIcon(Size? preferredSize = null)
+    {
+        try
+        {
+            using var stream = typeof(Program).Assembly.GetManifestResourceStream("app.ico");
+            if (stream != null)
+            {
+                return preferredSize.HasValue ? new Icon(stream, preferredSize.Value) : new Icon(stream);
+            }
+        }
+        catch { }
+        return null;
+    }
 }
 
 internal sealed class FlutterWindow : Form
@@ -31,11 +45,14 @@ internal sealed class FlutterWindow : Form
     IntPtr controller, child, messenger;
     readonly Engine.MessageCallback callback;
     bool closing;
+    bool closingRequested;
+    TaskCompletionSource<bool>? pendingCloseReply;
     bool isFullscreen;
     FormBorderStyle savedBorderStyle = FormBorderStyle.Sizable;
     FormWindowState savedWindowState = FormWindowState.Normal;
     Rectangle savedNormalBounds;
     readonly System.Windows.Forms.Timer redraw = new() { Interval = 16 };
+    readonly Icon? windowIcon;
 
     public string? NoteId => noteId;
     public bool IsQuickNote => isQuickNote;
@@ -63,6 +80,8 @@ internal sealed class FlutterWindow : Form
         callback = OnMessage;
 
         Text = initialTitle;
+        windowIcon = Program.LoadAppIcon();
+        if (windowIcon != null) Icon = windowIcon;
         MinimumSize = isQuickNote
             ? new Size(360, 380)
             : noteId == null
@@ -193,6 +212,7 @@ internal sealed class FlutterWindow : Form
             FormBorderStyle = FormBorderStyle.None;
             WindowState = FormWindowState.Normal;
             Bounds = screenBounds;
+            ApplyWindowCorners(rounded: false);
         }
         else
         {
@@ -200,6 +220,7 @@ internal sealed class FlutterWindow : Form
             FormBorderStyle = savedBorderStyle;
             Bounds = WindowStateStore.ClampToScreens(savedNormalBounds, MinimumSize);
             WindowState = savedWindowState;
+            ApplyWindowCorners(rounded: true);
         }
         if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
         SendHostEvent(JsonSerializer.Serialize(new { @event = "fullscreenChanged", value = isFullscreen }));
@@ -215,6 +236,21 @@ internal sealed class FlutterWindow : Form
         {
             Engine.DwmSetWindowAttribute(Handle, 19, ref value, sizeof(int));
         }
+        ApplyWindowCorners(rounded: !isFullscreen);
+    }
+
+    void ApplyWindowCorners(bool rounded = true)
+    {
+        if (!IsHandleCreated) return;
+        // DWMWA_WINDOW_CORNER_PREFERENCE = 33: DWMWCP_ROUND (2), DWMWCP_DONOTROUND (1)
+        int pref = rounded ? 2 : 1;
+        Engine.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyWindowCorners(rounded: !isFullscreen);
     }
 
     public void SendHostEvent(string payload)
@@ -287,7 +323,9 @@ internal sealed class FlutterWindow : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (controller != IntPtr.Zero &&
+        const int WM_CLOSE = 0x0010;
+        if (m.Msg != WM_CLOSE &&
+            controller != IntPtr.Zero &&
             Engine.FlutterDesktopViewControllerHandleTopLevelWindowProc(controller, m.HWnd, (uint)m.Msg, m.WParam, m.LParam, out var result))
         {
             m.Result = result;
@@ -336,6 +374,16 @@ internal sealed class FlutterWindow : Form
                             else value = false;
                         }
                         break;
+                    case "saveToDownloads":
+                        {
+                            string downloadsDir = GetDownloadsDirectory();
+                            Directory.CreateDirectory(downloadsDir);
+                            string safe = SafeName(a.GetProperty("name").GetString()!);
+                            string dest = UniqueFilePath(downloadsDir, safe);
+                            await File.WriteAllBytesAsync(dest, Convert.FromBase64String(a.GetProperty("data").GetString()!));
+                            value = dest;
+                            break;
+                        }
                     case "open":
                         {
                             string dir = Path.Combine(Path.GetTempPath(), "Folio-preview");
@@ -544,6 +592,13 @@ internal sealed class FlutterWindow : Form
                         value = true;
                         BeginInvoke((Action)Close);
                         break;
+                    case "closeReply":
+                        {
+                            bool ok = a.TryGetProperty("ready", out var rp) && rp.GetBoolean();
+                            pendingCloseReply?.TrySetResult(ok);
+                            value = true;
+                            break;
+                        }
                     case "quit":
                         value = true;
                         if (arguments.Contains("--qa")) BeginInvoke((Action)(() => manager.CloseAllWindows()));
@@ -575,6 +630,38 @@ internal sealed class FlutterWindow : Form
         return string.IsNullOrWhiteSpace(name) ? "Note" : Path.GetFileName(name);
     }
 
+    static string GetDownloadsDirectory()
+    {
+        var folderId = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        if (Engine.SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out var ptr) == 0 && ptr != IntPtr.Zero)
+        {
+            try
+            {
+                var known = Marshal.PtrToStringUni(ptr);
+                if (!string.IsNullOrWhiteSpace(known)) return known;
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(ptr);
+            }
+        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    }
+
+    static string UniqueFilePath(string directory, string fileName)
+    {
+        string candidate = Path.Combine(directory, fileName);
+        if (!File.Exists(candidate)) return candidate;
+        string stem = Path.GetFileNameWithoutExtension(fileName);
+        string ext = Path.GetExtension(fileName);
+        for (int i = 1; i < 10000; i++)
+        {
+            candidate = Path.Combine(directory, $"{stem} ({i}){ext}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+        return Path.Combine(directory, $"{stem}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}{ext}");
+    }
+
     async void ClosingAsync(object? sender, FormClosingEventArgs e)
     {
         PersistGeometry();
@@ -586,24 +673,41 @@ internal sealed class FlutterWindow : Form
             Hide();
             return;
         }
-        e.Cancel = true;
-        // Ask Dart to finish its save queue before terminating the engine.
-        var reply = new TaskCompletionSource<string>();
-        Engine.ReplyCallback? handler = null;
-        handler = (p, n, u) =>
+        if (messenger == IntPtr.Zero || controller == IntPtr.Zero)
         {
-            var b = new byte[(int)n];
-            Marshal.Copy(p, b, 0, b.Length);
-            reply.TrySetResult(Encoding.UTF8.GetString(b));
-        };
-        var bytes = Encoding.UTF8.GetBytes("closing");
-        Engine.FlutterDesktopMessengerSendWithReply(messenger, "folio/native", bytes, (nuint)bytes.Length, handler, IntPtr.Zero);
-        await Task.WhenAny(reply.Task, Task.Delay(10000));
-        GC.KeepAlive(handler);
-        if (!reply.Task.IsCompletedSuccessfully || reply.Task.Result != "ready")
-        {
-            MessageBox.Show(this, "Some changes could not be saved. Retry saving before closing.", "Notes", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            closing = true;
             return;
+        }
+        e.Cancel = true;
+        if (closingRequested) return;
+        closingRequested = true;
+        // Ask Dart to finish its local save queue before terminating the engine.
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingCloseReply = reply;
+        var bytes = Encoding.UTF8.GetBytes("{\"event\":\"closing\"}");
+        bool sent = Engine.FlutterDesktopMessengerSend(messenger, "folio/native", bytes, (nuint)bytes.Length);
+        if (!sent)
+        {
+            pendingCloseReply = null;
+            closing = true;
+            Close();
+            return;
+        }
+        await Task.WhenAny(reply.Task, Task.Delay(15000));
+        pendingCloseReply = null;
+        if (!reply.Task.IsCompletedSuccessfully || !reply.Task.Result)
+        {
+            var choice = MessageBox.Show(
+                this,
+                "Some local changes could not be saved. Close anyway?",
+                "Notes",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (choice != DialogResult.Yes)
+            {
+                closingRequested = false;
+                return;
+            }
         }
         closing = true;
         Close();
@@ -616,6 +720,7 @@ internal sealed class FlutterWindow : Form
         var old = controller;
         controller = IntPtr.Zero;
         if (old != IntPtr.Zero) Engine.FlutterDesktopViewControllerDestroy(old);
+        if (disposing) windowIcon?.Dispose();
         base.Dispose(disposing);
     }
 }
@@ -644,4 +749,5 @@ internal static class Engine
     [DllImport("user32.dll")] internal static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("shell32.dll")] internal static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 }

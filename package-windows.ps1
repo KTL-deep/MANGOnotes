@@ -36,7 +36,52 @@ $kitsRoot='C:\Program Files (x86)\Windows Kits\10\Lib'
 $kitVersion=(Get-ChildItem -Path $kitsRoot -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
 if(!$kitVersion){throw "Windows 10 SDK libraries not found under $kitsRoot."}
 $kit=Join-Path $kitsRoot $kitVersion
-& "$rust\bin\rustc.exe" windows\launcher.rs --edition 2021 -O -C panic=abort -C "linker=$linker" -C link-arg=/entry:mainCRTStartup -C link-arg=/nodefaultlib:msvcrt -L "native=$kit\um\x64" -L "native=$kit\ucrt\x64" -l ucrt -o "$package\MANGOnotes.exe"
+function ConvertTo-IconRes([string]$IcoPath, [string]$ResPath) {
+  $ico=[IO.File]::ReadAllBytes($IcoPath)
+  $count=[BitConverter]::ToUInt16($ico, 4)
+  $ms=New-Object IO.MemoryStream
+  $bw=New-Object IO.BinaryWriter $ms
+  function Write-ResRecord([uint16]$TypeId, [uint16]$NameId, [byte[]]$Data) {
+    $bw.Write([uint32]$Data.Length) # DataSize
+    $bw.Write([uint32]32)           # HeaderSize
+    $bw.Write([uint16]0xFFFF); $bw.Write($TypeId)
+    $bw.Write([uint16]0xFFFF); $bw.Write($NameId)
+    $bw.Write([uint32]0)            # DataVersion
+    $bw.Write([uint16]0x1030)       # MemoryFlags (MOVEABLE|PURE|DISCARDABLE)
+    $bw.Write([uint16]0x0409)       # LanguageId (en-US)
+    $bw.Write([uint32]0)            # Version
+    $bw.Write([uint32]0)            # Characteristics
+    $bw.Write($Data)
+    $pad=(4 - ($Data.Length % 4)) % 4
+    for($p=0;$p -lt $pad;$p++){$bw.Write([byte]0)}
+  }
+  # Standard 32-byte empty RES header
+  $bw.Write([uint32]0); $bw.Write([uint32]32)
+  $bw.Write([uint16]0xFFFF); $bw.Write([uint16]0)
+  $bw.Write([uint16]0xFFFF); $bw.Write([uint16]0)
+  $bw.Write([uint32]0); $bw.Write([uint16]0); $bw.Write([uint16]0)
+  $bw.Write([uint32]0); $bw.Write([uint32]0)
+  # RT_ICON entries + RT_GROUP_ICON payload
+  $grpMs=New-Object IO.MemoryStream
+  $grpBw=New-Object IO.BinaryWriter $grpMs
+  $grpBw.Write($ico, 0, 6)
+  for($i=0; $i -lt $count; $i++) {
+    $entryOffset = 6 + $i * 16
+    $bytesInRes = [BitConverter]::ToUInt32($ico, $entryOffset + 8)
+    $imageOffset = [BitConverter]::ToUInt32($ico, $entryOffset + 12)
+    $imgBytes = New-Object byte[] $bytesInRes
+    [Array]::Copy($ico, $imageOffset, $imgBytes, 0, $bytesInRes)
+    Write-ResRecord 3 ([uint16]($i + 1)) $imgBytes
+    $grpBw.Write($ico, $entryOffset, 12)
+    $grpBw.Write([uint16]($i + 1))
+  }
+  Write-ResRecord 14 1 $grpMs.ToArray()
+  [IO.File]::WriteAllBytes($ResPath, $ms.ToArray())
+}
+New-Item -ItemType Directory -Force "$PSScriptRoot\build" | Out-Null
+$launcherRes="$PSScriptRoot\build\launcher.res"
+ConvertTo-IconRes "$PSScriptRoot\windows\app.ico" $launcherRes
+& "$rust\bin\rustc.exe" windows\launcher.rs --edition 2021 -O -C panic=abort -C "linker=$linker" -C link-arg=/entry:mainCRTStartup -C link-arg=/nodefaultlib:msvcrt -C "link-arg=$launcherRes" -L "native=$kit\um\x64" -L "native=$kit\ucrt\x64" -l ucrt -o "$package\MANGOnotes.exe"
 if($LASTEXITCODE -ne 0){throw 'Portable launcher compilation failed.'}
 [IO.File]::WriteAllText("$package\portable.mode", "")
 Copy-Item README.md "$package\Read me.txt"

@@ -223,9 +223,80 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     }
   }
 
+  static const double _defaultColWidth = 165.0;
+  static const double _minColWidth = 72.0;
+  static const double _maxColWidth = 540.0;
+
+  List<double> _colWidths() {
+    final raw = widget.block['colWidths'];
+    final widths = <double>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is num) {
+          widths.add(item.toDouble().clamp(_minColWidth, _maxColWidth));
+        }
+      }
+    }
+    while (widths.length < colCount) {
+      widths.add(_defaultColWidth);
+    }
+    if (widths.length > colCount) {
+      widths.removeRange(colCount, widths.length);
+    }
+    return widths;
+  }
+
+  void _saveColWidths(List<double> widths) {
+    widget.block['colWidths'] = [
+      for (final w in widths) double.parse(w.toStringAsFixed(1)),
+    ];
+  }
+
+  void resizeColumn(int colIndex, double delta) {
+    if (colIndex < 0 || colIndex >= colCount) return;
+    final widths = _colWidths();
+    final next = (widths[colIndex] + delta).clamp(_minColWidth, _maxColWidth);
+    if ((next - widths[colIndex]).abs() < 0.25) return;
+    setState(() {
+      widths[colIndex] = next;
+      _saveColWidths(widths);
+    });
+  }
+
+  void resizeTableWidth(double delta) {
+    if (colCount <= 0) return;
+    final widths = _colWidths();
+    final perCol = delta / colCount;
+    bool changed = false;
+    for (int i = 0; i < widths.length; i++) {
+      final next = (widths[i] + perCol).clamp(_minColWidth, _maxColWidth);
+      if ((next - widths[i]).abs() >= 0.25) {
+        widths[i] = next;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    setState(() {
+      _saveColWidths(widths);
+    });
+  }
+
+  void resetTableWidths() {
+    setState(() {
+      widget.block.remove('colWidths');
+    });
+    widget.onChanged();
+  }
+
   void insertColumnAt(int index, {int? focusRow, int? focusCol}) {
     setState(() {
+      final widths = _colWidths();
+      final idx = index.clamp(0, widths.length);
       TableUtils.insertColumn(widget.block, index);
+      if (widget.block['colWidths'] is List) {
+        widths.insert(idx, _defaultColWidth);
+        _saveColWidths(widths);
+      }
       _resetControllers();
     });
     widget.onChanged();
@@ -246,7 +317,13 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
   void removeActiveColumn() {
     if (colCount <= 1) return;
     setState(() {
+      final widths = _colWidths();
+      final rm = anchorCol.clamp(0, widths.length - 1);
       TableUtils.removeColumn(widget.block, anchorCol);
+      if (widget.block['colWidths'] is List && rm < widths.length) {
+        widths.removeAt(rm);
+        _saveColWidths(widths);
+      }
       _resetControllers();
     });
     widget.onChanged();
@@ -268,7 +345,15 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     final target = anchorCol + delta;
     if (target < 0 || target >= colCount) return;
     setState(() {
+      final widths = _colWidths();
       TableUtils.moveColumn(widget.block, anchorCol, target);
+      if (widget.block['colWidths'] is List &&
+          anchorCol < widths.length &&
+          target < widths.length) {
+        final w = widths.removeAt(anchorCol);
+        widths.insert(target, w);
+        _saveColWidths(widths);
+      }
       anchorCol = target;
       endCol = target;
       _resetControllers();
@@ -402,122 +487,218 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     final activeStyle = TableUtils.cellStyle(widget.block, anchorRow, anchorCol);
     final multiSelection = maxRow > minRow || maxCol > minCol;
 
+    final widths = _colWidths();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          child: Table(
-            key: ValueKey('$blockId-${widget.restoreVersion}-$_structureVersion'),
-            columnWidths: {
-              0: const FixedColumnWidth(26),
-              for (int c = 0; c < colCount; c++) c + 1: const FixedColumnWidth(165),
-            },
-            border: TableBorder.all(
-              color: cs.outlineVariant,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            children: [
-              // Column selection handle header row
-              TableRow(
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow.withValues(alpha: .85),
-                ),
-                children: [
-                  Tooltip(
-                    message: lib.t('Select entire table', 'Выделить всю таблицу'),
-                    child: InkWell(
-                      key: ValueKey('tbl-all-$blockId'),
-                      onTap: selectAll,
-                      child: SizedBox(
-                        height: 22,
-                        child: Icon(
-                          Icons.select_all,
-                          size: 13,
-                          color: (minRow == 0 &&
-                                  maxRow == rowCount - 1 &&
-                                  minCol == 0 &&
-                                  maxCol == colCount - 1)
-                              ? cs.primary
-                              : cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
+          child: IntrinsicHeight(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Table(
+                  key: ValueKey(
+                    '$blockId-${widget.restoreVersion}-$_structureVersion',
                   ),
-                  for (int c = 0; c < colCount; c++)
-                    Tooltip(
-                      message: lib.t(
-                        'Select column ${c + 1}',
-                        'Выделить столбец ${c + 1}',
-                      ),
-                      child: InkWell(
-                        key: ValueKey('tbl-col-$blockId-$c'),
-                        onTap: () => selectColumn(c),
-                        child: Container(
-                          height: 22,
-                          alignment: Alignment.center,
-                          color: (minRow == 0 &&
-                                  maxRow == rowCount - 1 &&
-                                  c >= minCol &&
-                                  c <= maxCol)
-                              ? cs.primary.withValues(alpha: .16)
-                              : null,
-                          child: Container(
-                            width: 24,
-                            height: 3,
-                            decoration: BoxDecoration(
-                              color: c >= minCol && c <= maxCol
-                                  ? cs.primary
-                                  : cs.outlineVariant,
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              // Data rows
-              for (int r = 0; r < rowCount; r++)
-                TableRow(
-                  decoration: BoxDecoration(
-                    color: r == 0 ? cs.surfaceContainerLow : null,
+                  columnWidths: {
+                    0: const FixedColumnWidth(26),
+                    for (int c = 0; c < colCount; c++)
+                      c + 1: FixedColumnWidth(widths[c]),
+                  },
+                  border: TableBorder.all(
+                    color: cs.outlineVariant,
+                    borderRadius: BorderRadius.circular(6),
                   ),
                   children: [
-                    Tooltip(
-                      message: lib.t(
-                        'Select row ${r + 1}',
-                        'Выделить строку ${r + 1}',
+                    // Column selection handle header row + per-column width drag handle
+                    TableRow(
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerLow.withValues(alpha: .85),
                       ),
-                      child: InkWell(
-                        key: ValueKey('tbl-row-$blockId-$r'),
-                        onTap: () => selectRow(r),
-                        child: Container(
-                          height: 40,
-                          alignment: Alignment.center,
-                          color: (minCol == 0 &&
-                                  maxCol == colCount - 1 &&
-                                  r >= minRow &&
-                                  r <= maxRow)
-                              ? cs.primary.withValues(alpha: .16)
-                              : null,
-                          child: Container(
-                            width: 3,
-                            height: 18,
-                            decoration: BoxDecoration(
-                              color: r >= minRow && r <= maxRow
-                                  ? cs.primary
-                                  : cs.outlineVariant,
-                              borderRadius: BorderRadius.circular(2),
+                      children: [
+                        Tooltip(
+                          message: lib.t(
+                            'Select entire table',
+                            'Выделить всю таблицу',
+                          ),
+                          child: InkWell(
+                            key: ValueKey('tbl-all-$blockId'),
+                            onTap: selectAll,
+                            child: SizedBox(
+                              height: 22,
+                              child: Icon(
+                                Icons.select_all,
+                                size: 13,
+                                color: (minRow == 0 &&
+                                        maxRow == rowCount - 1 &&
+                                        minCol == 0 &&
+                                        maxCol == colCount - 1)
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
                             ),
+                          ),
+                        ),
+                        for (int c = 0; c < colCount; c++)
+                          SizedBox(
+                            height: 22,
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: Tooltip(
+                                    message: lib.t(
+                                      'Select column ${c + 1}',
+                                      'Выделить столбец ${c + 1}',
+                                    ),
+                                    child: InkWell(
+                                      key: ValueKey('tbl-col-$blockId-$c'),
+                                      onTap: () => selectColumn(c),
+                                      child: Container(
+                                        alignment: Alignment.center,
+                                        color: (minRow == 0 &&
+                                                maxRow == rowCount - 1 &&
+                                                c >= minCol &&
+                                                c <= maxCol)
+                                            ? cs.primary.withValues(alpha: .16)
+                                            : null,
+                                        child: Container(
+                                          width: 24,
+                                          height: 3,
+                                          decoration: BoxDecoration(
+                                            color: c >= minCol && c <= maxCol
+                                                ? cs.primary
+                                                : cs.outlineVariant,
+                                            borderRadius: BorderRadius.circular(
+                                              2,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  right: 0,
+                                  top: 0,
+                                  bottom: 0,
+                                  width: 10,
+                                  child: Tooltip(
+                                    message: lib.t(
+                                      'Drag to resize column',
+                                      'Потяните для изменения ширины столбца',
+                                    ),
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.resizeColumn,
+                                      child: GestureDetector(
+                                        key: ValueKey(
+                                          'tbl-col-resize-$blockId-$c',
+                                        ),
+                                        behavior: HitTestBehavior.opaque,
+                                        onHorizontalDragUpdate: (d) =>
+                                            resizeColumn(c, d.delta.dx),
+                                        onHorizontalDragEnd: (_) =>
+                                            widget.onChanged(),
+                                        child: Align(
+                                          alignment: Alignment.centerRight,
+                                          child: Container(
+                                            width: 2,
+                                            height: 12,
+                                            margin: const EdgeInsets.only(
+                                              right: 1,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.outlineVariant
+                                                  .withValues(alpha: .8),
+                                              borderRadius:
+                                                  BorderRadius.circular(2),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    // Data rows
+                    for (int r = 0; r < rowCount; r++)
+                      TableRow(
+                        decoration: BoxDecoration(
+                          color: r == 0 ? cs.surfaceContainerLow : null,
+                        ),
+                        children: [
+                          Tooltip(
+                            message: lib.t(
+                              'Select row ${r + 1}',
+                              'Выделить строку ${r + 1}',
+                            ),
+                            child: InkWell(
+                              key: ValueKey('tbl-row-$blockId-$r'),
+                              onTap: () => selectRow(r),
+                              child: Container(
+                                height: 40,
+                                alignment: Alignment.center,
+                                color: (minCol == 0 &&
+                                        maxCol == colCount - 1 &&
+                                        r >= minRow &&
+                                        r <= maxRow)
+                                    ? cs.primary.withValues(alpha: .16)
+                                    : null,
+                                child: Container(
+                                  width: 3,
+                                  height: 18,
+                                  decoration: BoxDecoration(
+                                    color: r >= minRow && r <= maxRow
+                                        ? cs.primary
+                                        : cs.outlineVariant,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          for (int c = 0; c < colCount; c++)
+                            _buildCell(r, c, cs),
+                        ],
+                      ),
+                  ],
+                ),
+                Tooltip(
+                  message: lib.t(
+                    'Drag to resize table width (double-click to reset)',
+                    'Потяните для изменения ширины таблицы (двойной клик — сброс)',
+                  ),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.resizeLeftRight,
+                    child: GestureDetector(
+                      key: ValueKey('tbl-width-resize-$blockId'),
+                      behavior: HitTestBehavior.opaque,
+                      onHorizontalDragUpdate: (d) =>
+                          resizeTableWidth(d.delta.dx),
+                      onHorizontalDragEnd: (_) => widget.onChanged(),
+                      onDoubleTap: resetTableWidths,
+                      child: Container(
+                        width: 12,
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 3,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: cs.outlineVariant.withValues(alpha: .8),
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
                     ),
-                    for (int c = 0; c < colCount; c++) _buildCell(r, c, cs),
-                  ],
+                  ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 4),
@@ -613,6 +794,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                     await copySelection(entireTable: !multiSelection);
                   case 'paste_tsv':
                     await pasteFromExcel();
+                  case 'reset_width':
+                    resetTableWidths();
                   case 'to_text':
                     widget.onConvertToText();
                 }
@@ -700,6 +883,12 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                       'Paste from Excel (TSV)',
                       'Вставить из Excel (TSV)',
                     ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'reset_width',
+                  child: Text(
+                    lib.t('Reset table width', 'Сбросить ширину таблицы'),
                   ),
                 ),
                 PopupMenuItem(

@@ -42,12 +42,18 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
   Future<String> _handleHostMessage(String? message) async {
     if (message == 'closing') {
       await lib.flush();
+      if (lib.saveFailed) await lib.retrySaving();
       return lib.saveFailed ? 'failed' : 'ready';
     }
     if (message != null && message.startsWith('{')) {
       try {
         final data = jsonDecode(message) as Map<String, dynamic>;
         switch (data['event']) {
+          case 'closing':
+            await lib.flush();
+            if (lib.saveFailed) await lib.retrySaving();
+            await Native.tryCall('closeReply', {'ready': !lib.saveFailed});
+            return lib.saveFailed ? 'failed' : 'ready';
           case 'reload':
             await lib.reloadFromDisk(activeNoteId: widget.noteId);
             _syncTitle();
