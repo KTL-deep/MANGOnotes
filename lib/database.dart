@@ -83,7 +83,7 @@ class NoteDatabase {
         1802, // SQLITE_IOERR_RDLOCK
       }.contains(ext);
       final lockHint = isShmOrLock || rc == 5
-          ? '\nAnother Folio.exe process may be holding a lock on $dbFilePath (close other Folio instances and click Retry, or use --portable).'
+          ? '\nAnother instance may be holding a lock on $dbFilePath (close other open windows and click Retry, or use --portable).'
           : '';
       return '$op (rc=$rc, ext=$ext: $msg)$sqlHint$lockHint';
     }

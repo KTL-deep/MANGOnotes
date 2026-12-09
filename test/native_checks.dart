@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import '../lib/main.dart' as app;
 import '../lib/database.dart';
+import '../lib/data/attachment_store.dart';
 import '../lib/data/smart_folder_rules.dart';
 import '../lib/library.dart';
 import '../lib/models.dart';
@@ -22,10 +23,68 @@ import '../lib/ui/smart_folder_dialog.dart';
 import '../lib/ui/tag_pill.dart';
 import '../lib/ui/theme.dart';
 
+// Exercise the real DPAPI and SQLite paths without requiring interactive Hello.
+class _StorageFixture extends Library {
+  @override
+  Future<bool> verifyIdentity() async => true;
+}
+
 /// Runs inside the real Flutter Windows engine. Test fixtures never enter the
 /// normal library. Assertions throw in both product and debug compilation.
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (args.contains('--qa-crash-writer') ||
+      args.contains('--qa-concurrent-writer')) {
+    final targetDir = args[args.indexOf('--data-dir') + 1];
+    final isCrash = args.contains('--qa-crash-writer');
+    final helperDb = NoteDatabase();
+    await helperDb.open(targetDir);
+    final helperStore = AttachmentStore(targetDir);
+    await helperDb.execute('BEGIN IMMEDIATE');
+    final meta = await helperStore.saveBase64(
+      noteId: isCrash ? 'crash-note' : 'concurrent-note',
+      name: isCrash ? 'orphan.bin' : 'live.bin',
+      base64Data: base64Encode(
+        utf8.encode(isCrash ? 'uncommitted-orphan' : 'concurrent-committed'),
+      ),
+    );
+    String? tmpRel;
+    if (isCrash) {
+      tmpRel = 'attachments/${uid()}.bin.tmp';
+      await File('$targetDir/$tmpRel').writeAsBytes([9, 8, 7], flush: true);
+    }
+    await helperDb.execute(
+      'INSERT OR REPLACE INTO attachments '
+      '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
+      '${NoteDatabase.quote(meta.id)}, '
+      '${NoteDatabase.quote(meta.noteId)}, '
+      '${NoteDatabase.quote(meta.name)}, '
+      '${NoteDatabase.quote(meta.mime)}, '
+      '${meta.sizeBytes}, '
+      '${NoteDatabase.quote(meta.relPath)}, '
+      '${NoteDatabase.quote(meta.sha256Hex)}, '
+      '${meta.createdAt})',
+    );
+    final markerName = isCrash ? 'crash-ready.txt' : 'concurrent-ready.txt';
+    final markerTmp = File('$targetDir/$markerName.tmp');
+    await markerTmp.writeAsString(
+      isCrash ? '${meta.relPath}\n$tmpRel' : meta.relPath,
+      flush: true,
+    );
+    await markerTmp.rename('$targetDir/$markerName');
+    if (isCrash) {
+      // Hold uncommitted transaction open until the parent force-kills this process.
+      await Future<void>.delayed(const Duration(seconds: 60));
+      helperDb.close();
+      exit(0);
+    } else {
+      // Hold the write lock briefly while the parent opens the library, then commit.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await helperDb.execute('COMMIT');
+      helperDb.close();
+      exit(0);
+    }
+  }
   final path = args[args.indexOf('--data-dir') + 1];
   final reports = <String>[];
   final failures = <String>[];
@@ -158,6 +217,202 @@ void main(List<String> args) async {
     );
     reopened.dispose();
 
+    final storage = _StorageFixture();
+    final storagePath = '$path/storage-regression';
+    await storage.open(directory: storagePath);
+    final doc = storage.create();
+    final fileBlock = {
+      'type': 'file',
+      'id': uid(),
+      'data': 'AQI=',
+      'name': 'bytes.bin',
+    };
+    doc.blocks = [Map<String, dynamic>.from(fileBlock)];
+    storage.changed(doc);
+    await storage.flush();
+    final original = doc.blocks.single['relPath'] as String;
+    await storage.db.execute(
+      'CREATE TRIGGER reject_update BEFORE INSERT ON records '
+      "BEGIN SELECT RAISE(FAIL,'Simulated full disk'); END",
+    );
+    bool protectFailed = false;
+    try {
+      await storage.protect(doc);
+    } on StateError {
+      protectFailed = true;
+    }
+    doc.blocks.single['data'] = 'AwQ=';
+    storage.changed(doc);
+    await storage.flush();
+    final afterFailure = Library();
+    await afterFailure.open(directory: storagePath);
+    check(
+      protectFailed &&
+          !doc.locked &&
+          !afterFailure.notes.single.locked &&
+          afterFailure.notes.single.blocks.single['data'] == 'AQI=' &&
+          await storage.attachments.readBase64(original) == 'AQI=',
+      'Failed protection and same-length replacement preserve the original after reopening',
+    );
+    afterFailure.dispose();
+    await storage.db.execute('DROP TRIGGER reject_update');
+    await storage.retrySaving();
+    final replacement = doc.blocks.single['relPath'] as String;
+    check(
+      await storage.attachments.readBase64(replacement) == 'AwQ=' &&
+          !await storage.attachments.fileFor(original).exists(),
+      'Same-length replacement persists new bytes and retires only the old version',
+    );
+    final imported = Note(
+      id: uid(),
+      blocks: [
+        {'type': 'file', 'id': uid(), 'relPath': replacement},
+      ],
+    );
+    var missingRejected = false;
+    try {
+      await storage.merge({
+        'format': 'folio',
+        'version': 1,
+        'notes': [imported.json()],
+        'folders': [],
+      });
+    } on FormatException {
+      missingRejected = true;
+    }
+    check(
+      missingRejected && storage.notes.length == 1,
+      'Import cannot resolve an attachment using another note’s local reference',
+    );
+    await storage.protect(doc);
+    final savedSecret = jsonDecode(
+      (await storage.db.query(
+        "SELECT payload FROM records WHERE id='${doc.id}'",
+      )).single,
+    );
+    check(
+      savedSecret['locked'] == true &&
+          savedSecret['cipher'] != '' &&
+          (savedSecret['blocks'] as List).isEmpty &&
+          !await storage.attachments.fileFor(replacement).exists(),
+      'Successful protection commits ciphertext and removes managed plaintext',
+    );
+    storage.dispose();
+
+    final pendingPath = 'attachments/${uid()}.bin';
+    await File('$storagePath/$pendingPath').writeAsBytes([1, 2]);
+    final pendingDb = NoteDatabase();
+    await pendingDb.open(storagePath);
+    await pendingDb.execute('INSERT INTO attachment_cleanup VALUES '
+        '(${NoteDatabase.quote(pendingPath)})');
+    pendingDb.close();
+    final recovered = Library();
+    await recovered.open(directory: storagePath);
+    check(recovered.notes.single.locked &&
+        !await File('$storagePath/$pendingPath').exists() &&
+        (await recovered.db.query('SELECT rel_path FROM attachment_cleanup')).isEmpty,
+        'Reopening retries committed plaintext cleanup without removing the protected note');
+    recovered.dispose();
+
+    // Real force-kill between attachment file creation and SQLite COMMIT
+    final crashDir = '$path/crash-orphan';
+    final crashSeed = Library();
+    await crashSeed.open(directory: crashDir);
+    final committedNote = crashSeed.create();
+    committedNote.blocks = [
+      {
+        'type': 'file',
+        'id': uid(),
+        'data': 'Q1JB',
+        'name': 'committed.bin',
+      },
+    ];
+    crashSeed.changed(committedNote);
+    await crashSeed.flush();
+    final committedRel = committedNote.blocks.single['relPath'] as String;
+    crashSeed.dispose();
+
+    Future<Process> spawnHelper(String flag) {
+      final bundleIdx = args.indexOf('--bundle');
+      final helperArgs = <String>[
+        if (bundleIdx >= 0 && bundleIdx + 1 < args.length) ...[
+          '--bundle',
+          args[bundleIdx + 1],
+        ],
+        '--data-dir',
+        crashDir,
+        '--screenshot',
+        '$crashDir/unused.png',
+        '--qa',
+        flag,
+      ];
+      return Process.start(Platform.resolvedExecutable, helperArgs);
+    }
+
+    Future<File> waitForMarker(String name) async {
+      final marker = File('$crashDir/$name');
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while (!await marker.exists()) {
+        if (DateTime.now().isAfter(deadline)) {
+          throw StateError('Timed out waiting for $name');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return marker;
+    }
+
+    final crashProc = await spawnHelper('--qa-crash-writer');
+    late String orphanRel;
+    late String orphanTmpRel;
+    try {
+      final marker = await waitForMarker('crash-ready.txt');
+      final lines = (await marker.readAsString()).trim().split('\n');
+      orphanRel = lines[0].trim();
+      orphanTmpRel = lines[1].trim();
+      check(
+        await File('$crashDir/$orphanRel').exists() &&
+            await File('$crashDir/$orphanTmpRel').exists(),
+        'Crash writer created unregistered attachment and temp file before COMMIT',
+      );
+    } finally {
+      crashProc.kill(ProcessSignal.sigkill);
+      await crashProc.exitCode;
+    }
+    final afterKill = Library();
+    await afterKill.open(directory: crashDir);
+    final integrity = await afterKill.db.query('PRAGMA integrity_check');
+    check(
+      afterKill.notes.length == 1 &&
+          afterKill.notes.single.blocks.single['data'] == 'Q1JB' &&
+          await File('$crashDir/$committedRel').exists() &&
+          !await File('$crashDir/$orphanRel').exists() &&
+          !await File('$crashDir/$orphanTmpRel').exists() &&
+          integrity.single == 'ok',
+      'Reopening after forced process kill removes unregistered attachment and temp files while keeping committed data',
+    );
+    afterKill.dispose();
+
+    final concurrentProc = await spawnHelper('--qa-concurrent-writer');
+    late String liveRel;
+    try {
+      final marker = await waitForMarker('concurrent-ready.txt');
+      liveRel = (await marker.readAsString()).trim();
+      final concurrentLib = Library();
+      await concurrentLib.open(directory: crashDir);
+      final exitCode = await concurrentProc.exitCode;
+      check(
+        exitCode == 0 &&
+            await File('$crashDir/$liveRel').exists() &&
+            await File('$crashDir/$committedRel').exists(),
+        'Concurrent writer lock prevents startup sweep from deleting an in-flight committed attachment',
+      );
+      concurrentLib.dispose();
+    } catch (_) {
+      concurrentProc.kill(ProcessSignal.sigkill);
+      await concurrentProc.exitCode;
+      rethrow;
+    }
+
     // --- Stage 2: Legacy v0->v2 migration with safety backup ---
     final legacyDir = '$path/legacy-v0';
     final legacyDb = NoteDatabase();
@@ -200,6 +455,17 @@ void main(List<String> args) async {
       'Legacy v0 database backs up and migrates inline attachments without data loss',
     );
     migratedLib.dispose();
+    final recoveryDir = Directory('$legacyDir/restored');
+    await recoveryDir.create();
+    await File('$legacyDir/folio.sqlite.bak-v0').copy('${recoveryDir.path}/folio.sqlite');
+    final recoveryDb = NoteDatabase();
+    await recoveryDb.open(recoveryDir.path);
+    final legacyRecord = jsonDecode((await recoveryDb.query(
+        "SELECT payload FROM records WHERE id='legacy-note-1'")).single);
+    check((await recoveryDb.query('PRAGMA integrity_check')).single == 'ok' &&
+        legacyRecord['blocks'][0]['data'] == legacyPdfB64,
+        'Migration snapshot restores the original note and inline bytes independently');
+    recoveryDb.close();
 
     // --- Stage 2: First-line title, copy, recent notes, system folders, folder move/reorder, per-folder sort, bulk ops ---
     final stage2Dir = '$path/stage2-unit';
@@ -458,7 +724,10 @@ void main(List<String> args) async {
     check(
       rich.text == 'BoldPlainWord' &&
           !rich.marks.any(
-            (m) => m['s'] == 'bold' && (m['a'] as int) <= 4 && (m['b'] as int) >= 9,
+            (m) =>
+                m['s'] == 'bold' &&
+                (m['a'] as int) <= 4 &&
+                (m['b'] as int) >= 9,
           ),
       'Paste without formatting strips inline styles on inserted text',
     );
@@ -518,7 +787,10 @@ void main(List<String> args) async {
       'Typographic replacements and EN/RU auto-correction work deterministically',
     );
 
-    final spellRes = await Native.spellCheck('This is a wrngword test', lang: 'en-US');
+    final spellRes = await Native.spellCheck(
+      'This is a wrngword test',
+      lang: 'en-US',
+    );
     await lib.addDictionaryWord('wrngword');
     final spellAfterDict = await Native.spellCheck(
       'This is a wrngword test',
@@ -872,11 +1144,13 @@ void main(List<String> args) async {
     );
     await screenshot('$path/../stage3-formatting.png');
     // Test collapsible heading hover-reveal chevron in real UI + persistence across reopen
-    final headingHover = find.byKey(ValueKey('heading-hover-${liveBody['id']}'));
+    final headingHover = find.byKey(
+      ValueKey('heading-hover-${liveBody['id']}'),
+    );
     final collapseBtn = find.byKey(ValueKey('collapse-${liveBody['id']}'));
-    final beforeHoverDx = uiController.getTopLeft(
-      find.byKey(ValueKey('quote-${liveBody['id']}')),
-    ).dx;
+    final beforeHoverDx = uiController
+        .getTopLeft(find.byKey(ValueKey('quote-${liveBody['id']}')))
+        .dx;
     final hoverGesture = await uiController.createGesture(
       kind: ui.PointerDeviceKind.mouse,
     );
@@ -884,9 +1158,9 @@ void main(List<String> args) async {
     await uiController.pump();
     await hoverGesture.moveTo(uiController.getCenter(headingHover));
     await uiController.pump(const Duration(milliseconds: 220));
-    final afterHoverDx = uiController.getTopLeft(
-      find.byKey(ValueKey('quote-${liveBody['id']}')),
-    ).dx;
+    final afterHoverDx = uiController
+        .getTopLeft(find.byKey(ValueKey('quote-${liveBody['id']}')))
+        .dx;
     check(
       collapseBtn.evaluate().isNotEmpty && afterHoverDx > beforeHoverDx + 10,
       'Heading stays flush-left normally and reveals collapse chevron on hover',
@@ -983,11 +1257,24 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       find.byKey(const ValueKey('sidebar-tag-#ideas')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('sidebar-tag-#личное')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('editor-tag-#ideas')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('editor-tag-#личное')).evaluate().isNotEmpty &&
-          uiController.getTopLeft(find.byKey(const ValueKey('editor-tag-input'))).dx <
-              uiController.getTopLeft(find.byKey(const ValueKey('editor-tag-#ideas'))).dx,
+          find
+              .byKey(const ValueKey('sidebar-tag-#личное'))
+              .evaluate()
+              .isNotEmpty &&
+          find
+              .byKey(const ValueKey('editor-tag-#ideas'))
+              .evaluate()
+              .isNotEmpty &&
+          find
+              .byKey(const ValueKey('editor-tag-#личное'))
+              .evaluate()
+              .isNotEmpty &&
+          uiController
+                  .getTopLeft(find.byKey(const ValueKey('editor-tag-input')))
+                  .dx <
+              uiController
+                  .getTopLeft(find.byKey(const ValueKey('editor-tag-#ideas')))
+                  .dx,
       'Sidebar and editor render multi-color oval tags with tag input anchored on the left',
     );
     await uiController.tap(find.byTooltip('Close formatting'));
@@ -1085,10 +1372,7 @@ void main(List<String> args) async {
     );
     await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
     await uiController.pump(const Duration(milliseconds: 200));
-    check(
-      !lib.showFolders,
-      'Sidebar toggle hides the folder navigation pane',
-    );
+    check(!lib.showFolders, 'Sidebar toggle hides the folder navigation pane');
     await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
     await uiController.pump(const Duration(milliseconds: 200));
     check(
@@ -1190,7 +1474,9 @@ void main(List<String> args) async {
     final nowDt = DateTime.now();
     final old30 = lib.create()
       ..title = 'Two weeks ago'
-      ..updated = nowDt.subtract(const Duration(days: 15)).millisecondsSinceEpoch;
+      ..updated = nowDt
+          .subtract(const Duration(days: 15))
+          .millisecondsSinceEpoch;
     final oldYear = lib.create()
       ..title = 'Last year archive'
       ..updated = DateTime(nowDt.year - 1, 6, 10).millisecondsSinceEpoch;
@@ -1207,12 +1493,42 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 150));
     // --- Stage 4: Lists, checklists, and interactive tables ---
     final numBlocks = <Map<String, dynamic>>[
-      {'id': 'n1', 'type': 'text', 'text': 'One', 'list': 'number', 'indent': 0},
-      {'id': 'n2', 'type': 'text', 'text': 'Sub A', 'list': 'number', 'indent': 1},
-      {'id': 'n3', 'type': 'text', 'text': 'Sub B', 'list': 'number', 'indent': 1},
-      {'id': 'n4', 'type': 'text', 'text': 'Two', 'list': 'number', 'indent': 0},
+      {
+        'id': 'n1',
+        'type': 'text',
+        'text': 'One',
+        'list': 'number',
+        'indent': 0,
+      },
+      {
+        'id': 'n2',
+        'type': 'text',
+        'text': 'Sub A',
+        'list': 'number',
+        'indent': 1,
+      },
+      {
+        'id': 'n3',
+        'type': 'text',
+        'text': 'Sub B',
+        'list': 'number',
+        'indent': 1,
+      },
+      {
+        'id': 'n4',
+        'type': 'text',
+        'text': 'Two',
+        'list': 'number',
+        'indent': 0,
+      },
       {'id': 'brk', 'type': 'text', 'text': 'Break'},
-      {'id': 'n5', 'type': 'text', 'text': 'Fresh 1', 'list': 'number', 'indent': 0},
+      {
+        'id': 'n5',
+        'type': 'text',
+        'text': 'Fresh 1',
+        'list': 'number',
+        'indent': 0,
+      },
     ];
     check(
       ListUtils.numberFor(numBlocks, 0) == 1 &&
@@ -1231,9 +1547,27 @@ void main(List<String> args) async {
       'ListUtils.moveBlock reorders items cleanly within bounds',
     );
     final chkBlocks = <Map<String, dynamic>>[
-      {'id': 'c1', 'type': 'check', 'text': 'Task A', 'done': true, 'indent': 0},
-      {'id': 'c2', 'type': 'check', 'text': 'Sub A1', 'done': false, 'indent': 1},
-      {'id': 'c3', 'type': 'check', 'text': 'Task B', 'done': false, 'indent': 0},
+      {
+        'id': 'c1',
+        'type': 'check',
+        'text': 'Task A',
+        'done': true,
+        'indent': 0,
+      },
+      {
+        'id': 'c2',
+        'type': 'check',
+        'text': 'Sub A1',
+        'done': false,
+        'indent': 1,
+      },
+      {
+        'id': 'c3',
+        'type': 'check',
+        'text': 'Task B',
+        'done': false,
+        'indent': 0,
+      },
     ];
     final sortedChanged = ChecklistUtils.sortContiguousRun(chkBlocks, 0);
     check(
@@ -1272,7 +1606,12 @@ void main(List<String> args) async {
     TableUtils.moveColumn(pureTbl, 2, 0);
     final movedStyle = TableUtils.cellStyle(pureTbl, 2, 0);
     final parsedTsv = TableUtils.parseTsv('X\tY\tZ\r\n1\t2\t3\r\n');
-    TableUtils.pasteTsv(pureTbl, 'P1\tP2\tP3\tP4\nQ1\tQ2\tQ3\tQ4', startRow: 1, startCol: 0);
+    TableUtils.pasteTsv(
+      pureTbl,
+      'P1\tP2\tP3\tP4\nQ1\tQ2\tQ3\tQ4',
+      startRow: 1,
+      startCol: 0,
+    );
     final exportedTsv = TableUtils.exportTsv(
       TableUtils.cellsOf(pureTbl),
       r1: 1,
@@ -1281,7 +1620,9 @@ void main(List<String> args) async {
       c2: 1,
     );
     final exportedHtml = TableUtils.exportHtml(TableUtils.cellsOf(pureTbl));
-    final fromPipe = TableUtils.textToCells('Name | Role\nAlice | Lead\nBob | QA');
+    final fromPipe = TableUtils.textToCells(
+      'Name | Role\nAlice | Lead\nBob | QA',
+    );
     final backToText = TableUtils.cellsToText(fromPipe);
     check(
       movedStyle['bold'] == true &&
@@ -1333,7 +1674,9 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 200));
     await uiController.tap(find.text(stage4Note.title).first);
     await uiController.pump(const Duration(milliseconds: 420));
-    final s4Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final s4Editor = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
     check(
       s4Editor.note.id == stage4Note.id,
       'Selecting Stage 4 showcase note opens it in the editor',
@@ -1344,7 +1687,9 @@ void main(List<String> args) async {
     s4Editor.activeId = listSrc['id'] as String;
     s4Editor.listStyle('dash');
     await uiController.pump(const Duration(milliseconds: 150));
-    final dashItems = stage4Note.blocks.where((b) => b['list'] == 'dash').toList();
+    final dashItems = stage4Note.blocks
+        .where((b) => b['list'] == 'dash')
+        .toList();
     check(
       dashItems.length == 3 && dashItems[1]['text'] == 'Review milestones',
       'Multi-line text converts into dash list items',
@@ -1354,7 +1699,9 @@ void main(List<String> args) async {
     s4Editor.indent(1);
     s4Editor.moveActiveBlock(1);
     await uiController.pump(const Duration(milliseconds: 120));
-    final idxMoved = stage4Note.blocks.indexWhere((b) => b['id'] == dashItems[1]['id']);
+    final idxMoved = stage4Note.blocks.indexWhere(
+      (b) => b['id'] == dashItems[1]['id'],
+    );
     check(
       dashItems[1]['indent'] == 1 && idxMoved == 3,
       'List item indents and moves down cleanly',
@@ -1377,7 +1724,9 @@ void main(List<String> args) async {
     s4Editor.activeId = chkSrc['id'] as String;
     s4Editor.convertTextToChecklist();
     await uiController.pump(const Duration(milliseconds: 150));
-    final s4Checks = stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    final s4Checks = stage4Note.blocks
+        .where((b) => b['type'] == 'check')
+        .toList();
     check(
       s4Checks.length == 3,
       'Multi-line text converts into an interactive checklist',
@@ -1396,8 +1745,9 @@ void main(List<String> args) async {
     sortPrefRead.dispose();
     s4Editor.toggleCheckItem(s4Checks[0], true);
     await uiController.pump(const Duration(milliseconds: 150));
-    final checksAfterSort =
-        stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    final checksAfterSort = stage4Note.blocks
+        .where((b) => b['type'] == 'check')
+        .toList();
     check(
       checksAfterSort.first['text'] == 'Pack laptop' &&
           checksAfterSort[1]['text'] == 'Buy adapters' &&
@@ -1406,8 +1756,9 @@ void main(List<String> args) async {
     );
     s4Editor.toggleCheckItem(s4Checks[0], false);
     await uiController.pump(const Duration(milliseconds: 120));
-    final checksAfterUncheck =
-        stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    final checksAfterUncheck = stage4Note.blocks
+        .where((b) => b['type'] == 'check')
+        .toList();
     check(
       checksAfterUncheck.first['text'] == 'Pack laptop' &&
           checksAfterUncheck.every((b) => b['done'] != true),
@@ -1437,7 +1788,9 @@ void main(List<String> args) async {
     s4Editor.activeId = tblSrc['id'] as String;
     s4Editor.convertTextToTable();
     await uiController.pump(const Duration(milliseconds: 200));
-    final s4TblBlock = stage4Note.blocks.firstWhere((b) => b['type'] == 'table');
+    final s4TblBlock = stage4Note.blocks.firstWhere(
+      (b) => b['type'] == 'table',
+    );
     final s4TblState = uiController.state<TableBlockWidgetState>(
       find.byType(TableBlockWidget).first,
     );
@@ -1451,7 +1804,9 @@ void main(List<String> args) async {
       find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')),
     );
     await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')));
+    await uiController.tap(
+      find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')),
+    );
     await uiController.pump(const Duration(milliseconds: 120));
     await uiController.ensureVisible(find.byTooltip('Bold cell').first);
     await uiController.pump(const Duration(milliseconds: 80));
@@ -1487,7 +1842,9 @@ void main(List<String> args) async {
           s4TblBlock['cells'][3][2] == '210',
       'Excel TSV clipboard data pastes across table cells',
     );
-    await uiController.tap(find.byKey(ValueKey('tbl-col-${s4TblBlock['id']}-1')));
+    await uiController.tap(
+      find.byKey(ValueKey('tbl-col-${s4TblBlock['id']}-1')),
+    );
     await uiController.pump(const Duration(milliseconds: 120));
     await screenshot('$path/../stage4-lists-tables.png');
     s4Editor.convertTableToText(s4TblBlock);
@@ -1505,7 +1862,9 @@ void main(List<String> args) async {
     await lib.purge(stage4Note);
     await uiController.pump(const Duration(milliseconds: 200));
     // --- Stage 5: Tags (autocomplete, AND/OR, rename, merge, bulk delete, plain text), Smart Folders & Gallery ---
-    final hyphenTags = TagUtils.extract('Notes for #work-2026 and #my_project #проект-1');
+    final hyphenTags = TagUtils.extract(
+      'Notes for #work-2026 and #my_project #проект-1',
+    );
     final suggestedTags = TagUtils.suggestions(
       ['#work-2026', '#workshop', '#my_project', '#ideas'],
       'wo',
@@ -1581,9 +1940,7 @@ void main(List<String> args) async {
       tagMatch: 'any',
     );
     check(
-      andRes.length == 1 &&
-          andRes.single.id == tNote1.id &&
-          orRes.length == 3,
+      andRes.length == 1 && andRes.single.id == tNote1.id && orRes.length == 3,
       'Multi-tag filtering supports both AND (all selected) and OR (any selected) modes',
     );
     // SmartFolderRule: AND/OR, negation, attachment type, checklist states, relative/range dates
@@ -1635,7 +1992,10 @@ void main(List<String> args) async {
       'SmartFolderRule evaluates AND/OR, negation, attachment types, checklist states, and date ranges',
     );
     // Smart folder persistence, edit, and tag rename sync
-    final advSmart = await lib.createSmartFolder('Active Alpha', complexAndRule);
+    final advSmart = await lib.createSmartFolder(
+      'Active Alpha',
+      complexAndRule,
+    );
     await lib.flush();
     final sfRead = Library();
     await sfRead.open(directory: path);
@@ -1663,7 +2023,9 @@ void main(List<String> args) async {
     await lib.convertTagToPlainText('#gamma-2', onlyNote: tNote2);
     check(
       !tNote2.tagSet.contains('#gamma-2') &&
-          (tNote2.blocks.first['text'] as String).contains('Planning gamma-2 details'),
+          (tNote2.blocks.first['text'] as String).contains(
+            'Planning gamma-2 details',
+          ),
       'Converting a tag to plain text strips # while keeping the word in text',
     );
     await lib.deleteTags(['#beta_1', '#gamma-2']);
@@ -1708,7 +2070,9 @@ void main(List<String> args) async {
     await lib.deleteTag('#sprint_plan');
     await uiController.pump(const Duration(milliseconds: 200));
     // UI checks: inline #tag autocomplete, sidebar multi-tag AND/OR, Smart Folder Dialog, Gallery View
-    final s5Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final s5Editor = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
     final acBlk = <String, dynamic>{
       'id': uid(),
       'type': 'text',
@@ -1727,10 +2091,15 @@ void main(List<String> args) async {
     );
     await uiController.pump(const Duration(milliseconds: 150));
     check(
-      find.byKey(const ValueKey('inline-tag-suggest-#ideas')).evaluate().isNotEmpty,
+      find
+          .byKey(const ValueKey('inline-tag-suggest-#ideas'))
+          .evaluate()
+          .isNotEmpty,
       'Typing # prefix in editor shows inline tag autocomplete suggestions',
     );
-    await uiController.tap(find.byKey(const ValueKey('inline-tag-suggest-#ideas')));
+    await uiController.tap(
+      find.byKey(const ValueKey('inline-tag-suggest-#ideas')),
+    );
     await uiController.pump(const Duration(milliseconds: 120));
     check(
       acCtrl.text == 'Check #ideas ',
@@ -1754,10 +2123,15 @@ void main(List<String> args) async {
       text: '1. ',
       selection: TextSelection.collapsed(offset: 3),
     );
-    final numTriggered = s5Editor.handleAutoListShortcut(numAutoBlk, numAutoCtrl);
+    final numTriggered = s5Editor.handleAutoListShortcut(
+      numAutoBlk,
+      numAutoCtrl,
+    );
     await uiController.pump(const Duration(milliseconds: 100));
     check(
-      numTriggered && numAutoBlk['list'] == 'number' && numAutoBlk['text'] == '',
+      numTriggered &&
+          numAutoBlk['list'] == 'number' &&
+          numAutoBlk['text'] == '',
       'Typing "1. " automatically activates a numbered list',
     );
     final chkAutoBlk = <String, dynamic>{
@@ -1774,7 +2148,10 @@ void main(List<String> args) async {
       text: 'Intro\n- ',
       selection: TextSelection.collapsed(offset: 8),
     );
-    final chkTriggered = s5Editor.handleAutoListShortcut(chkAutoBlk, chkAutoCtrl);
+    final chkTriggered = s5Editor.handleAutoListShortcut(
+      chkAutoBlk,
+      chkAutoCtrl,
+    );
     await uiController.pump(const Duration(milliseconds: 120));
     final spawnedCheck = n.blocks.last;
     check(
@@ -1948,11 +2325,15 @@ void main(List<String> args) async {
             },
             {
               'a': 41 + autoLinkText.length + secLinkText.length,
-              'b': 41 +
+              'b':
+                  41 +
                   autoLinkText.length +
                   secLinkText.length +
                   customLinkText.length,
-              's': LinkUtils.encodeNoteLink(linkTargetNote.id, autoTitle: false),
+              's': LinkUtils.encodeNoteLink(
+                linkTargetNote.id,
+                autoTitle: false,
+              ),
             },
           ],
         },
@@ -1986,7 +2367,9 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 200));
     await uiController.tap(find.text('Stage 6 Links Hub').first);
     await uiController.pump(const Duration(milliseconds: 420));
-    final s6Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final s6Editor = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
     // Verify `>>` autocomplete inserts a real internal note link
     final triggerBlk = <String, dynamic>{
       'id': uid(),
@@ -2022,17 +2405,17 @@ void main(List<String> args) async {
       'Selecting a >> suggestion inserts an auto-updating internal note link',
     );
     // Verify Website Preview Card, Compact Link mode & Link Dialog display-mode selector
-    s6Editor.addInternalLinkBlock(
-      linkTargetNote.id,
-      displayMode: 'compact',
-    );
+    s6Editor.addInternalLinkBlock(linkTargetNote.id, displayMode: 'compact');
     await uiController.pump(const Duration(milliseconds: 120));
     final compactBlk = linkHostNote.blocks.firstWhere(
       (b) => b['type'] == 'link' && b['display'] == 'compact',
     );
     check(
       find.byKey(ValueKey('link-card-$hostCardBlkId')).evaluate().isNotEmpty &&
-          find.byKey(ValueKey('link-compact-${compactBlk['id']}')).evaluate().isNotEmpty,
+          find
+              .byKey(ValueKey('link-compact-${compactBlk['id']}'))
+              .evaluate()
+              .isNotEmpty,
       'Link blocks render strictly in chosen display mode (Card vs Compact)',
     );
     await screenshot('$path/../stage6-links.png');
@@ -2099,7 +2482,10 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 200));
     check(
       find.byKey(const ValueKey('new-folder-dialog')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('new-folder-make-smart')).evaluate().isNotEmpty,
+          find
+              .byKey(const ValueKey('new-folder-make-smart'))
+              .evaluate()
+              .isNotEmpty,
       'New folder dialog lets you immediately create a Smart Folder',
     );
     await uiController.tap(find.text('Cancel').last);
@@ -2203,7 +2589,10 @@ void main(List<String> args) async {
     final hiddenOk = await Native.hideQuickNote();
     await uiController.pump(const Duration(milliseconds: 200));
     final qnInfoHidden = await Native.getQuickNoteInfo();
-    await Native.configureQuickNote(hotCorner: 'bottomRight', hotkey: 'Ctrl+Alt+Q');
+    await Native.configureQuickNote(
+      hotCorner: 'bottomRight',
+      hotkey: 'Ctrl+Alt+Q',
+    );
     final qnInfoCfg = await Native.getQuickNoteInfo();
     await Native.configureQuickNote(hotCorner: 'off', hotkey: 'Ctrl+Alt+Q');
     final browserCtx = await Native.captureBrowserContext();
@@ -2225,9 +2614,10 @@ void main(List<String> args) async {
     );
     await lib.purge(linkHostNote);
     await lib.purge(linkTargetNote);
-    for (final qn in lib.notes
-        .where((x) => !x.purged && x.folder == SystemFolders.quickNotes)
-        .toList()) {
+    for (final qn
+        in lib.notes
+            .where((x) => !x.purged && x.folder == SystemFolders.quickNotes)
+            .toList()) {
       await lib.purge(qn);
     }
     await uiController.pump(const Duration(milliseconds: 200));

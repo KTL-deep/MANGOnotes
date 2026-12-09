@@ -13,13 +13,15 @@ class DatabaseMigrations {
     AttachmentStore store,
   ) async {
     final versionRows = await db.query('PRAGMA user_version');
-    final startVersion =
-        versionRows.isEmpty ? 0 : (int.tryParse(versionRows.first) ?? 0);
+    final startVersion = versionRows.isEmpty
+        ? 0
+        : (int.tryParse(versionRows.first) ?? 0);
     if (startVersion >= currentVersion) return startVersion;
 
     // Create a safety backup before upgrading an existing non-empty database.
     await _backupBeforeMigration(db, directory, startVersion);
 
+    final createdFiles = <String>[];
     await db.execute('BEGIN IMMEDIATE');
     try {
       if (startVersion < 1) {
@@ -29,7 +31,11 @@ class DatabaseMigrations {
           'applied_at INTEGER NOT NULL, '
           'description TEXT NOT NULL)',
         );
-        await _recordMigration(db, 1, 'Baseline schema with migration tracking');
+        await _recordMigration(
+          db,
+          1,
+          'Baseline schema with migration tracking',
+        );
       }
 
       if (startVersion < 2) {
@@ -74,6 +80,7 @@ class DatabaseMigrations {
                 name: (b['name'] as String?) ?? 'attachment',
                 base64Data: b['data'] as String,
               );
+              createdFiles.add(meta.relPath);
               await db.execute(
                 'INSERT OR REPLACE INTO attachments '
                 '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
@@ -111,7 +118,14 @@ class DatabaseMigrations {
       await db.execute('PRAGMA user_version = $currentVersion');
       await db.execute('COMMIT');
     } catch (_) {
-      await db.execute('ROLLBACK');
+      try {
+        await db.execute('ROLLBACK');
+      } catch (_) {}
+      for (final rel in createdFiles) {
+        try {
+          await store.deleteFile(rel);
+        } catch (_) {}
+      }
       rethrow;
     }
     return currentVersion;
@@ -138,17 +152,23 @@ class DatabaseMigrations {
     final countRows = await db.query('SELECT COUNT(*) FROM records');
     final count = countRows.isEmpty ? 0 : (int.tryParse(countRows.first) ?? 0);
     if (count == 0) return;
+    final dst = File('$directory/folio.sqlite.bak-v$fromVersion');
+    final tmp = File(
+      '${dst.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
     try {
-      await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
-      final src = File('$directory/folio.sqlite');
-      if (await src.exists()) {
-        final dst = File('$directory/folio.sqlite.bak-v$fromVersion');
-        if (!await dst.exists()) {
-          await src.copy(dst.path);
-        }
+      // SQLite takes a consistent snapshot, including committed WAL pages.
+      // Fail before migration if the recovery copy cannot be written.
+      await db.execute('VACUUM INTO ${NoteDatabase.quote(tmp.path)}');
+      if (await dst.exists()) {
+        await tmp.rename(
+          '${dst.path}.${DateTime.now().microsecondsSinceEpoch}',
+        );
+      } else {
+        await tmp.rename(dst.path);
       }
-    } catch (_) {
-      // Non-fatal if backup copy cannot be created.
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
     }
   }
 }

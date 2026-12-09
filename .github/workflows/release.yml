@@ -44,11 +44,11 @@ jobs:
       - name: Rename APK artifact
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/Folio-Android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-Android-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Folio-Android-APK
-          path: dist/Folio-Android-arm64.apk
+          name: MANGOnotes-Android-APK
+          path: dist/MANGOnotes-Android-arm64.apk
 
   build-windows:
     name: Build Windows x64 Release
@@ -65,17 +65,30 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter precache --windows
-      - name: Build Windows Release
+      - name: Build Windows Release (Setup EXE + Portable ZIP)
         shell: pwsh
         run: |
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
           powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ZipName MANGOnotes-Windows-x64-portable.zip
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\Folio-Windows-x64.zip -Force
+          Copy-Item packages\MANGOnotes-Windows-x64-portable.zip dist\MANGOnotes-Windows-x64-portable.zip -Force
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (!$iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (!$iscc -and (Test-Path 'C:\Program Files\Inno Setup 6\ISCC.exe')) { $iscc = 'C:\Program Files\Inno Setup 6\ISCC.exe' }
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith('v')) { $env:GITHUB_REF_NAME.Substring(1) } else { '0.1.0' }
+          & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/upload-artifact@v4
         with:
-          name: Folio-Windows-ZIP
-          path: dist/Folio-Windows-x64.zip
+          name: MANGOnotes-Windows-Artifacts
+          path: |
+            dist/MANGOnotes-Windows-x64-Setup.exe
+            dist/MANGOnotes-Windows-x64-portable.zip
 
   release:
     name: Publish GitHub Release
@@ -93,5 +106,6 @@ jobs:
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
           generate_release_notes: true
           files: |
-            artifacts/Folio-Android-APK/Folio-Android-arm64.apk
-            artifacts/Folio-Windows-ZIP/Folio-Windows-x64.zip
+            artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64.apk
+            artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
+            artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip

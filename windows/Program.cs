@@ -265,7 +265,7 @@ internal sealed class FlutterWindow : Form
         Marshal.FreeHGlobal(args);
         if (engine == IntPtr.Zero)
         {
-            MessageBox.Show("The Flutter engine could not start.", "Folio");
+            MessageBox.Show("The Flutter engine could not start.", "Notes");
             Close();
             return;
         }
@@ -274,7 +274,7 @@ internal sealed class FlutterWindow : Form
         controller = Engine.FlutterDesktopViewControllerCreate(ClientSize.Width, ClientSize.Height, engine);
         if (controller == IntPtr.Zero)
         {
-            MessageBox.Show("The Flutter view could not start.", "Folio");
+            MessageBox.Show("The Flutter view could not start.", "Notes");
             Close();
             return;
         }
@@ -314,7 +314,7 @@ internal sealed class FlutterWindow : Form
                 switch (method)
                 {
                     case "pick":
-                        using (var dialog = new OpenFileDialog { Title = "Add a file to Folio", CheckFileExists = true })
+                        using (var dialog = new OpenFileDialog { Title = "Add a file", CheckFileExists = true })
                         {
                             if (dialog.ShowDialog(this) == DialogResult.OK)
                             {
@@ -326,7 +326,7 @@ internal sealed class FlutterWindow : Form
                         }
                         break;
                     case "export":
-                        using (var dialog = new SaveFileDialog { Title = "Export from Folio", FileName = SafeName(a.GetProperty("name").GetString()!), OverwritePrompt = true })
+                        using (var dialog = new SaveFileDialog { Title = "Export", FileName = SafeName(a.GetProperty("name").GetString()!), OverwritePrompt = true })
                         {
                             if (dialog.ShowDialog(this) == DialogResult.OK)
                             {
@@ -412,7 +412,7 @@ internal sealed class FlutterWindow : Form
                             break;
                         }
                     case "setTitle":
-                        Text = a.GetProperty("title").GetString() ?? "Folio";
+                        Text = a.GetProperty("title").GetString() ?? "Notes";
                         value = true;
                         break;
                     case "setWindowTheme":
@@ -546,7 +546,7 @@ internal sealed class FlutterWindow : Form
                         break;
                     case "quit":
                         value = true;
-                        if (arguments.Contains("--qa")) manager.CloseAllWindows();
+                        if (arguments.Contains("--qa")) BeginInvoke((Action)(() => manager.CloseAllWindows()));
                         else
                         {
                             closing = true;
@@ -561,8 +561,11 @@ internal sealed class FlutterWindow : Form
             {
                 error = ex.Message;
             }
-            var reply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(error == null ? new { value } : (object)new { error }));
-            Engine.FlutterDesktopMessengerSendResponse(source, handle, reply, (nuint)reply.Length);
+            if (controller != IntPtr.Zero && !IsDisposed)
+            {
+                var reply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(error == null ? new { value } : (object)new { error }));
+                Engine.FlutterDesktopMessengerSendResponse(source, handle, reply, (nuint)reply.Length);
+            }
         });
     }
 
@@ -599,7 +602,7 @@ internal sealed class FlutterWindow : Form
         GC.KeepAlive(handler);
         if (!reply.Task.IsCompletedSuccessfully || reply.Task.Result != "ready")
         {
-            MessageBox.Show(this, "Some changes could not be saved. Retry saving before closing Folio.", "Folio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Some changes could not be saved. Retry saving before closing.", "Notes", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         closing = true;

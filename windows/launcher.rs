@@ -32,7 +32,7 @@ unsafe fn env(name:&[u16],value:*const u16){SetEnvironmentVariableW(name.as_ptr(
  env(&[68,79,84,78,69,84,95,82,79,79,84,95,88,54,52,0],runtime);
  env(&[68,79,84,78,69,84,95,77,85,76,84,73,76,69,86,69,76,95,76,79,79,75,85,80,0],[48u16,0].as_ptr());
  let mut a=0;copy(app,&mut a,runtime,n);ascii(app,&mut a,b"\\dotnet.exe");
- let mut c=0;ascii(command,&mut c,b"\"");copy(command,&mut c,app,a);ascii(command,&mut c,b"\" \"");copy(command,&mut c,module,root);ascii(command,&mut c,b"\\Folio.dll\"");
+ let mut c=0;ascii(command,&mut c,b"\"");copy(command,&mut c,app,a);ascii(command,&mut c,b"\" \"");copy(command,&mut c,module,root);ascii(command,&mut c,b"\\MANGOnotes.dll\"");
  let original=GetCommandLineW();let mut offset=0;
  if original.read()==34{offset=1;while original.add(offset).read()!=0&&original.add(offset).read()!=34{offset+=1;}if original.add(offset).read()==34{offset+=1;}}
  else{while original.add(offset).read()!=0&&original.add(offset).read()!=32{offset+=1;}}

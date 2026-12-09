@@ -174,7 +174,7 @@ class _FolioState extends State<Folio> {
     builder: (context, _) => RepaintBoundary(
       key: captureKey,
       child: MaterialApp(
-        title: 'Folio',
+        title: widget.lib.t('Notes', 'Заметки'),
         debugShowCheckedModeBanner: false,
         locale: Locale(widget.lib.language),
         supportedLocales: const [Locale('en'), Locale('ru')],
@@ -202,7 +202,7 @@ class _FolioState extends State<Folio> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const Text(
-                            'Folio could not open your local library / Не удалось открыть локальную библиотеку',
+                            'Could not open your local library / Не удалось открыть локальную библиотеку',
                             style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
@@ -3785,8 +3785,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 SnackBar(
                                   content: Text(
                                     lib.t(
-                                      'Registered folio:// protocol for this Windows user',
-                                      'Протокол folio:// зарегистрирован для текущего пользователя',
+                                      'Registered note links for this Windows user',
+                                      'Ссылки на заметки зарегистрированы для текущего пользователя',
                                     ),
                                   ),
                                 ),
@@ -3796,8 +3796,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           icon: const Icon(Icons.link, size: 16),
                           label: Text(
                             lib.t(
-                              'Enable folio:// links',
-                              'Включить ссылки folio://',
+                              'Enable note links',
+                              'Включить ссылки на заметки',
                             ),
                           ),
                         ),
@@ -3903,7 +3903,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     controller: url,
                     decoration: InputDecoration(
                       labelText: lib.t('HTTPS file URL', 'HTTPS-адрес файла'),
-                      hintText: 'https://cloud.example/notes.folio',
+                      hintText: 'https://cloud.example/notes-backup',
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -3984,7 +3984,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 22),
                   Text(
-                    '${lib.t('Folio 1.0 · Native Flutter · Offline first', 'Folio 1.0 · Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                    '${lib.t('1.0 · Native Flutter · Offline first', '1.0 · Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 10,

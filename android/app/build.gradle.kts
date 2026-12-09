@@ -9,7 +9,7 @@ android {
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
         versionCode = 1
-        versionName = "1.0.0-beta.1"
+        versionName = "0.1.0"
     }
     buildTypes {
         getByName("release") {

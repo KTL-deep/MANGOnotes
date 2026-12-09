@@ -55,7 +55,7 @@ public class MainActivity extends FlutterActivity {
   static String safe(String name){return new File(name.replace('\\','_')).getName();}
   void authenticate(Runnable yes,Runnable no){
     java.util.concurrent.atomic.AtomicBoolean complete=new java.util.concurrent.atomic.AtomicBoolean(false); Runnable success=()->{if(complete.compareAndSet(false,true))yes.run();}; Runnable failure=()->{if(complete.compareAndSet(false,true))no.run();};
-    BiometricPrompt.Builder builder=new BiometricPrompt.Builder(this).setTitle("Folio").setSubtitle("Verify your identity to access this note");
+    BiometricPrompt.Builder builder=new BiometricPrompt.Builder(this).setTitle("Protected note").setSubtitle("Verify your identity to access this note");
     if(Build.VERSION.SDK_INT>=30)builder.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG|android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
     else builder.setNegativeButton("Cancel",getMainExecutor(),(d,w)->failure.run());
     builder.build().authenticate(new CancellationSignal(),getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){

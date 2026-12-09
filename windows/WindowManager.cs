@@ -97,7 +97,7 @@ internal sealed class WindowManager : ApplicationContext
             RestoreAndFocus(mainWindow);
             return mainWindow;
         }
-        var win = new FlutterWindow(this, baseArguments, noteId: null, initialTitle: "Folio", isQuickNote: false);
+        var win = new FlutterWindow(this, baseArguments, noteId: null, initialTitle: "Notes", isQuickNote: false);
         mainWindow = win;
         TrackWindow(win);
         win.Show();
@@ -125,7 +125,7 @@ internal sealed class WindowManager : ApplicationContext
         {
             childArgs = childArgs.Concat(new[] { "--uri", launchUri }).ToArray();
         }
-        var win = new FlutterWindow(this, childArgs, noteId: null, initialTitle: "Quick Note — Folio", isQuickNote: true);
+        var win = new FlutterWindow(this, childArgs, noteId: null, initialTitle: "Quick Note", isQuickNote: true);
         win.TopMost = quickNoteAlwaysOnTop;
         quickNoteWindow = win;
         TrackWindow(win);
@@ -184,7 +184,7 @@ internal sealed class WindowManager : ApplicationContext
         }
 
         var childArgs = BuildChildArgs("--note", noteId);
-        string windowTitle = string.IsNullOrWhiteSpace(title) ? "Folio" : $"{title} — Folio";
+        string windowTitle = string.IsNullOrWhiteSpace(title) ? "Notes" : title;
         var win = new FlutterWindow(this, childArgs, noteId: noteId, initialTitle: windowTitle, isQuickNote: false);
         noteWindows[noteId] = win;
         TrackWindow(win);

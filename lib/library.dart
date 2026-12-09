@@ -112,16 +112,18 @@ class Library extends ChangeNotifier {
   /// and [quickNoteResumeLast] is enabled), or creates a new Quick Note.
   Note openOrCreateQuickNote({bool forceNew = false}) {
     if (!forceNew && quickNoteResumeLast) {
-      final existing = notes
-          .where(
-            (n) =>
-                !n.purged &&
-                n.deleted == null &&
-                !n.locked &&
-                (n.folder == SystemFolders.quickNotes || n.source == 'quick'),
-          )
-          .toList()
-        ..sort((a, b) => b.updated.compareTo(a.updated));
+      final existing =
+          notes
+              .where(
+                (n) =>
+                    !n.purged &&
+                    n.deleted == null &&
+                    !n.locked &&
+                    (n.folder == SystemFolders.quickNotes ||
+                        n.source == 'quick'),
+              )
+              .toList()
+            ..sort((a, b) => b.updated.compareTo(a.updated));
       if (existing.isNotEmpty) return existing.first;
     }
     return create(SystemFolders.quickNotes, 'quick');
@@ -192,7 +194,16 @@ class Library extends ChangeNotifier {
     portableMode = await Native.isPortable();
     await db.open(dataDirectory);
     attachments = AttachmentStore(dataDirectory);
-    schemaVersion = await DatabaseMigrations.run(db, dataDirectory, attachments);
+    schemaVersion = await DatabaseMigrations.run(
+      db,
+      dataDirectory,
+      attachments,
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS attachment_cleanup '
+      '(rel_path TEXT PRIMARY KEY)',
+    );
+    await _finishAttachmentCleanup(sweepUnreferenced: true);
 
     notes.addAll(
       (await db.query(
@@ -268,7 +279,6 @@ class Library extends ChangeNotifier {
     for (final n in notes.where((n) => n.deleted != null && !n.purged)) {
       if (DateTime.now().millisecondsSinceEpoch - n.deleted! >
           const Duration(days: 30).inMilliseconds) {
-        await _removeStoredAttachmentsForNote(n.id);
         n.purged = true;
         n.blocks = [];
         n.title = '';
@@ -276,13 +286,17 @@ class Library extends ChangeNotifier {
         n.cipher = '';
         n.locked = false;
         n.updated = DateTime.now().millisecondsSinceEpoch;
-        await db.put(n.id, 'note', n.json());
+        await _attachmentTransaction((_) async {
+          await db.put(n.id, 'note', n.json());
+          await _removeStoredAttachmentsForNote(n.id);
+        });
+        await _finishAttachmentCleanup();
       }
     }
     notifyListeners();
   }
 
-  Future<void> _hydrateAttachments(Note n) async {
+  Future<void> _hydrateAttachments(Note n, {bool requireBytes = false}) async {
     if (n.locked || n.purged) return;
     for (final b in n.blocks) {
       if (b['type'] == 'file' &&
@@ -293,6 +307,9 @@ class Library extends ChangeNotifier {
           b['data'] = data;
         }
       }
+      if (requireBytes && b['type'] == 'file' && b['data'] is! String) {
+        throw StateError(t('Attachment content is missing.', 'Файл вложения отсутствует.'));
+      }
     }
   }
 
@@ -301,22 +318,28 @@ class Library extends ChangeNotifier {
   Future<Map<String, dynamic>> _prepareRecordForStorage(
     Note note,
     Map<String, dynamic> record,
+    List<String> createdFiles,
   ) async {
     if (note.locked || note.purged) return record;
     final storedBlocks = <Map<String, dynamic>>[];
     final keepIds = <String>{};
+    final owned = (await db.query(
+      'SELECT id FROM attachments '
+      'WHERE note_id=${NoteDatabase.quote(note.id)}',
+    )).toSet();
     for (final raw in (record['blocks'] as List? ?? [])) {
       final b = Map<String, dynamic>.from(raw as Map);
       if (b['type'] == 'file') {
         final data = b['data'] as String?;
-        if (data != null && data.isNotEmpty) {
+        if (data != null) {
           final existingId = b['attachmentId'] as String?;
           final meta = await attachments.saveBase64(
             noteId: note.id,
             name: (b['name'] as String?) ?? 'attachment',
             base64Data: data,
-            existingId: existingId,
+            existingId: owned.contains(existingId) ? existingId : null,
           );
+          if (!owned.contains(meta.id)) createdFiles.add(meta.relPath);
           await db.execute(
             'INSERT OR REPLACE INTO attachments '
             '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
@@ -330,25 +353,16 @@ class Library extends ChangeNotifier {
             '${meta.createdAt})',
           );
           keepIds.add(meta.id);
-          // Sync metadata back onto the in-memory block too.
-          final liveBlock = note.blocks
-              .where((x) => x['id'] == b['id'])
-              .firstOrNull;
-          if (liveBlock != null) {
-            liveBlock['attachmentId'] = meta.id;
-            liveBlock['relPath'] = meta.relPath;
-            liveBlock['size'] = meta.sizeBytes;
-            liveBlock['sha256'] = meta.sha256Hex;
-            liveBlock['mime'] = meta.mime;
-          }
           b['attachmentId'] = meta.id;
           b['relPath'] = meta.relPath;
           b['size'] = meta.sizeBytes;
           b['sha256'] = meta.sha256Hex;
           b['mime'] = meta.mime;
           b.remove('data');
-        } else if (b['attachmentId'] is String) {
+        } else if (owned.contains(b['attachmentId'])) {
           keepIds.add(b['attachmentId'] as String);
+        } else {
+          throw const FormatException('Missing attachment content.');
         }
       }
       storedBlocks.add(b);
@@ -363,7 +377,10 @@ class Library extends ChangeNotifier {
       final id = row.substring(0, sep);
       final rel = row.substring(sep + 1);
       if (!keepIds.contains(id)) {
-        await attachments.deleteFile(rel);
+        await db.execute(
+          'INSERT OR IGNORE INTO attachment_cleanup VALUES '
+          '(${NoteDatabase.quote(rel)})',
+        );
         await db.execute(
           'DELETE FROM attachments WHERE id=${NoteDatabase.quote(id)}',
         );
@@ -372,25 +389,92 @@ class Library extends ChangeNotifier {
     return {...record, 'blocks': storedBlocks};
   }
 
+  void _applyCommittedFiles(Note note, Map<String, dynamic> record) {
+    for (final b in (record['blocks'] as List).cast<Map>()) {
+      if (b['type'] != 'file') continue;
+      final live = note.blocks.where((x) => x['id'] == b['id']).firstOrNull;
+      if (live != null) {
+        for (final k in ['attachmentId', 'relPath', 'size', 'sha256', 'mime']) {
+          live[k] = b[k];
+        }
+      }
+    }
+  }
+
+  Future<void> _attachmentTransaction(
+    Future<void> Function(List<String>) write,
+  ) async {
+    final created = <String>[];
+    await db.execute('BEGIN IMMEDIATE');
+    try {
+      await write(created);
+      await db.execute('COMMIT');
+    } catch (_) {
+      try {
+        await db.execute('ROLLBACK');
+      } catch (_) {}
+      for (final rel in created) {
+        try {
+          await attachments.deleteFile(rel);
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _finishAttachmentCleanup({
+    bool sweepUnreferenced = false,
+  }) async {
+    await db.execute('BEGIN IMMEDIATE');
+    try {
+      final committed = (await db.query(
+        'SELECT rel_path FROM attachments',
+      )).toSet();
+      for (final rel in await db.query(
+        'SELECT rel_path FROM attachment_cleanup',
+      )) {
+        if (!committed.contains(rel)) {
+          await attachments.deleteFile(rel);
+        }
+        await db.execute(
+          'DELETE FROM attachment_cleanup WHERE '
+          'rel_path=${NoteDatabase.quote(rel)}',
+        );
+      }
+      if (sweepUnreferenced) {
+        await attachments.deleteUnreferenced(committed);
+      }
+      await db.execute('COMMIT');
+    } catch (_) {
+      try {
+        await db.execute('ROLLBACK');
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
   Future<void> _removeStoredAttachmentsForNote(String noteId) async {
     final rows = await db.query(
       'SELECT rel_path FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
     );
     for (final rel in rows) {
-      await attachments.deleteFile(rel);
+      await db.execute(
+        'INSERT OR IGNORE INTO attachment_cleanup VALUES '
+        '(${NoteDatabase.quote(rel)})',
+      );
     }
     await db.execute(
       'DELETE FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
     );
   }
 
-  void _enqueue(Future<void> Function() action) {
+  Future<void> _enqueue(Future<void> Function() action) {
     saving = true;
     _pendingSaves++;
     if (!saveFailed) status = '';
     notifyListeners();
-    _queue = _queue
-        .then((_) => action())
+    final result = _queue.then((_) => action());
+    _queue = result
         .catchError((Object e) {
           saveFailed = true;
           status = e.toString();
@@ -399,6 +483,7 @@ class Library extends ChangeNotifier {
           saving = --_pendingSaves > 0;
           notifyListeners();
         });
+    return result;
   }
 
   Future<void> flush() => _queue;
@@ -411,10 +496,28 @@ class Library extends ChangeNotifier {
     final encrypt = note.locked && unlocked.contains(note.id);
     _enqueue(() async {
       Map<String, dynamic> toWrite = record;
-      if (encrypt) {
+      if (encrypt || (note.locked && record['locked'] == false)) {
+        toWrite = {
+          ...record,
+          'locked': true,
+          'title': '',
+          'tags': '',
+          'blocks': [],
+        };
         toWrite['cipher'] = note.cipher = await Native.protect(snapshot);
       } else if (!note.locked && !note.purged) {
-        toWrite = await _prepareRecordForStorage(note, record);
+        await _attachmentTransaction((created) async {
+          toWrite = await _prepareRecordForStorage(
+            note,
+            record,
+            created,
+          );
+          await db.put(note.id, 'note', toWrite);
+        });
+        _applyCommittedFiles(note, toWrite);
+        await _finishAttachmentCleanup();
+        await Native.notifyChanged(noteId: note.id);
+        return;
       }
       await db.put(note.id, 'note', toWrite);
       await Native.notifyChanged(noteId: note.id);
@@ -551,7 +654,8 @@ class Library extends ChangeNotifier {
   }
 
   Note create([String folder = 'notes', String? source]) {
-    final inferredSource = source ??
+    final inferredSource =
+        source ??
         switch (folder) {
           SystemFolders.quickNotes => 'quick',
           SystemFolders.imported => 'imported',
@@ -712,9 +816,9 @@ class Library extends ChangeNotifier {
       if (target == null) return false;
     }
     folder.parent = newParentId;
-    final siblings = childFolders(newParentId)
-        .where((f) => f.id != folder.id)
-        .toList();
+    final siblings = childFolders(
+      newParentId,
+    ).where((f) => f.id != folder.id).toList();
     folder.order = siblings.isEmpty
         ? 1
         : (siblings.map((f) => f.order).reduce((a, b) => a > b ? a : b) + 1);
@@ -724,9 +828,9 @@ class Library extends ChangeNotifier {
 
   Future<bool> reorderFolder(Folder folder, int delta) async {
     if (folder.id == 'notes') return false;
-    final siblings = childFolders(folder.parent)
-        .where((f) => f.id != 'notes')
-        .toList();
+    final siblings = childFolders(
+      folder.parent,
+    ).where((f) => f.id != 'notes').toList();
     final idx = siblings.indexWhere((f) => f.id == folder.id);
     if (idx < 0) return false;
     final nextIdx = idx + delta;
@@ -817,9 +921,7 @@ class Library extends ChangeNotifier {
         }
       }
     }
-    for (final n in notes.where(
-      (n) => !n.purged && ids.contains(n.folder),
-    )) {
+    for (final n in notes.where((n) => !n.purged && ids.contains(n.folder))) {
       if (!n.locked && customRule == null) {
         final existing = TagUtils.extract(n.tags);
         if (!existing.contains(slug)) {
@@ -1050,25 +1152,44 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> purge(Note n) async {
-    await _removeStoredAttachmentsForNote(n.id);
-    await db.execute(
-      'DELETE FROM recent_notes WHERE note_id=${NoteDatabase.quote(n.id)}',
-    );
-    n.purged = true;
-    n.title = '';
-    n.tags = '';
-    n.blocks = [];
-    n.cipher = '';
-    n.locked = false;
-    unlocked.remove(n.id);
-    changed(n);
-    await flush();
-    await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    await _enqueue(() async {
+      await _attachmentTransaction((_) async {
+        await db.put(n.id, 'note', {
+          ...n.json(),
+          'purged': true,
+          'title': '',
+          'tags': '',
+          'blocks': [],
+          'cipher': '',
+          'locked': false,
+          'updated': stamp,
+        });
+        await _removeStoredAttachmentsForNote(n.id);
+        await db.execute(
+          'DELETE FROM recent_notes WHERE note_id=${NoteDatabase.quote(n.id)}',
+        );
+      });
+      n.purged = true;
+      n.title = '';
+      n.tags = '';
+      n.blocks = [];
+      n.cipher = '';
+      n.locked = false;
+      unlocked.remove(n.id);
+      n.updated = stamp;
+      await _finishAttachmentCleanup();
+      await Native.notifyChanged(noteId: n.id);
+      await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+    });
   }
+
+  Future<bool> verifyIdentity() async =>
+      await Native.call('authenticate') == true;
 
   Future<void> protect(Note n) async {
     if (n.locked) return;
-    if (await Native.call('authenticate') != true) {
+    if (!await verifyIdentity()) {
       throw StateError(
         t(
           'Device authentication was cancelled or is unavailable.',
@@ -1076,16 +1197,32 @@ class Library extends ChangeNotifier {
         ),
       );
     }
-    await _hydrateAttachments(n);
-    n.cipher = await Native.protect(jsonEncode(n.content()));
-    n.locked = true;
-    unlocked.add(n.id);
-    await _removeStoredAttachmentsForNote(n.id);
-    changed(n);
-    await flush();
-    // Truncate the journal so an older plaintext version is not left in WAL.
-    await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
-    await db.execute('VACUUM');
+    await _enqueue(() async {
+      if (n.locked || n.purged) return;
+      await _hydrateAttachments(n, requireBytes: true);
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final cipher = await Native.protect(jsonEncode(n.content()));
+      await _attachmentTransaction((_) async {
+        await db.put(n.id, 'note', {
+          ...n.json(),
+          'locked': true,
+          'cipher': cipher,
+          'blocks': [],
+          'title': '',
+          'tags': '',
+          'updated': stamp,
+        });
+        await _removeStoredAttachmentsForNote(n.id);
+      });
+      n.cipher = cipher;
+      n.locked = true;
+      n.updated = stamp;
+      unlocked.add(n.id);
+      await _finishAttachmentCleanup();
+      await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+      await db.execute('VACUUM');
+      await Native.notifyChanged(noteId: n.id);
+    });
   }
 
   Future<void> unlock(Note n) async {
@@ -1113,7 +1250,9 @@ class Library extends ChangeNotifier {
   }
 
   SortConfig effectiveSort(String viewId) {
-    final folder = folders.where((f) => f.id == viewId && !f.removed).firstOrNull;
+    final folder = folders
+        .where((f) => f.id == viewId && !f.removed)
+        .firstOrNull;
     if (folder != null && (folder.sortBy != null || folder.sortAsc != null)) {
       final by = folder.sortBy ?? sort;
       final asc = folder.sortAsc ?? (by == 'title' ? true : sortAsc);
@@ -1133,7 +1272,9 @@ class Library extends ChangeNotifier {
     bool? asc,
     bool resetToDefault = false,
   }) async {
-    final folder = folders.where((f) => f.id == viewId && !f.removed).firstOrNull;
+    final folder = folders
+        .where((f) => f.id == viewId && !f.removed)
+        .firstOrNull;
     if (folder != null) {
       if (resetToDefault) {
         folder.sortBy = null;
@@ -1141,7 +1282,8 @@ class Library extends ChangeNotifier {
       } else {
         final current = effectiveSort(viewId);
         final nextBy = by ?? current.by;
-        final nextAsc = asc ??
+        final nextAsc =
+            asc ??
             (by != null && by != current.by
                 ? (nextBy == 'title')
                 : current.asc);
@@ -1157,7 +1299,8 @@ class Library extends ChangeNotifier {
     } else {
       final current = effectiveSort(viewId);
       final nextBy = by ?? current.by;
-      final nextAsc = asc ??
+      final nextAsc =
+          asc ??
           (by != null && by != current.by ? (nextBy == 'title') : current.asc);
       viewSorts[viewId] = (by: nextBy, asc: nextAsc);
     }
@@ -1183,11 +1326,15 @@ class Library extends ChangeNotifier {
       case 'sortAsc':
         sortAsc = value == 'true';
       case 'sidebarWidth':
-        sidebarWidth =
-            (double.tryParse(value) ?? defaultSidebarWidth).clamp(180.0, 380.0);
+        sidebarWidth = (double.tryParse(value) ?? defaultSidebarWidth).clamp(
+          180.0,
+          380.0,
+        );
       case 'listWidth':
-        listWidth =
-            (double.tryParse(value) ?? defaultListWidth).clamp(240.0, 520.0);
+        listWidth = (double.tryParse(value) ?? defaultListWidth).clamp(
+          240.0,
+          520.0,
+        );
       case 'showFolders':
         showFolders = value != 'false';
       case 'typographicReplacements':
@@ -1288,7 +1435,8 @@ class Library extends ChangeNotifier {
             n.folder == SystemFolders.callRecordings ||
                 n.source == 'call_recording',
           SystemFolders.checklist => !n.locked && n.matchesRule('checklist'),
-          SystemFolders.attachments => !n.locked && n.matchesRule('attachments'),
+          SystemFolders.attachments =>
+            !n.locked && n.matchesRule('attachments'),
           _ =>
             view.startsWith('#')
                 ? (!n.locked && n.tagSet.contains(view.toLowerCase()))
@@ -1306,9 +1454,7 @@ class Library extends ChangeNotifier {
     }).toList();
 
     if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
-      result.sort(
-        (a, b) => (b.openedAt ?? 0).compareTo(a.openedAt ?? 0),
-      );
+      result.sort((a, b) => (b.openedAt ?? 0).compareTo(a.openedAt ?? 0));
       return result;
     }
 
@@ -1342,7 +1488,7 @@ class Library extends ChangeNotifier {
         data['version'] != 1 ||
         data['notes'] is! List ||
         data['folders'] is! List) {
-      throw const FormatException('This is not a supported Folio backup.');
+      throw const FormatException('This is not a supported notes backup.');
     }
     // Validate the entire input before changing the library.
     final incoming = (data['notes'] as List)
@@ -1351,54 +1497,68 @@ class Library extends ChangeNotifier {
     final incomingFolders = (data['folders'] as List)
         .map((j) => Folder.from(Map<String, dynamic>.from(j)))
         .toList();
-    await flush();
-    await db.execute('BEGIN IMMEDIATE');
-    try {
+    for (final n in incoming) {
+      for (final b in n.blocks.where((b) => b['type'] == 'file')) {
+        // Backups transport bytes. Never resolve a sender's local file names.
+        if (b['data'] is! String) {
+          throw const FormatException('Backup is missing attachment bytes.');
+        }
+        b.remove('attachmentId');
+        b.remove('relPath');
+      }
+    }
+    await _enqueue(() async {
+      await _attachmentTransaction((created) async {
+        for (final n in incoming) {
+          final old = notes.where((x) => x.id == n.id).firstOrNull;
+          if (old == null || old.updated < n.updated) {
+            final prepared = await _prepareRecordForStorage(
+              n,
+              n.json(),
+              created,
+            );
+            await db.put(n.id, 'note', prepared);
+            // Incoming notes are private until the transaction commits.
+            _applyCommittedFiles(n, prepared);
+            if (n.locked || n.purged) await _removeStoredAttachmentsForNote(n.id);
+          }
+        }
+        for (final f in incomingFolders) {
+          final old = folders.where((x) => x.id == f.id).firstOrNull;
+          if (old == null || old.updated < f.updated) {
+            await db.put(f.id, 'folder', f.json());
+          }
+        }
+      });
       for (final n in incoming) {
-        final old = notes.where((x) => x.id == n.id).firstOrNull;
-        if (old == null || old.updated < n.updated) {
-          final prepared = await _prepareRecordForStorage(n, n.json());
-          await db.put(n.id, 'note', prepared);
+        final index = notes.indexWhere((x) => x.id == n.id);
+        if (index < 0) {
+          notes.add(n);
+        } else if (notes[index].updated < n.updated) {
+          notes[index] = n;
+          unlocked.remove(n.id);
         }
       }
       for (final f in incomingFolders) {
-        final old = folders.where((x) => x.id == f.id).firstOrNull;
-        if (old == null || old.updated < f.updated) {
-          await db.put(f.id, 'folder', f.json());
+        final index = folders.indexWhere((x) => x.id == f.id);
+        if (index < 0) {
+          folders.add(f);
+        } else if (folders[index].updated < f.updated) {
+          folders[index] = f;
         }
       }
-      await db.execute('COMMIT');
-    } catch (_) {
-      await db.execute('ROLLBACK');
-      rethrow;
-    }
-    for (final n in incoming) {
-      final index = notes.indexWhere((x) => x.id == n.id);
-      if (index < 0) {
-        notes.add(n);
-      } else if (notes[index].updated < n.updated) {
-        notes[index] = n;
-        unlocked.remove(n.id);
-      }
-    }
-    for (final f in incomingFolders) {
-      final index = folders.indexWhere((x) => x.id == f.id);
-      if (index < 0) {
-        folders.add(f);
-      } else if (folders[index].updated < f.updated) {
-        folders[index] = f;
-      }
-    }
-    notifyListeners();
+      notifyListeners();
+      await _finishAttachmentCleanup();
+    });
   }
 
   Future<void> backup() async {
     await flush();
     for (final n in notes) {
-      await _hydrateAttachments(n);
+      await _hydrateAttachments(n, requireBytes: true);
     }
     await Native.export(
-      'Folio-backup.folio',
+      'notes-backup.folio',
       base64Encode(utf8.encode(jsonEncode(bundle(includeProtected: true)))),
     );
   }

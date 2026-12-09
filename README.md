@@ -1,12 +1,12 @@
-# Folio (`v1.0.0-beta.1`)
+# MANGOnotes (`v0.1.0`)
 
-**Folio** — нативное, быстрое и полностью автономное приложение для заметок для **Windows** и **Android**, созданное на **Flutter / Dart** с локальной базой **SQLite** и собственным легковесным Win32/.NET 10 хостом на Windows.
+**MANGOnotes** — нативное, быстрое и полностью автономное приложение для заметок для **Windows** и **Android**, созданное на **Flutter / Dart** с локальной базой **SQLite** и собственным легковесным Win32/.NET 10 хостом на Windows.
 
 Никакого браузерного движка, обязательной регистрации, подписки или телеметрии — все заметки, вложения и настройки хранятся локально.
 
 ---
 
-## Возможности бета-версии (`v1.0.0-beta.1`)
+## Возможности релиза (`v0.1.0`)
 
 - **Интерфейс Windows (Этап 1):** трёхпанельный интерфейс с изменяемыми ширинами панелей, скрытием боковой панели (`Ctrl+\`), сохранением геометрии окон и поддержкой нескольких мониторов / DPI, открытием заметок в отдельных окнах с живой синхронизацией, полноэкранным режимом (`F11`), светлой/тёмной/системной темой, 6 акцентными цветами и настраиваемой панелью инструментов.
 - **Заметки, папки и локальное хранение (Этап 2):** SQLite WAL + автоматические транзакционные миграции (`v0 → v2`) с резервным копированием перед обновлением, управляемое локальное хранилище вложений (`attachments/` + SHA-256), portable-режим (`--portable` / `portable.mode`), автозаголовок по первой строке, системные папки, перетаскивание папок в подпапки, индивидуальная сортировка по папкам, полная группировка по датам, множественный выбор и массовые операции.
@@ -28,13 +28,13 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
 
 # Запуск (обычный или portable)
-.\build\windows\x64\runner\Release\Folio.exe
-.\build\windows\x64\runner\Release\Folio.exe --portable
+.\build\windows\x64\runner\Release\MANGOnotes.exe
+.\build\windows\x64\runner\Release\MANGOnotes.exe --portable
 
 # Сборка portable ZIP-архива (с включённым .NET Desktop Runtime)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1
 
-# Нативные Windows QA-тесты (176 проверок в реальном Flutter Windows Engine)
+# Нативные Windows QA-тесты (185 проверок в реальном Flutter Windows Engine)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\test-windows.ps1 -RunName local-qa
 ```
 
@@ -49,8 +49,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1
 
 ### Автоматическая сборка Windows + Android через GitHub Actions
 В репозиторий встроен workflow [`.github/workflows/release.yml`](.github/workflows/release.yml):
-- При каждом `push` в `main` проверяется `dart analyze`, собирается **Android ARM64 Release APK** и **Windows x64 Release ZIP** как артефакты CI.
-- При отправке тега `v*` (например, `v1.0.0-beta.1`) автоматически создаётся **GitHub Pre-Release / Release** с прикреплёнными `Folio-Android-arm64.apk` и `Folio-Windows-x64.zip`.
+- При каждом `push` в `main` проверяется `dart analyze`, собираются **Android ARM64 Release APK**, установщик **Windows x64 Setup EXE** и портативный **Windows x64 Portable ZIP** как артефакты CI.
+- При отправке тега `v*` (например, `v0.1.0`) автоматически создаётся **GitHub Release** с прикреплёнными `MANGOnotes-Android-arm64.apk`, `MANGOnotes-Windows-x64-Setup.exe` (обычный установщик для Windows) и `MANGOnotes-Windows-x64-portable.zip` (портативная версия со встроенным .NET 10 Desktop Runtime).
 
 ---
 

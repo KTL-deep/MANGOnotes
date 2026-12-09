@@ -72,15 +72,15 @@ internal sealed class QuickNoteHost : IDisposable
         generatedIcon = CreateTrayIcon();
         var menu = new ContextMenuStrip();
         menu.Items.Add("Quick Note (Ctrl+Alt+Q)", null, (_, _) => manager.ToggleQuickNoteWindow());
-        menu.Items.Add("Open Folio", null, (_, _) => manager.FocusMainWindow());
+        menu.Items.Add("Open Notes", null, (_, _) => manager.FocusMainWindow());
         menu.Items.Add("Capture Link / Selection", null, (_, _) => manager.OpenQuickNoteWindow(captureClipboard: true));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit Folio", null, (_, _) => manager.ExitApplication());
+        menu.Items.Add("Exit", null, (_, _) => manager.ExitApplication());
 
         trayIcon = new NotifyIcon
         {
             Icon = generatedIcon,
-            Text = "Folio — Notes & Quick Note",
+            Text = "Notes",
             ContextMenuStrip = menu,
             Visible = true,
         };
@@ -437,10 +437,10 @@ internal sealed class QuickNoteHost : IDisposable
                 Registry.CurrentUser.DeleteSubKeyTree(rootPath, throwOnMissingSubKey: false);
                 return true;
             }
-            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Folio.exe");
+            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MANGOnotes.exe");
             using var key = Registry.CurrentUser.CreateSubKey(rootPath);
             if (key == null) return false;
-            key.SetValue("", "URL:Folio Protocol");
+            key.SetValue("", "URL:Notes Link Protocol");
             key.SetValue("URL Protocol", "");
             using var cmd = key.CreateSubKey(@"shell\open\command");
             cmd?.SetValue("", $"\"{exePath}\" --uri \"%1\"");

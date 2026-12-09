@@ -33,7 +33,7 @@ internal static class Hello {
     }
     internal static async Task<bool> Verify(IntPtr hwnd){
         var factory=Factory(new Guid("39E050C3-4E74-441A-8DC0-B81104DF949C"));
-        const string message="Verify your identity for Folio";
+        const string message="Verify your identity to access this note";
         Marshal.ThrowExceptionForHR(WindowsCreateString(message,(uint)message.Length,out var text));
         try{
             var iid=new Guid("fd596ffd-2318-558f-9dbe-d21df43764a5");

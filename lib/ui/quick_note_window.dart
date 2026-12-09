@@ -102,7 +102,9 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
     final dark =
         lib.theme == 'dark' || (lib.theme == 'system' && platformDark);
     Native.setWindowTheme(dark: dark);
-    Native.setTitle(lib.t('Quick Note — Folio', 'Быстрая заметка — Folio'));
+    Native.setTitle(
+      lib.t('Quick Note', 'Быстрая заметка'),
+    );
   }
 
   Future<void> _applyUriPayload(String rawUri) async {
@@ -217,7 +219,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
         : ThemeMode.system;
 
     return MaterialApp(
-      title: 'Quick Note — Folio',
+      title: lib.t('Quick Note', 'Быстрая заметка'),
       debugShowCheckedModeBanner: false,
       themeMode: mode,
       locale: Locale(lib.language),

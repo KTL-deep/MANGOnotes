@@ -34,7 +34,16 @@ class AttachmentStore {
 
   Directory get _dir => Directory('$rootDir/attachments');
 
-  File fileFor(String relPath) => File('$rootDir/$relPath');
+  static final _managedPath = RegExp(r'^attachments/[a-z0-9]+\.bin$');
+  static final _managedFileName = RegExp(r'^[a-z0-9]+\.bin$');
+  static final _managedTempName = RegExp(r'^[a-z0-9]+\.bin\.tmp$');
+
+  File fileFor(String relPath) {
+    if (!_managedPath.hasMatch(relPath)) {
+      throw const FormatException('Invalid managed attachment path.');
+    }
+    return File('$rootDir/$relPath');
+  }
 
   Future<AttachmentMeta> saveBase64({
     required String noteId,
@@ -58,17 +67,27 @@ class AttachmentStore {
     String? existingId,
   }) async {
     await _dir.create(recursive: true);
-    final id = existingId ?? uid();
-    final relPath = 'attachments/$id.bin';
-    final target = fileFor(relPath);
     final hash = sha256.convert(bytes).toString();
-    if (!await target.exists() || await target.length() != bytes.length) {
+    var id = existingId ?? uid();
+    var relPath = 'attachments/$id.bin';
+    var target = fileFor(relPath);
+    final reuse =
+        existingId != null &&
+        await target.exists() &&
+        await target.length() == bytes.length &&
+        (await sha256.bind(target.openRead()).first).toString() == hash;
+    if (!reuse) {
+      // Never overwrite bytes still referenced by a committed note.
+      id = uid();
+      relPath = 'attachments/$id.bin';
+      target = fileFor(relPath);
       final tmp = File('${target.path}.tmp');
-      await tmp.writeAsBytes(bytes, flush: true);
-      if (await target.exists()) {
-        await target.delete();
+      try {
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(target.path);
+      } finally {
+        if (await tmp.exists()) await tmp.delete();
       }
-      await tmp.rename(target.path);
     }
     return AttachmentMeta(
       id: id,
@@ -96,10 +115,36 @@ class AttachmentStore {
   Future<void> deleteFile(String relPath) async {
     final f = fileFor(relPath);
     if (await f.exists()) {
-      try {
-        await f.delete();
-      } catch (_) {}
+      await f.delete();
     }
+  }
+
+  /// Removes managed `.bin` files not present in [keepRelPaths] and any
+  /// leftover `.bin.tmp` staging files. Call only while holding an exclusive
+  /// SQLite write transaction (`BEGIN IMMEDIATE`) so no concurrent writer can
+  /// be in the middle of creating a new attachment file.
+  Future<int> deleteUnreferenced(Set<String> keepRelPaths) async {
+    if (!await _dir.exists()) return 0;
+    int removed = 0;
+    await for (final entity in _dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.isEmpty
+          ? ''
+          : entity.uri.pathSegments.last;
+      if (_managedTempName.hasMatch(name)) {
+        await entity.delete();
+        removed++;
+        continue;
+      }
+      if (_managedFileName.hasMatch(name)) {
+        final rel = 'attachments/$name';
+        if (!keepRelPaths.contains(rel)) {
+          await entity.delete();
+          removed++;
+        }
+      }
+    }
+    return removed;
   }
 
   static String guessMime(String name) {

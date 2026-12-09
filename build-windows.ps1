@@ -7,6 +7,7 @@ $engine=Join-Path $sdk 'bin\cache\artifacts\engine'
 $out=if($OutDir){[IO.Path]::GetFullPath($OutDir)}else{Join-Path $PSScriptRoot 'build\windows\x64\runner\Release'}
 $assets=Join-Path $out 'data\flutter_assets'
 New-Item -ItemType Directory -Force "$assets\fonts" | Out-Null
+Get-ChildItem -Path $out -Filter 'Folio.*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
 if(!$SkipCompile){
   '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' --verbosity=error lib/main.dart *> build\compile.log
   if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw 'Flutter frontend failed. See build/compile.log.'}
@@ -32,4 +33,4 @@ Copy-IfChanged "$engine\windows-x64\icudtl.dat" "$out\data"
 Copy-IfChanged "$sdk\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf" "$assets\fonts"
 [IO.File]::WriteAllText("$assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
 [IO.File]::WriteAllBytes("$assets\AssetManifest.bin", [byte[]](13,0))
-Write-Output "Built native Flutter application: $out\Folio.exe"
+Write-Output "Built native Flutter application: $out\MANGOnotes.exe"

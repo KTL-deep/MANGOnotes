@@ -36,9 +36,12 @@ Copy-Item "$runner\data\icudtl.dat" "$bundle\data" -Force
 # 4. Run real native Windows Flutter checks
 $resultDir="$PSScriptRoot\shots\$RunName"
 if(Test-Path "$resultDir\library"){Remove-Item "$resultDir\library" -Recurse -Force}
+if(Test-Path "$resultDir\results.json"){Remove-Item "$resultDir\results.json" -Force}
 New-Item -ItemType Directory -Force $resultDir | Out-Null
-$p=Start-Process -FilePath "$runner\Folio.exe" -ArgumentList @('--bundle',('"'+$bundle+'"'),'--data-dir',('"'+$resultDir+'\library"'),'--screenshot',('"'+$resultDir+'\unused.png"'),'--qa') -WindowStyle Hidden -PassThru
-if(!$p.WaitForExit(60000)){throw 'QA did not finish within 60 seconds.'}
+$p=Start-Process -FilePath "$runner\MANGOnotes.exe" -ArgumentList @('--bundle',('"'+$bundle+'"'),'--data-dir',('"'+$resultDir+'\library"'),'--screenshot',('"'+$resultDir+'\unused.png"'),'--qa') -WindowStyle Hidden -PassThru
+if(!$p.WaitForExit(60000)){try{$p.Kill()}catch{};throw 'QA did not finish within 60 seconds.'}
+if($p.ExitCode -ne 0){throw "QA runner exited with code $($p.ExitCode)."}
+if(!(Test-Path "$resultDir\results.json")){throw 'QA runner did not produce results.json.'}
 $result=Get-Content "$resultDir\results.json" -Raw | ConvertFrom-Json
 Write-Output "$($result.passed.Count) checks passed."
 if($result.failed.Count -gt 0){$result.failed;throw 'QA failed.'}

@@ -64,10 +64,12 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
   void _syncTitle() {
     final n = note;
     final title = n == null
-        ? 'Folio'
+        ? lib.t('Notes', 'Заметки')
         : n.locked
-            ? '${lib.t('Protected note', 'Защищённая заметка')} — Folio'
-            : '${n.title.trim().isEmpty ? lib.t('New Note', 'Новая заметка') : n.title.trim()} — Folio';
+            ? lib.t('Protected note', 'Защищённая заметка')
+            : n.title.trim().isEmpty
+                ? lib.t('New Note', 'Новая заметка')
+                : n.title.trim();
     Native.setTitle(title);
   }
 
