@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.1'
           channel: stable
           cache: true
       - run: flutter pub get
@@ -36,6 +37,7 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.1'
           channel: stable
           cache: true
       - run: flutter pub get
@@ -59,8 +61,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Ensure unzip is available for Flutter setup
+        shell: pwsh
+        run: |
+          if (!(Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.44.1'
           channel: stable
           cache: true
       - run: flutter pub get
