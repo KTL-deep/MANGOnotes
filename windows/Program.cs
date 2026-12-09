@@ -1,0 +1,644 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Diagnostics;
+using System.Security.Cryptography;
+
+namespace Folio;
+
+// The window is a native Win32 host for the official Flutter Windows engine.
+// All application layout, rendering and editing is Dart/Flutter.
+internal static class Program
+{
+    [STAThread]
+    static void Main(string[] args)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new WindowManager(args));
+    }
+}
+
+internal sealed class FlutterWindow : Form
+{
+    readonly WindowManager manager;
+    readonly bool capture;
+    readonly bool secondaryQa;
+    readonly string[] arguments;
+    readonly string? noteId;
+    readonly bool isQuickNote;
+    IntPtr controller, child, messenger;
+    readonly Engine.MessageCallback callback;
+    bool closing;
+    bool isFullscreen;
+    FormBorderStyle savedBorderStyle = FormBorderStyle.Sizable;
+    FormWindowState savedWindowState = FormWindowState.Normal;
+    Rectangle savedNormalBounds;
+    readonly System.Windows.Forms.Timer redraw = new() { Interval = 16 };
+
+    public string? NoteId => noteId;
+    public bool IsQuickNote => isQuickNote;
+    public bool IsFullscreen => isFullscreen;
+
+    protected override bool ShowWithoutActivation => capture || secondaryQa;
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var p = base.CreateParams;
+            if (capture || secondaryQa) p.ExStyle |= 0x08000000;
+            return p;
+        }
+    }
+
+    public FlutterWindow(WindowManager manager, string[] args, string? noteId, string initialTitle, bool isQuickNote = false)
+    {
+        this.manager = manager;
+        this.noteId = noteId;
+        this.isQuickNote = isQuickNote;
+        arguments = args;
+        capture = args.Contains("--screenshot");
+        secondaryQa = args.Contains("--secondary-qa");
+        callback = OnMessage;
+
+        Text = initialTitle;
+        MinimumSize = isQuickNote
+            ? new Size(360, 380)
+            : noteId == null
+            ? new Size(370, 500)
+            : new Size(420, 440);
+        if (isQuickNote)
+        {
+            ShowInTaskbar = true;
+            MaximizeBox = false;
+        }
+        BackColor = Color.FromArgb(247, 246, 241);
+
+        ApplyInitialGeometry();
+
+        FormClosing += ClosingAsync;
+        Resize += (_, _) =>
+        {
+            if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
+            if (!isFullscreen && WindowState == FormWindowState.Normal) savedNormalBounds = Bounds;
+        };
+        Move += (_, _) =>
+        {
+            if (!isFullscreen && WindowState == FormWindowState.Normal) savedNormalBounds = Bounds;
+        };
+        DpiChanged += (_, _) =>
+        {
+            if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
+        };
+        Shown += (_, _) =>
+        {
+            if (capture || secondaryQa) Engine.SetWindowPos(Handle, new IntPtr(1), 0, 0, 0, 0, 0x0013);
+        };
+        redraw.Tick += (_, _) =>
+        {
+            if (controller != IntPtr.Zero) Engine.FlutterDesktopViewControllerForceRedraw(controller);
+        };
+    }
+
+    void ApplyInitialGeometry()
+    {
+        if (capture)
+        {
+            Width = 1380;
+            Height = 890;
+            StartPosition = FormStartPosition.CenterScreen;
+            savedNormalBounds = Bounds;
+            return;
+        }
+
+        var saved = isQuickNote
+            ? manager.StateStore.GetQuickNote()
+            : noteId == null
+            ? manager.StateStore.GetMain()
+            : manager.StateStore.GetNote(noteId);
+        if (saved != null && saved.Width >= MinimumSize.Width && saved.Height >= MinimumSize.Height)
+        {
+            var clamped = WindowStateStore.ClampToScreens(
+                new Rectangle(saved.X, saved.Y, saved.Width, saved.Height),
+                MinimumSize);
+            StartPosition = FormStartPosition.Manual;
+            Bounds = clamped;
+            savedNormalBounds = clamped;
+            if (saved.Maximized && !isQuickNote) WindowState = FormWindowState.Maximized;
+        }
+        else if (isQuickNote)
+        {
+            var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+            const int qW = 470;
+            const int qH = 540;
+            var desired = new Rectangle(
+                Math.Max(area.Left + 24, area.Right - qW - 28),
+                Math.Max(area.Top + 24, area.Bottom - qH - 28),
+                qW,
+                qH);
+            var clamped = WindowStateStore.ClampToScreens(desired, MinimumSize);
+            StartPosition = FormStartPosition.Manual;
+            Bounds = clamped;
+            savedNormalBounds = clamped;
+        }
+        else if (noteId == null)
+        {
+            Width = 1380;
+            Height = 890;
+            StartPosition = FormStartPosition.CenterScreen;
+            savedNormalBounds = Bounds;
+        }
+        else
+        {
+            int offset = 36 * Math.Min(6, manager.OpenWindowCount);
+            var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+            var desired = new Rectangle(
+                area.Left + 140 + offset,
+                area.Top + 90 + offset,
+                780,
+                700);
+            var clamped = WindowStateStore.ClampToScreens(desired, MinimumSize);
+            StartPosition = FormStartPosition.Manual;
+            Bounds = clamped;
+            savedNormalBounds = clamped;
+        }
+    }
+
+    public void PersistGeometry(bool force = false)
+    {
+        if (!force && (capture || secondaryQa)) return;
+        Rectangle toSave = isFullscreen
+            ? savedNormalBounds
+            : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
+        if (toSave.Width < MinimumSize.Width || toSave.Height < MinimumSize.Height) return;
+        bool maximized = isFullscreen ? savedWindowState == FormWindowState.Maximized : WindowState == FormWindowState.Maximized;
+        if (isQuickNote) manager.StateStore.SaveQuickNote(toSave);
+        else if (noteId == null) manager.StateStore.SaveMain(toSave, maximized);
+        else manager.StateStore.SaveNote(noteId, toSave, maximized);
+    }
+
+    public bool ToggleFullscreen(bool? explicitState = null)
+    {
+        bool target = explicitState ?? !isFullscreen;
+        if (target == isFullscreen) return isFullscreen;
+
+        if (target)
+        {
+            savedBorderStyle = FormBorderStyle;
+            savedWindowState = WindowState;
+            savedNormalBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            var screenBounds = Screen.FromHandle(Handle).Bounds;
+            isFullscreen = true;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Normal;
+            Bounds = screenBounds;
+        }
+        else
+        {
+            isFullscreen = false;
+            FormBorderStyle = savedBorderStyle;
+            Bounds = WindowStateStore.ClampToScreens(savedNormalBounds, MinimumSize);
+            WindowState = savedWindowState;
+        }
+        if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
+        SendHostEvent(JsonSerializer.Serialize(new { @event = "fullscreenChanged", value = isFullscreen }));
+        return isFullscreen;
+    }
+
+    void ApplyImmersiveDarkMode(bool dark)
+    {
+        BackColor = dark ? Color.FromArgb(28, 28, 30) : Color.FromArgb(247, 246, 241);
+        int value = dark ? 1 : 0;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 on Windows 11 / 20H1+, fallback 19 on older Win10 builds
+        if (Engine.DwmSetWindowAttribute(Handle, 20, ref value, sizeof(int)) != 0)
+        {
+            Engine.DwmSetWindowAttribute(Handle, 19, ref value, sizeof(int));
+        }
+    }
+
+    public void SendHostEvent(string payload)
+    {
+        if (IsDisposed || messenger == IntPtr.Zero) return;
+        void send()
+        {
+            if (IsDisposed || messenger == IntPtr.Zero) return;
+            var bytes = Encoding.UTF8.GetBytes(payload);
+            Engine.FlutterDesktopMessengerSend(messenger, "folio/native", bytes, (nuint)bytes.Length);
+        }
+        if (InvokeRequired) BeginInvoke((Action)send);
+        else send();
+    }
+
+    public void ForceClose()
+    {
+        closing = true;
+        if (InvokeRequired) BeginInvoke((Action)Close);
+        else Close();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        string root = AppContext.BaseDirectory;
+        int bundle = Array.IndexOf(arguments, "--bundle");
+        if (bundle >= 0 && bundle + 1 < arguments.Length) root = Path.GetFullPath(arguments[bundle + 1]);
+        var assets = Marshal.StringToHGlobalUni(Path.Combine(root, "data", "flutter_assets"));
+        var icu = Marshal.StringToHGlobalUni(Path.Combine(root, "data", "icudtl.dat"));
+        var aot = Marshal.StringToHGlobalUni(Path.Combine(root, "data", "app.so"));
+        var argv = arguments.Select(Marshal.StringToCoTaskMemUTF8).ToArray();
+        IntPtr args = Marshal.AllocHGlobal(IntPtr.Size * argv.Length);
+        for (int i = 0; i < argv.Length; i++) Marshal.WriteIntPtr(args, i * IntPtr.Size, argv[i]);
+        var props = new Engine.Properties
+        {
+            assets_path = assets,
+            icu_data_path = icu,
+            aot_library_path = aot,
+            dart_entrypoint_argc = argv.Length,
+            dart_entrypoint_argv = args,
+        };
+        var engine = Engine.FlutterDesktopEngineCreate(ref props);
+        Marshal.FreeHGlobal(assets);
+        Marshal.FreeHGlobal(icu);
+        Marshal.FreeHGlobal(aot);
+        foreach (var p in argv) Marshal.FreeCoTaskMem(p);
+        Marshal.FreeHGlobal(args);
+        if (engine == IntPtr.Zero)
+        {
+            MessageBox.Show("The Flutter engine could not start.", "Folio");
+            Close();
+            return;
+        }
+        messenger = Engine.FlutterDesktopEngineGetMessenger(engine);
+        Engine.FlutterDesktopMessengerSetCallback(messenger, "folio/native", callback, IntPtr.Zero);
+        controller = Engine.FlutterDesktopViewControllerCreate(ClientSize.Width, ClientSize.Height, engine);
+        if (controller == IntPtr.Zero)
+        {
+            MessageBox.Show("The Flutter view could not start.", "Folio");
+            Close();
+            return;
+        }
+        child = Engine.FlutterDesktopViewGetHWND(Engine.FlutterDesktopViewControllerGetView(controller));
+        Engine.SetParent(child, Handle);
+        Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
+        if (!capture && !secondaryQa) Engine.SetFocus(child);
+        if (capture) redraw.Start();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (controller != IntPtr.Zero &&
+            Engine.FlutterDesktopViewControllerHandleTopLevelWindowProc(controller, m.HWnd, (uint)m.Msg, m.WParam, m.LParam, out var result))
+        {
+            m.Result = result;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    void OnMessage(IntPtr source, IntPtr pointer, IntPtr userdata)
+    {
+        var msg = Marshal.PtrToStructure<Engine.Message>(pointer);
+        var bytes = new byte[(int)msg.message_size];
+        Marshal.Copy(msg.message, bytes, 0, bytes.Length);
+        var handle = msg.response_handle;
+        BeginInvoke(async () =>
+        {
+            object? value = null;
+            string? error = null;
+            try
+            {
+                using var json = JsonDocument.Parse(bytes);
+                string method = json.RootElement.GetProperty("method").GetString()!;
+                var a = json.RootElement.GetProperty("args");
+                switch (method)
+                {
+                    case "pick":
+                        using (var dialog = new OpenFileDialog { Title = "Add a file to Folio", CheckFileExists = true })
+                        {
+                            if (dialog.ShowDialog(this) == DialogResult.OK)
+                            {
+                                var info = new FileInfo(dialog.FileName);
+                                if (info.Length > (info.Extension.Equals(".folio", StringComparison.OrdinalIgnoreCase) ? 256 : 25) * 1024L * 1024L)
+                                    throw new IOException("File exceeds the import limit (25 MB per attachment, 256 MB per backup).");
+                                value = new { name = info.Name, data = Convert.ToBase64String(await File.ReadAllBytesAsync(info.FullName)) };
+                            }
+                        }
+                        break;
+                    case "export":
+                        using (var dialog = new SaveFileDialog { Title = "Export from Folio", FileName = SafeName(a.GetProperty("name").GetString()!), OverwritePrompt = true })
+                        {
+                            if (dialog.ShowDialog(this) == DialogResult.OK)
+                            {
+                                await File.WriteAllBytesAsync(dialog.FileName, Convert.FromBase64String(a.GetProperty("data").GetString()!));
+                                value = true;
+                            }
+                            else value = false;
+                        }
+                        break;
+                    case "open":
+                        {
+                            string dir = Path.Combine(Path.GetTempPath(), "Folio-preview");
+                            Directory.CreateDirectory(dir);
+                            string path = Path.Combine(dir, SafeName(a.GetProperty("name").GetString()!));
+                            await File.WriteAllBytesAsync(path, Convert.FromBase64String(a.GetProperty("data").GetString()!));
+                            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                            value = true;
+                            break;
+                        }
+                    case "authenticate":
+                        value = await Hello.Verify(Handle);
+                        break;
+                    case "authAvailability":
+                        value = await Hello.Availability();
+                        break;
+                    case "testWindowSize":
+                        if (!arguments.Contains("--qa")) throw new NotSupportedException();
+                        ClientSize = new Size(a.GetProperty("width").GetInt32(), a.GetProperty("height").GetInt32());
+                        value = true;
+                        break;
+                    case "protect":
+                        value = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
+                        break;
+                    case "unprotect":
+                        if (!await Hello.Verify(Handle))
+                            throw new UnauthorizedAccessException("Windows Hello verification was cancelled or is unavailable. Set up Windows Hello in Windows Settings.");
+                        value = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
+                        break;
+                    case "directory":
+                        value = manager.DataDirectory;
+                        break;
+                    case "portableDirectory":
+                        value = Path.Combine(AppContext.BaseDirectory, "portable-data");
+                        break;
+                    case "isPortable":
+                        value = manager.IsPortable;
+                        break;
+                    case "spellCheck":
+                        {
+                            string txt = a.GetProperty("text").GetString() ?? "";
+                            string? lang = a.TryGetProperty("lang", out var lp) ? lp.GetString() : null;
+                            var custom = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (a.TryGetProperty("dictionary", out var dp) && dp.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in dp.EnumerateArray())
+                                {
+                                    var w = item.GetString();
+                                    if (!string.IsNullOrWhiteSpace(w)) custom.Add(w.ToLowerInvariant());
+                                }
+                            }
+                            value = EditorServices.CheckSpelling(txt, lang, custom);
+                            break;
+                        }
+                    case "addDictionaryWord":
+                        {
+                            string w = a.GetProperty("word").GetString() ?? "";
+                            string lang = a.TryGetProperty("lang", out var lp) ? (lp.GetString() ?? "en-US") : "en-US";
+                            value = EditorServices.AddToOsDictionary(w, lang);
+                            break;
+                        }
+                    case "startDictation":
+                        if (child != IntPtr.Zero) Engine.SetFocus(child);
+                        value = EditorServices.TriggerWindowsDictation();
+                        break;
+                    case "readClipboardRich":
+                        value = EditorServices.ReadClipboardRich();
+                        break;
+                    case "writeClipboardRich":
+                        {
+                            string plain = a.GetProperty("text").GetString() ?? "";
+                            string? html = a.TryGetProperty("html", out var hp) ? hp.GetString() : null;
+                            value = EditorServices.WriteClipboardRich(plain, html);
+                            break;
+                        }
+                    case "setTitle":
+                        Text = a.GetProperty("title").GetString() ?? "Folio";
+                        value = true;
+                        break;
+                    case "setWindowTheme":
+                        ApplyImmersiveDarkMode(a.GetProperty("dark").GetBoolean());
+                        value = true;
+                        break;
+                    case "toggleFullscreen":
+                        bool? explicitFs = a.TryGetProperty("enabled", out var fsProp) ? fsProp.GetBoolean() : null;
+                        value = ToggleFullscreen(explicitFs);
+                        break;
+                    case "openNoteWindow":
+                        {
+                            string targetId = a.GetProperty("noteId").GetString()!;
+                            string? noteTitle = a.TryGetProperty("title", out var tProp) ? tProp.GetString() : null;
+                            manager.OpenNoteWindow(targetId, noteTitle);
+                            value = manager.OpenWindowCount;
+                            break;
+                        }
+                    case "closeNoteWindow":
+                        {
+                            string targetId = a.GetProperty("noteId").GetString()!;
+                            value = manager.CloseNoteWindow(targetId);
+                            break;
+                        }
+                    case "focusMainWindow":
+                        {
+                            string? openNoteId = a.TryGetProperty("noteId", out var onProp) ? onProp.GetString() : null;
+                            manager.FocusMainWindow(openNoteId);
+                            value = true;
+                            break;
+                        }
+                    case "openUrl":
+                        {
+                            string rawUrl = a.GetProperty("url").GetString() ?? "";
+                            value = QuickNoteHost.OpenUrl(rawUrl);
+                            break;
+                        }
+                    case "fetchLinkPreview":
+                        {
+                            string rawUrl = a.GetProperty("url").GetString() ?? "";
+                            value = await QuickNoteHost.FetchLinkPreviewAsync(rawUrl);
+                            break;
+                        }
+                    case "openQuickNote":
+                        {
+                            bool? forceNew = a.TryGetProperty("forceNew", out var fnProp) ? fnProp.GetBoolean() : null;
+                            bool captureClip = a.TryGetProperty("captureClipboard", out var ccProp) && ccProp.GetBoolean();
+                            string? uri = a.TryGetProperty("uri", out var uProp) ? uProp.GetString() : null;
+                            manager.OpenQuickNoteWindow(forceNew, captureClip, uri);
+                            value = manager.OpenWindowCount;
+                            break;
+                        }
+                    case "hideQuickNote":
+                        value = manager.HideQuickNoteWindow();
+                        break;
+                    case "closeQuickNote":
+                        value = manager.CloseQuickNoteWindow();
+                        break;
+                    case "setQuickNoteTopMost":
+                        value = manager.SetQuickNoteTopMost(a.GetProperty("topMost").GetBoolean());
+                        break;
+                    case "configureQuickNote":
+                        {
+                            string? hk = a.TryGetProperty("hotkey", out var hkProp) ? hkProp.GetString() : null;
+                            string? corner = a.TryGetProperty("hotCorner", out var hcProp) ? hcProp.GetString() : null;
+                            bool? tray = a.TryGetProperty("trayEnabled", out var trProp) ? trProp.GetBoolean() : null;
+                            if (a.TryGetProperty("alwaysOnTop", out var aotProp))
+                            {
+                                manager.SetQuickNoteTopMost(aotProp.GetBoolean());
+                            }
+                            value = manager.QuickNoteHost.Configure(hk, corner, tray);
+                            break;
+                        }
+                    case "getQuickNoteInfo":
+                        value = new
+                        {
+                            visible = manager.QuickNoteVisible,
+                            topMost = manager.QuickNoteTopMost,
+                            hotkey = manager.QuickNoteHost.ActiveHotkey,
+                            hotkeyRegistered = manager.QuickNoteHost.HotkeyRegistered,
+                            hotCorner = manager.QuickNoteHost.HotCorner,
+                            trayVisible = manager.QuickNoteHost.TrayVisible,
+                            uriRegistered = QuickNoteHost.IsUriProtocolRegistered(),
+                        };
+                        break;
+                    case "captureBrowserContext":
+                        value = QuickNoteHost.CaptureBrowserContext();
+                        break;
+                    case "readClipboardAttachment":
+                        {
+                            bool imageOnly = a.TryGetProperty("imageOnly", out var ioProp) && ioProp.GetBoolean();
+                            value = QuickNoteHost.ReadClipboardAttachment(imageOnly);
+                            break;
+                        }
+                    case "writeClipboardImage":
+                        value = QuickNoteHost.WriteClipboardImage(a.GetProperty("data").GetString() ?? "");
+                        break;
+                    case "registerUriProtocol":
+                        value = QuickNoteHost.RegisterUriProtocol(a.GetProperty("enabled").GetBoolean());
+                        break;
+                    case "notifyChanged":
+                        {
+                            string? changedId = a.TryGetProperty("noteId", out var nProp) ? nProp.GetString() : null;
+                            manager.BroadcastLibraryChanged(this, changedId);
+                            value = true;
+                            break;
+                        }
+                    case "saveWindowState":
+                        PersistGeometry(force: true);
+                        value = true;
+                        break;
+                    case "getWindowInfo":
+                        value = new
+                        {
+                            x = Bounds.X,
+                            y = Bounds.Y,
+                            width = Bounds.Width,
+                            height = Bounds.Height,
+                            maximized = WindowState == FormWindowState.Maximized,
+                            fullscreen = isFullscreen,
+                            dpi = DeviceDpi,
+                            monitorCount = Screen.AllScreens.Length,
+                            windowCount = manager.OpenWindowCount,
+                            isSecondary = noteId != null,
+                            noteId,
+                        };
+                        break;
+                    case "closeWindow":
+                        value = true;
+                        BeginInvoke((Action)Close);
+                        break;
+                    case "quit":
+                        value = true;
+                        if (arguments.Contains("--qa")) manager.CloseAllWindows();
+                        else
+                        {
+                            closing = true;
+                            BeginInvoke((Action)Close);
+                        }
+                        break;
+                    default:
+                        throw new NotSupportedException($"Unsupported native operation: {method}");
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            var reply = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(error == null ? new { value } : (object)new { error }));
+            Engine.FlutterDesktopMessengerSendResponse(source, handle, reply, (nuint)reply.Length);
+        });
+    }
+
+    static string SafeName(string name)
+    {
+        foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        return string.IsNullOrWhiteSpace(name) ? "Note" : Path.GetFileName(name);
+    }
+
+    async void ClosingAsync(object? sender, FormClosingEventArgs e)
+    {
+        PersistGeometry();
+        if (closing) return;
+        // Floating Quick Note hides smoothly when closed via X unless the app is exiting.
+        if (isQuickNote && !arguments.Contains("--secondary-qa"))
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        e.Cancel = true;
+        // Ask Dart to finish its save queue before terminating the engine.
+        var reply = new TaskCompletionSource<string>();
+        Engine.ReplyCallback? handler = null;
+        handler = (p, n, u) =>
+        {
+            var b = new byte[(int)n];
+            Marshal.Copy(p, b, 0, b.Length);
+            reply.TrySetResult(Encoding.UTF8.GetString(b));
+        };
+        var bytes = Encoding.UTF8.GetBytes("closing");
+        Engine.FlutterDesktopMessengerSendWithReply(messenger, "folio/native", bytes, (nuint)bytes.Length, handler, IntPtr.Zero);
+        await Task.WhenAny(reply.Task, Task.Delay(10000));
+        GC.KeepAlive(handler);
+        if (!reply.Task.IsCompletedSuccessfully || reply.Task.Result != "ready")
+        {
+            MessageBox.Show(this, "Some changes could not be saved. Retry saving before closing Folio.", "Folio", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        closing = true;
+        Close();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        redraw.Stop();
+        redraw.Dispose();
+        var old = controller;
+        controller = IntPtr.Zero;
+        if (old != IntPtr.Zero) Engine.FlutterDesktopViewControllerDestroy(old);
+        base.Dispose(disposing);
+    }
+}
+
+internal static class Engine
+{
+    const string Dll = "flutter_windows.dll";
+    [StructLayout(LayoutKind.Sequential)] internal struct Properties { public IntPtr assets_path, icu_data_path, aot_library_path, dart_entrypoint; public int dart_entrypoint_argc; public IntPtr dart_entrypoint_argv; public int gpu_preference, ui_thread_policy, accessibility_mode; }
+    [StructLayout(LayoutKind.Sequential)] internal struct Message { public nuint struct_size; public IntPtr channel, message; public nuint message_size; public IntPtr response_handle; }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void MessageCallback(IntPtr messenger, IntPtr message, IntPtr userdata);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void ReplyCallback(IntPtr data, nuint size, IntPtr userdata);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr FlutterDesktopEngineCreate(ref Properties p);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr FlutterDesktopViewControllerCreate(int w, int h, IntPtr engine);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern void FlutterDesktopViewControllerDestroy(IntPtr controller);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr FlutterDesktopViewControllerGetView(IntPtr controller);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr FlutterDesktopViewGetHWND(IntPtr view);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern void FlutterDesktopViewControllerForceRedraw(IntPtr controller);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)][return: MarshalAs(UnmanagedType.I1)] internal static extern bool FlutterDesktopViewControllerHandleTopLevelWindowProc(IntPtr controller, IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp, out IntPtr result);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr FlutterDesktopEngineGetMessenger(IntPtr engine);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern void FlutterDesktopMessengerSetCallback(IntPtr messenger, [MarshalAs(UnmanagedType.LPUTF8Str)] string channel, MessageCallback callback, IntPtr userdata);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern void FlutterDesktopMessengerSendResponse(IntPtr messenger, IntPtr handle, byte[] data, nuint size);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern bool FlutterDesktopMessengerSend(IntPtr messenger, [MarshalAs(UnmanagedType.LPUTF8Str)] string channel, byte[] data, nuint size);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern bool FlutterDesktopMessengerSendWithReply(IntPtr messenger, [MarshalAs(UnmanagedType.LPUTF8Str)] string channel, byte[] data, nuint size, ReplyCallback callback, IntPtr userdata);
+    [DllImport("user32.dll")] internal static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+    [DllImport("user32.dll")] internal static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool redraw);
+    [DllImport("user32.dll")] internal static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+}

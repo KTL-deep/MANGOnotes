@@ -1,0 +1,623 @@
+import 'package:flutter/material.dart';
+import '../data/smart_folder_rules.dart';
+import '../library.dart';
+import '../models.dart';
+
+/// Result returned when saving a Smart Folder from [showSmartFolderDialog].
+class SmartFolderResult {
+  final String name;
+  final SmartFolderRule rule;
+
+  const SmartFolderResult({required this.name, required this.rule});
+}
+
+/// Interactive rule builder dialog for creating, editing, or converting
+/// folders into Smart Folders with AND/OR logic, negation, date ranges,
+/// relative periods, tags, folders, attachment types, checklists, and flags.
+Future<SmartFolderResult?> showSmartFolderDialog({
+  required BuildContext context,
+  required Library lib,
+  String initialName = '',
+  SmartFolderRule? initialRule,
+  bool editing = false,
+  bool converting = false,
+}) => showDialog<SmartFolderResult>(
+  context: context,
+  builder: (_) => _SmartFolderDialog(
+    lib: lib,
+    initialName: initialName,
+    initialRule: initialRule,
+    editing: editing,
+    converting: converting,
+  ),
+);
+
+class _SmartFolderDialog extends StatefulWidget {
+  final Library lib;
+  final String initialName;
+  final SmartFolderRule? initialRule;
+  final bool editing;
+  final bool converting;
+
+  const _SmartFolderDialog({
+    required this.lib,
+    required this.initialName,
+    required this.initialRule,
+    required this.editing,
+    required this.converting,
+  });
+
+  @override
+  State<_SmartFolderDialog> createState() => _SmartFolderDialogState();
+}
+
+class _SmartFolderDialogState extends State<_SmartFolderDialog> {
+  late final TextEditingController _name;
+  late SmartMatchMode _match;
+  late List<SmartCondition> _conditions;
+
+  Library get lib => widget.lib;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.initialName);
+    final seed = widget.initialRule;
+    _match = seed?.match ?? SmartMatchMode.all;
+    _conditions = seed != null && seed.conditions.isNotEmpty
+        ? List<SmartCondition>.from(seed.conditions)
+        : [
+            SmartCondition(
+              type: SmartConditionType.tag,
+              value: lib.tags().isNotEmpty ? lib.tags().first : '*',
+            ),
+          ];
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  SmartFolderRule get _currentRule =>
+      SmartFolderRule(match: _match, conditions: _conditions);
+
+  int _previewMatchCount() {
+    final rule = _currentRule;
+    return lib.notes
+        .where((n) => !n.purged && n.deleted == null && rule.matches(n))
+        .length;
+  }
+
+  String _typeLabel(SmartConditionType t) => switch (t) {
+    SmartConditionType.tag => lib.t('Tags', 'Теги'),
+    SmartConditionType.created => lib.t('Date created', 'Дата создания'),
+    SmartConditionType.updated => lib.t('Date edited', 'Дата изменения'),
+    SmartConditionType.folder => lib.t('Source folder', 'Исходная папка'),
+    SmartConditionType.hasAttachments => lib.t('Attachments', 'Наличие вложений'),
+    SmartConditionType.attachmentType => lib.t('Attachment type', 'Тип вложений'),
+    SmartConditionType.hasChecklist => lib.t('Checklists', 'Наличие чек-листов'),
+    SmartConditionType.checklistCompleted => lib.t(
+      'Completed tasks',
+      'Выполненные задачи',
+    ),
+    SmartConditionType.checklistIncomplete => lib.t(
+      'Incomplete tasks',
+      'Невыполненные задачи',
+    ),
+    SmartConditionType.quickNote => lib.t('Quick Notes', 'Быстрые заметки'),
+    SmartConditionType.pinned => lib.t('Pinned', 'Закреплённые заметки'),
+    SmartConditionType.locked => lib.t('Protected', 'Защищённые заметки'),
+  };
+
+  SmartCondition _defaultForType(SmartConditionType t) => switch (t) {
+    SmartConditionType.tag => SmartCondition(
+      type: t,
+      value: lib.tags().isNotEmpty ? lib.tags().first : '*',
+    ),
+    SmartConditionType.created || SmartConditionType.updated => SmartCondition(
+      type: t,
+      date: const SmartDateFilter(mode: 'last7days'),
+    ),
+    SmartConditionType.folder => SmartCondition(
+      type: t,
+      value: SystemFolders.notes,
+    ),
+    SmartConditionType.attachmentType => SmartCondition(
+      type: t,
+      value: 'image',
+    ),
+    _ => SmartCondition(type: t),
+  };
+
+  String _datePresetLabel(String mode) => switch (mode) {
+    'today' => lib.t('Today', 'Сегодня'),
+    'yesterday' => lib.t('Yesterday', 'Вчера'),
+    'last7days' => lib.t('Last 7 days', 'Последние 7 дней'),
+    'last30days' => lib.t('Last 30 days', 'Последние 30 дней'),
+    'thisMonth' => lib.t('This month', 'Этот месяц'),
+    'thisYear' => lib.t('This year', 'Этот год'),
+    'lastNDays' => lib.t('Last N days', 'Последние N дней'),
+    'range' => lib.t('Custom range', 'Диапазон дат'),
+    _ => mode,
+  };
+
+  String _attachmentLabel(String cat) => switch (cat) {
+    'image' => lib.t('Images & photos', 'Изображения и фото'),
+    'video' => lib.t('Video', 'Видео'),
+    'audio' => lib.t('Audio', 'Аудио'),
+    'pdf' => lib.t('PDF', 'PDF'),
+    'document' => lib.t('Documents', 'Документы'),
+    'scan' => lib.t('Scans', 'Сканы'),
+    'drawing' => lib.t('Drawings', 'Рисунки'),
+    'link' => lib.t('Links', 'Ссылки'),
+    _ => lib.t('Other files', 'Другие файлы'),
+  };
+
+  String _fmtDate(int? ms) {
+    if (ms == null) return lib.t('Any', 'Любая');
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  List<({String id, String name})> _folderChoices() {
+    final result = <({String id, String name})>[
+      (id: SystemFolders.notes, name: lib.t('Notes', 'Заметки')),
+      (id: SystemFolders.quickNotes, name: lib.t('Quick Notes', 'Быстрые заметки')),
+      (id: SystemFolders.imported, name: lib.t('Imported Notes', 'Импортированные заметки')),
+      (id: SystemFolders.mathNotes, name: lib.t('Math Notes', 'Математические заметки')),
+    ];
+    for (final f in lib.folders) {
+      if (!f.removed && f.rule == null && f.id != SystemFolders.notes) {
+        result.add((id: f.id, name: f.name));
+      }
+    }
+    return result;
+  }
+
+  Widget _valueEditor(int index, SmartCondition c) {
+    switch (c.type) {
+      case SmartConditionType.tag:
+        final tags = lib.tags();
+        final current = c.value ?? '*';
+        final choices = <String>['*', ...tags];
+        if (!choices.contains(current) && current.isNotEmpty) {
+          choices.add(current);
+        }
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DropdownButton<String>(
+              value: choices.contains(current) ? current : '*',
+              isDense: true,
+              items: [
+                DropdownMenuItem(
+                  value: '*',
+                  child: Text(lib.t('Any tag', 'Любой тег')),
+                ),
+                for (final t in choices.where((x) => x != '*'))
+                  DropdownMenuItem(value: t, child: Text(t)),
+              ],
+              onChanged: (v) {
+                if (v != null) {
+                  setState(() => _conditions[index] = c.copyWith(value: v));
+                }
+              },
+            ),
+            const SizedBox(width: 6),
+            SizedBox(
+              width: 112,
+              child: TextFormField(
+                key: ValueKey('sf-tag-input-$index'),
+                initialValue: current == '*' ? '' : current,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: '#tag',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+                onChanged: (v) {
+                  final norm = v.trim().isEmpty ? '*' : TagUtils.normalize(v);
+                  setState(
+                    () => _conditions[index] = c.copyWith(
+                      value: norm.isEmpty ? '*' : norm,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      case SmartConditionType.created:
+      case SmartConditionType.updated:
+        final df = c.date ?? const SmartDateFilter(mode: 'last7days');
+        return Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            DropdownButton<String>(
+              value: df.mode,
+              isDense: true,
+              items: [
+                for (final m in const [
+                  'today',
+                  'yesterday',
+                  'last7days',
+                  'last30days',
+                  'thisMonth',
+                  'thisYear',
+                  'lastNDays',
+                  'range',
+                ])
+                  DropdownMenuItem(value: m, child: Text(_datePresetLabel(m))),
+              ],
+              onChanged: (v) {
+                if (v != null) {
+                  setState(() {
+                    _conditions[index] = c.copyWith(
+                      date: SmartDateFilter(
+                        mode: v,
+                        days: v == 'lastNDays' ? (df.days ?? 14) : null,
+                        fromMs: v == 'range'
+                            ? (df.fromMs ??
+                                DateTime.now()
+                                    .subtract(const Duration(days: 7))
+                                    .millisecondsSinceEpoch)
+                            : null,
+                        toMs: v == 'range'
+                            ? (df.toMs ?? DateTime.now().millisecondsSinceEpoch)
+                            : null,
+                      ),
+                    );
+                  });
+                }
+              },
+            ),
+            if (df.mode == 'lastNDays')
+              SizedBox(
+                width: 64,
+                child: TextFormField(
+                  initialValue: '${df.days ?? 14}',
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final parsed = int.tryParse(v);
+                    if (parsed != null && parsed > 0) {
+                      setState(() {
+                        _conditions[index] = c.copyWith(
+                          date: SmartDateFilter(mode: 'lastNDays', days: parsed),
+                        );
+                      });
+                    }
+                  },
+                ),
+              ),
+            if (df.mode == 'range') ...[
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: df.fromMs != null
+                        ? DateTime.fromMillisecondsSinceEpoch(df.fromMs!)
+                        : DateTime.now().subtract(const Duration(days: 7)),
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime(2100),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() {
+                      _conditions[index] = c.copyWith(
+                        date: SmartDateFilter(
+                          mode: 'range',
+                          fromMs: DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                          ).millisecondsSinceEpoch,
+                          toMs: df.toMs,
+                        ),
+                      );
+                    });
+                  }
+                },
+                child: Text('${lib.t('From', 'От')}: ${_fmtDate(df.fromMs)}'),
+              ),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: df.toMs != null
+                        ? DateTime.fromMillisecondsSinceEpoch(df.toMs!)
+                        : DateTime.now(),
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime(2100),
+                  );
+                  if (picked != null && mounted) {
+                    setState(() {
+                      _conditions[index] = c.copyWith(
+                        date: SmartDateFilter(
+                          mode: 'range',
+                          fromMs: df.fromMs,
+                          toMs: DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                            23,
+                            59,
+                            59,
+                            999,
+                          ).millisecondsSinceEpoch,
+                        ),
+                      );
+                    });
+                  }
+                },
+                child: Text('${lib.t('To', 'До')}: ${_fmtDate(df.toMs)}'),
+              ),
+            ],
+          ],
+        );
+      case SmartConditionType.folder:
+        final folders = _folderChoices();
+        final current = c.value ?? SystemFolders.notes;
+        final safeVal = folders.any((f) => f.id == current)
+            ? current
+            : folders.first.id;
+        return DropdownButton<String>(
+          value: safeVal,
+          isDense: true,
+          items: [
+            for (final f in folders)
+              DropdownMenuItem(value: f.id, child: Text(f.name)),
+          ],
+          onChanged: (v) {
+            if (v != null) {
+              setState(() => _conditions[index] = c.copyWith(value: v));
+            }
+          },
+        );
+      case SmartConditionType.attachmentType:
+        final current = c.value ?? 'image';
+        return DropdownButton<String>(
+          value: current,
+          isDense: true,
+          items: [
+            for (final cat in const [
+              'image',
+              'video',
+              'audio',
+              'pdf',
+              'document',
+              'scan',
+              'drawing',
+              'link',
+              'other',
+            ])
+              DropdownMenuItem(value: cat, child: Text(_attachmentLabel(cat))),
+          ],
+          onChanged: (v) {
+            if (v != null) {
+              setState(() => _conditions[index] = c.copyWith(value: v));
+            }
+          },
+        );
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final matchCount = _previewMatchCount();
+    final titleText = widget.converting
+        ? lib.t('Convert to Smart Folder', 'Преобразовать в умную папку')
+        : widget.editing
+        ? lib.t('Edit Smart Folder', 'Настроить умную папку')
+        : lib.t('New Smart Folder', 'Новая умная папка');
+
+    return AlertDialog(
+      key: const ValueKey('smart-folder-dialog'),
+      title: Text(titleText),
+      content: SizedBox(
+        width: 600,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('smart-folder-name'),
+                controller: _name,
+                autofocus: !widget.editing,
+                decoration: InputDecoration(
+                  labelText: lib.t('Folder name', 'Название папки'),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              if (widget.converting)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    lib.t(
+                      'Notes in this folder will be tagged and moved safely to Notes. Deleting a smart folder later never deletes its notes.',
+                      'Заметки этой папки получат тег и безопасно переместятся в «Заметки». Последующее удаление умной папки не удалит исходные заметки.',
+                    ),
+                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+                  ),
+                ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Text(
+                    lib.t('Include notes matching', 'Включать заметки, если'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 10),
+                  SegmentedButton<SmartMatchMode>(
+                    segments: [
+                      ButtonSegment(
+                        value: SmartMatchMode.all,
+                        label: Text(lib.t('All (AND)', 'Все (И)')),
+                      ),
+                      ButtonSegment(
+                        value: SmartMatchMode.any,
+                        label: Text(lib.t('Any (OR)', 'Любое (ИЛИ)')),
+                      ),
+                    ],
+                    selected: {_match},
+                    onSelectionChanged: (s) =>
+                        setState(() => _match = s.first),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              for (int i = 0; i < _conditions.length; i++)
+                Container(
+                  key: ValueKey('sf-cond-$i'),
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: cs.outlineVariant.withValues(alpha: .55),
+                    ),
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      DropdownButton<SmartConditionType>(
+                        value: _conditions[i].type,
+                        isDense: true,
+                        items: [
+                          for (final t in SmartConditionType.values)
+                            DropdownMenuItem(
+                              value: t,
+                              child: Text(_typeLabel(t)),
+                            ),
+                        ],
+                        onChanged: (t) {
+                          if (t != null) {
+                            setState(() {
+                              _conditions[i] = _defaultForType(t);
+                            });
+                          }
+                        },
+                      ),
+                      DropdownButton<bool>(
+                        value: _conditions[i].negate,
+                        isDense: true,
+                        items: [
+                          DropdownMenuItem(
+                            value: false,
+                            child: Text(lib.t('Is / Has', 'Есть / Совпадает')),
+                          ),
+                          DropdownMenuItem(
+                            value: true,
+                            child: Text(
+                              lib.t('Is not / Missing', 'Нет / Исключить'),
+                            ),
+                          ),
+                        ],
+                        onChanged: (neg) {
+                          if (neg != null) {
+                            setState(() {
+                              _conditions[i] = _conditions[i].copyWith(
+                                negate: neg,
+                              );
+                            });
+                          }
+                        },
+                      ),
+                      _valueEditor(i, _conditions[i]),
+                      if (_conditions.length > 1)
+                        IconButton(
+                          tooltip: lib.t('Remove condition', 'Удалить условие'),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              setState(() => _conditions.removeAt(i)),
+                          icon: const Icon(Icons.close, size: 17),
+                        ),
+                    ],
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const ValueKey('sf-add-condition'),
+                  onPressed: () => setState(
+                    () => _conditions.add(
+                      const SmartCondition(type: SmartConditionType.pinned),
+                    ),
+                  ),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: Text(lib.t('Add filter', 'Добавить критерий')),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                lib.t(
+                  'Currently matches ${lib.noteCount(matchCount)}',
+                  'Сейчас подходит: ${lib.noteCount(matchCount)}',
+                ),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: cs.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(lib.t('Cancel', 'Отмена')),
+        ),
+        FilledButton(
+          key: const ValueKey('sf-save'),
+          onPressed: _name.text.trim().isEmpty || _conditions.isEmpty
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  SmartFolderResult(
+                    name: _name.text.trim(),
+                    rule: _currentRule,
+                  ),
+                ),
+          child: Text(lib.t('Save', 'Сохранить')),
+        ),
+      ],
+    );
+  }
+}

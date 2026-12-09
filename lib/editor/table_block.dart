@@ -1,0 +1,791 @@
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../library.dart';
+import '../platform.dart';
+import 'list_table_utils.dart';
+
+/// Full-featured interactive table block supporting cell/range/row/column/all
+/// selection, keyboard navigation (Tab auto-row, Shift+Tab, Alt+Enter,
+/// Ctrl+Alt+Arrows), per-cell formatting, Excel TSV paste/copy, and text conversion.
+class TableBlockWidget extends StatefulWidget {
+  final Map<String, dynamic> block;
+  final Library lib;
+  final int restoreVersion;
+  final VoidCallback onChanged;
+  final VoidCallback onConvertToText;
+
+  const TableBlockWidget({
+    super.key,
+    required this.block,
+    required this.lib,
+    required this.restoreVersion,
+    required this.onChanged,
+    required this.onConvertToText,
+  });
+
+  @override
+  State<TableBlockWidget> createState() => TableBlockWidgetState();
+}
+
+class TableBlockWidgetState extends State<TableBlockWidget> {
+  int anchorRow = 0;
+  int anchorCol = 0;
+  int endRow = 0;
+  int endCol = 0;
+  int _structureVersion = 0;
+
+  final Map<String, TextEditingController> _controllers = {};
+  final Map<String, FocusNode> _focuses = {};
+
+  Library get lib => widget.lib;
+  String get blockId => widget.block['id'] as String;
+  List<dynamic> get rawCells => widget.block['cells'] as List;
+  int get rowCount => rawCells.length;
+  int get colCount => rawCells.isEmpty ? 0 : (rawCells.first as List).length;
+
+  int get minRow => math.min(anchorRow, endRow).clamp(0, math.max(0, rowCount - 1));
+  int get maxRow => math.max(anchorRow, endRow).clamp(0, math.max(0, rowCount - 1));
+  int get minCol => math.min(anchorCol, endCol).clamp(0, math.max(0, colCount - 1));
+  int get maxCol => math.max(anchorCol, endCol).clamp(0, math.max(0, colCount - 1));
+
+  bool isCellSelected(int r, int c) =>
+      r >= minRow && r <= maxRow && c >= minCol && c <= maxCol;
+
+  List<(int, int)> selectedCoords() => [
+    for (int r = minRow; r <= maxRow; r++)
+      for (int c = minCol; c <= maxCol; c++) (r, c),
+  ];
+
+  void _clampSelection() {
+    if (rowCount == 0 || colCount == 0) return;
+    anchorRow = anchorRow.clamp(0, rowCount - 1);
+    endRow = endRow.clamp(0, rowCount - 1);
+    anchorCol = anchorCol.clamp(0, colCount - 1);
+    endCol = endCol.clamp(0, colCount - 1);
+  }
+
+  TextEditingController _ctrlFor(int r, int c) {
+    final k = '$r:$c';
+    final text = (rawCells[r] as List)[c]?.toString() ?? '';
+    final existing = _controllers[k];
+    if (existing != null) {
+      if (existing.text != text) {
+        existing.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      }
+      return existing;
+    }
+    final ctrl = TextEditingController(text: text);
+    _controllers[k] = ctrl;
+    return ctrl;
+  }
+
+  FocusNode _focusFor(int r, int c) {
+    final k = '$r:$c';
+    return _focuses.putIfAbsent(k, () {
+      final node = FocusNode(
+        debugLabel: 'tbl-$blockId-$r-$c',
+        onKeyEvent: (_, event) => _handleCellKey(r, c, event),
+      );
+      node.addListener(() {
+        if (node.hasFocus && mounted) {
+          if (anchorRow != r || anchorCol != c) {
+            setState(() {
+              anchorRow = r;
+              anchorCol = c;
+              endRow = r;
+              endCol = c;
+            });
+          }
+        }
+      });
+      return node;
+    });
+  }
+
+  void _resetControllers() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    _controllers.clear();
+    for (final f in _focuses.values) {
+      f.dispose();
+    }
+    _focuses.clear();
+    _structureVersion++;
+    _clampSelection();
+  }
+
+  void _focusCell(int r, int c) {
+    _clampSelection();
+    final rr = r.clamp(0, rowCount - 1);
+    final cc = c.clamp(0, colCount - 1);
+    setState(() {
+      anchorRow = rr;
+      anchorCol = cc;
+      endRow = rr;
+      endCol = cc;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctrl = _ctrlFor(rr, cc);
+      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+      _focusFor(rr, cc).requestFocus();
+    });
+  }
+
+  KeyEventResult _handleCellKey(int r, int c, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final ctrlPressed = HardwareKeyboard.instance.isControlPressed;
+    final altPressed = HardwareKeyboard.instance.isAltPressed;
+    final shiftPressed = HardwareKeyboard.instance.isShiftPressed;
+
+    // Alt + Enter -> newline inside cell
+    if (altPressed && !ctrlPressed && event.logicalKey == LogicalKeyboardKey.enter) {
+      final ctrl = _ctrlFor(r, c);
+      final sel = ctrl.selection;
+      final a = sel.isValid ? sel.start : ctrl.text.length;
+      final b = sel.isValid ? sel.end : ctrl.text.length;
+      final next = ctrl.text.replaceRange(a, b, '\n');
+      ctrl.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: a + 1),
+      );
+      (rawCells[r] as List)[c] = next;
+      widget.onChanged();
+      return KeyEventResult.handled;
+    }
+
+    // Ctrl + Alt + Arrows -> insert row/col relative to active cell
+    if (ctrlPressed && altPressed) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        insertRowAt(r);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        insertRowAt(r + 1);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+        insertColumnAt(c);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+        insertColumnAt(c + 1);
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Tab / Shift+Tab cell navigation + auto-add row on leaving last cell
+    if (event.logicalKey == LogicalKeyboardKey.tab && !ctrlPressed && !altPressed) {
+      tabStep(fromRow: r, fromCol: c, reverse: shiftPressed);
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
+  }
+
+  /// Advances cell focus via Tab / Shift+Tab, appending a new row when
+  /// stepping past the very last cell of the table.
+  void tabStep({int? fromRow, int? fromCol, bool reverse = false}) {
+    final int r = (fromRow ?? anchorRow).clamp(0, math.max(0, rowCount - 1)).toInt();
+    final int c = (fromCol ?? anchorCol).clamp(0, math.max(0, colCount - 1)).toInt();
+    if (reverse) {
+      if (c > 0) {
+        _focusCell(r, c - 1);
+      } else if (r > 0) {
+        _focusCell(r - 1, colCount - 1);
+      }
+    } else {
+      if (c + 1 < colCount) {
+        _focusCell(r, c + 1);
+      } else if (r + 1 < rowCount) {
+        _focusCell(r + 1, 0);
+      } else {
+        insertRowAt(rowCount, focusRow: rowCount, focusCol: 0);
+      }
+    }
+  }
+
+  void insertRowAt(int index, {int? focusRow, int? focusCol}) {
+    setState(() {
+      TableUtils.insertRow(widget.block, index);
+      _resetControllers();
+    });
+    widget.onChanged();
+    if (focusRow != null) {
+      _focusCell(focusRow, focusCol ?? anchorCol);
+    }
+  }
+
+  void insertColumnAt(int index, {int? focusRow, int? focusCol}) {
+    setState(() {
+      TableUtils.insertColumn(widget.block, index);
+      _resetControllers();
+    });
+    widget.onChanged();
+    if (focusCol != null) {
+      _focusCell(focusRow ?? anchorRow, focusCol);
+    }
+  }
+
+  void removeActiveRow() {
+    if (rowCount <= 1) return;
+    setState(() {
+      TableUtils.removeRow(widget.block, anchorRow);
+      _resetControllers();
+    });
+    widget.onChanged();
+  }
+
+  void removeActiveColumn() {
+    if (colCount <= 1) return;
+    setState(() {
+      TableUtils.removeColumn(widget.block, anchorCol);
+      _resetControllers();
+    });
+    widget.onChanged();
+  }
+
+  void moveActiveRow(int delta) {
+    final target = anchorRow + delta;
+    if (target < 0 || target >= rowCount) return;
+    setState(() {
+      TableUtils.moveRow(widget.block, anchorRow, target);
+      anchorRow = target;
+      endRow = target;
+      _resetControllers();
+    });
+    widget.onChanged();
+  }
+
+  void moveActiveColumn(int delta) {
+    final target = anchorCol + delta;
+    if (target < 0 || target >= colCount) return;
+    setState(() {
+      TableUtils.moveColumn(widget.block, anchorCol, target);
+      anchorCol = target;
+      endCol = target;
+      _resetControllers();
+    });
+    widget.onChanged();
+  }
+
+  void selectAll() {
+    setState(() {
+      anchorRow = 0;
+      anchorCol = 0;
+      endRow = math.max(0, rowCount - 1);
+      endCol = math.max(0, colCount - 1);
+    });
+  }
+
+  void selectRow(int r) {
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    setState(() {
+      if (!shift) {
+        anchorRow = r;
+        endRow = r;
+      } else {
+        endRow = r;
+      }
+      anchorCol = 0;
+      endCol = math.max(0, colCount - 1);
+    });
+  }
+
+  void selectColumn(int c) {
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    setState(() {
+      if (!shift) {
+        anchorCol = c;
+        endCol = c;
+      } else {
+        endCol = c;
+      }
+      anchorRow = 0;
+      endRow = math.max(0, rowCount - 1);
+    });
+  }
+
+  Future<void> copySelection({bool entireTable = false}) async {
+    final matrix = TableUtils.cellsOf(widget.block);
+    final tsv = entireTable
+        ? TableUtils.exportTsv(matrix)
+        : TableUtils.exportTsv(
+            matrix,
+            r1: minRow,
+            r2: maxRow,
+            c1: minCol,
+            c2: maxCol,
+          );
+    final html = entireTable
+        ? TableUtils.exportHtml(matrix)
+        : TableUtils.exportHtml(
+            matrix,
+            r1: minRow,
+            r2: maxRow,
+            c1: minCol,
+            c2: maxCol,
+          );
+    await Native.writeClipboardRich(tsv, html: html);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            lib.t('Table copied to clipboard', 'Таблица скопирована в буфер'),
+          ),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+    }
+  }
+
+  Future<void> pasteFromExcel() async {
+    final clip = await Native.readClipboardRich();
+    if (clip.text.isEmpty) return;
+    setState(() {
+      TableUtils.pasteTsv(
+        widget.block,
+        clip.text,
+        startRow: anchorRow,
+        startCol: anchorCol,
+      );
+      _resetControllers();
+    });
+    widget.onChanged();
+  }
+
+  void _applyFormatting({bool? bold, bool? italic, String? align}) {
+    setState(() {
+      TableUtils.applyStyleToSelection(
+        widget.block,
+        selectedCoords(),
+        toggleBold: bold,
+        toggleItalic: italic,
+        align: align,
+      );
+    });
+    widget.onChanged();
+  }
+
+  @override
+  void didUpdateWidget(covariant TableBlockWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.restoreVersion != widget.restoreVersion) {
+      _resetControllers();
+    } else {
+      _clampSelection();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    for (final f in _focuses.values) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    _clampSelection();
+    final activeStyle = TableUtils.cellStyle(widget.block, anchorRow, anchorCol);
+    final multiSelection = maxRow > minRow || maxCol > minCol;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Table(
+            key: ValueKey('$blockId-${widget.restoreVersion}-$_structureVersion'),
+            columnWidths: {
+              0: const FixedColumnWidth(26),
+              for (int c = 0; c < colCount; c++) c + 1: const FixedColumnWidth(165),
+            },
+            border: TableBorder.all(
+              color: cs.outlineVariant,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            children: [
+              // Column selection handle header row
+              TableRow(
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow.withValues(alpha: .85),
+                ),
+                children: [
+                  Tooltip(
+                    message: lib.t('Select entire table', 'Выделить всю таблицу'),
+                    child: InkWell(
+                      key: ValueKey('tbl-all-$blockId'),
+                      onTap: selectAll,
+                      child: SizedBox(
+                        height: 22,
+                        child: Icon(
+                          Icons.select_all,
+                          size: 13,
+                          color: (minRow == 0 &&
+                                  maxRow == rowCount - 1 &&
+                                  minCol == 0 &&
+                                  maxCol == colCount - 1)
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  for (int c = 0; c < colCount; c++)
+                    Tooltip(
+                      message: lib.t(
+                        'Select column ${c + 1}',
+                        'Выделить столбец ${c + 1}',
+                      ),
+                      child: InkWell(
+                        key: ValueKey('tbl-col-$blockId-$c'),
+                        onTap: () => selectColumn(c),
+                        child: Container(
+                          height: 22,
+                          alignment: Alignment.center,
+                          color: (minRow == 0 &&
+                                  maxRow == rowCount - 1 &&
+                                  c >= minCol &&
+                                  c <= maxCol)
+                              ? cs.primary.withValues(alpha: .16)
+                              : null,
+                          child: Container(
+                            width: 24,
+                            height: 3,
+                            decoration: BoxDecoration(
+                              color: c >= minCol && c <= maxCol
+                                  ? cs.primary
+                                  : cs.outlineVariant,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              // Data rows
+              for (int r = 0; r < rowCount; r++)
+                TableRow(
+                  decoration: BoxDecoration(
+                    color: r == 0 ? cs.surfaceContainerLow : null,
+                  ),
+                  children: [
+                    Tooltip(
+                      message: lib.t(
+                        'Select row ${r + 1}',
+                        'Выделить строку ${r + 1}',
+                      ),
+                      child: InkWell(
+                        key: ValueKey('tbl-row-$blockId-$r'),
+                        onTap: () => selectRow(r),
+                        child: Container(
+                          height: 40,
+                          alignment: Alignment.center,
+                          color: (minCol == 0 &&
+                                  maxCol == colCount - 1 &&
+                                  r >= minRow &&
+                                  r <= maxRow)
+                              ? cs.primary.withValues(alpha: .16)
+                              : null,
+                          child: Container(
+                            width: 3,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              color: r >= minRow && r <= maxRow
+                                  ? cs.primary
+                                  : cs.outlineVariant,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    for (int c = 0; c < colCount; c++) _buildCell(r, c, cs),
+                  ],
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 2,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton.icon(
+              onPressed: () => insertRowAt(rowCount),
+              icon: const Icon(Icons.add, size: 13),
+              label: Text(
+                lib.t('Row', 'Строка'),
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => insertColumnAt(colCount),
+              icon: const Icon(Icons.add, size: 13),
+              label: Text(
+                lib.t('Column', 'Столбец'),
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+            if (rowCount > 1)
+              IconButton(
+                tooltip: lib.t('Remove row', 'Удалить строку'),
+                onPressed: removeActiveRow,
+                icon: const Icon(Icons.remove, size: 14),
+              ),
+            if (colCount > 1)
+              IconButton(
+                tooltip: lib.t('Remove column', 'Удалить столбец'),
+                onPressed: removeActiveColumn,
+                icon: const Icon(Icons.view_column_outlined, size: 14),
+              ),
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: lib.t('Bold cell', 'Жирный в ячейке'),
+              onPressed: () => _applyFormatting(bold: true),
+              icon: const Icon(Icons.format_bold, size: 15),
+              style: IconButton.styleFrom(
+                foregroundColor: activeStyle['bold'] == true
+                    ? cs.primary
+                    : cs.onSurfaceVariant,
+              ),
+            ),
+            IconButton(
+              tooltip: lib.t('Italic cell', 'Курсив в ячейке'),
+              onPressed: () => _applyFormatting(italic: true),
+              icon: const Icon(Icons.format_italic, size: 15),
+              style: IconButton.styleFrom(
+                foregroundColor: activeStyle['italic'] == true
+                    ? cs.primary
+                    : cs.onSurfaceVariant,
+              ),
+            ),
+            IconButton(
+              tooltip: lib.t('Align center', 'По центру'),
+              onPressed: () => _applyFormatting(
+                align: activeStyle['align'] == 'center' ? 'left' : 'center',
+              ),
+              icon: const Icon(Icons.format_align_center, size: 15),
+              style: IconButton.styleFrom(
+                foregroundColor: activeStyle['align'] == 'center'
+                    ? cs.primary
+                    : cs.onSurfaceVariant,
+              ),
+            ),
+            PopupMenuButton<String>(
+              key: ValueKey('tbl-menu-$blockId'),
+              tooltip: lib.t('Table actions', 'Действия с таблицей'),
+              icon: const Icon(Icons.more_horiz, size: 16),
+              onSelected: (v) async {
+                switch (v) {
+                  case 'row_above':
+                    insertRowAt(anchorRow);
+                  case 'row_below':
+                    insertRowAt(anchorRow + 1);
+                  case 'col_left':
+                    insertColumnAt(anchorCol);
+                  case 'col_right':
+                    insertColumnAt(anchorCol + 1);
+                  case 'row_up':
+                    moveActiveRow(-1);
+                  case 'row_down':
+                    moveActiveRow(1);
+                  case 'col_move_left':
+                    moveActiveColumn(-1);
+                  case 'col_move_right':
+                    moveActiveColumn(1);
+                  case 'copy_sel':
+                    await copySelection(entireTable: !multiSelection);
+                  case 'paste_tsv':
+                    await pasteFromExcel();
+                  case 'to_text':
+                    widget.onConvertToText();
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'row_above',
+                  child: Text(
+                    lib.t(
+                      'Insert row above (Ctrl+Alt+Up)',
+                      'Строка сверху (Ctrl+Alt+Up)',
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'row_below',
+                  child: Text(
+                    lib.t(
+                      'Insert row below (Ctrl+Alt+Down)',
+                      'Строка снизу (Ctrl+Alt+Down)',
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'col_left',
+                  child: Text(
+                    lib.t(
+                      'Insert column left (Ctrl+Alt+Left)',
+                      'Столбец слева (Ctrl+Alt+Left)',
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'col_right',
+                  child: Text(
+                    lib.t(
+                      'Insert column right (Ctrl+Alt+Right)',
+                      'Столбец справа (Ctrl+Alt+Right)',
+                    ),
+                  ),
+                ),
+                const PopupMenuDivider(),
+                if (anchorRow > 0)
+                  PopupMenuItem(
+                    value: 'row_up',
+                    child: Text(lib.t('Move row up', 'Переместить строку вверх')),
+                  ),
+                if (anchorRow < rowCount - 1)
+                  PopupMenuItem(
+                    value: 'row_down',
+                    child: Text(
+                      lib.t('Move row down', 'Переместить строку вниз'),
+                    ),
+                  ),
+                if (anchorCol > 0)
+                  PopupMenuItem(
+                    value: 'col_move_left',
+                    child: Text(
+                      lib.t('Move column left', 'Переместить столбец влево'),
+                    ),
+                  ),
+                if (anchorCol < colCount - 1)
+                  PopupMenuItem(
+                    value: 'col_move_right',
+                    child: Text(
+                      lib.t('Move column right', 'Переместить столбец вправо'),
+                    ),
+                  ),
+                const PopupMenuDivider(),
+                PopupMenuItem(
+                  value: 'copy_sel',
+                  child: Text(
+                    lib.t(
+                      multiSelection ? 'Copy selected cells' : 'Copy table',
+                      multiSelection
+                          ? 'Копировать выделенные ячейки'
+                          : 'Копировать таблицу',
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'paste_tsv',
+                  child: Text(
+                    lib.t(
+                      'Paste from Excel (TSV)',
+                      'Вставить из Excel (TSV)',
+                    ),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'to_text',
+                  child: Text(
+                    lib.t('Convert table to text', 'Преобразовать таблицу в текст'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCell(int r, int c, ColorScheme cs) {
+    final selected = isCellSelected(r, c);
+    final isAnchor = r == anchorRow && c == anchorCol;
+    final style = TableUtils.cellStyle(widget.block, r, c);
+    final align = switch (style['align']) {
+      'center' => TextAlign.center,
+      'right' => TextAlign.right,
+      _ => TextAlign.start,
+    };
+    final ctrl = _ctrlFor(r, c);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTapDown: (_) {
+        final shift = HardwareKeyboard.instance.isShiftPressed;
+        setState(() {
+          if (shift) {
+            endRow = r;
+            endCol = c;
+          } else {
+            anchorRow = r;
+            anchorCol = c;
+            endRow = r;
+            endCol = c;
+          }
+        });
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? cs.primary.withValues(alpha: isAnchor ? .12 : .18)
+              : null,
+          border: isAnchor
+              ? Border.all(color: cs.primary.withValues(alpha: .6), width: 1.2)
+              : null,
+        ),
+        child: TextFormField(
+          key: ValueKey('$blockId-$r-$c'),
+          controller: ctrl,
+          focusNode: _focusFor(r, c),
+          maxLines: null,
+          textAlign: align,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: (style['bold'] == true || r == 0)
+                ? FontWeight.w600
+                : FontWeight.normal,
+            fontStyle: style['italic'] == true ? FontStyle.italic : null,
+          ),
+          decoration: const InputDecoration(border: InputBorder.none),
+          onChanged: (v) {
+            if (v.contains('\t')) {
+              // Automatically parse pasted TSV / Excel matrix!
+              setState(() {
+                TableUtils.pasteTsv(
+                  widget.block,
+                  v,
+                  startRow: r,
+                  startCol: c,
+                );
+                _resetControllers();
+              });
+              widget.onChanged();
+              return;
+            }
+            (rawCells[r] as List)[c] = v;
+            widget.onChanged();
+          },
+        ),
+      ),
+    );
+  }
+}

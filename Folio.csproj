@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Root entry point for tools that discover .NET projects in app/. The
+       application itself is still the shared Flutter application in lib/. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Folio</AssemblyName>
+    <ApplicationManifest>windows/app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="windows/*.cs" />
+  </ItemGroup>
+  <Target Name="BuildFlutterApplication" BeforeTargets="BeforeBuild">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/build-windows.ps1&quot;" />
+  </Target>
+  <Target Name="CopyFlutterApplication" AfterTargets="Build">
+    <ItemGroup>
+      <FlutterData Include="build/windows/x64/runner/Release/data/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="build/windows/x64/runner/Release/flutter_windows.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(FlutterData)"
+          DestinationFiles="@(FlutterData->'$(OutDir)data/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

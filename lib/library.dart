@@ -1,0 +1,1486 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'data/attachment_store.dart';
+import 'data/migrations.dart';
+import 'data/smart_folder_rules.dart';
+import 'database.dart';
+import 'editor/link_utils.dart';
+import 'models.dart';
+import 'platform.dart';
+
+class SortConfig {
+  final String by;
+  final bool asc;
+  final bool isCustom;
+
+  const SortConfig({
+    required this.by,
+    required this.asc,
+    required this.isCustom,
+  });
+}
+
+class Library extends ChangeNotifier {
+  static const double defaultSidebarWidth = 236;
+  static const double defaultListWidth = 318;
+  static const List<String> allToolbarIds = [
+    'table',
+    'format',
+    'checklist',
+    'attach',
+    'draw',
+    'undo',
+    'redo',
+    'pin',
+    'move',
+    'lock',
+    'duplicate',
+    'popout',
+    'fullscreen',
+    'hide_keyboard',
+  ];
+  static const List<String> defaultToolbarIds = [
+    'table',
+    'format',
+    'checklist',
+    'attach',
+    'draw',
+    'hide_keyboard',
+  ];
+
+  final db = NoteDatabase();
+  late AttachmentStore attachments;
+  String dataDirectory = '';
+  bool portableMode = false;
+  int schemaVersion = 0;
+
+  final notes = <Note>[], folders = <Folder>[];
+  String language = 'en',
+      theme = 'light',
+      accent = 'amber',
+      sort = 'updated',
+      status = '';
+  bool sortAsc = false;
+  final Map<String, ({String by, bool asc})> viewSorts = {};
+  double sidebarWidth = defaultSidebarWidth;
+  double listWidth = defaultListWidth;
+  bool showFolders = true;
+  bool typographicReplacements = true;
+  bool autoCorrect = true;
+  bool autoSortChecklists = false;
+  String viewMode = 'list'; // 'list' | 'gallery'
+  String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
+  bool quickNoteAlwaysOnTop = true;
+  bool quickNoteResumeLast = true;
+  String quickNoteHotCorner = 'off';
+  String quickNoteHotkey = 'Ctrl+Alt+Q';
+  List<String> customDictionary = [];
+  List<String> toolbarItems = List<String>.from(defaultToolbarIds);
+  bool saving = false;
+  bool saveFailed = false;
+  int _pendingSaves = 0;
+  Future<void> _queue = Future.value();
+  Timer? _timer;
+  final unlocked = <String>{};
+
+  bool get ru => language == 'ru';
+  String t(String en, String russian) => ru ? russian : en;
+
+  bool get hasCallRecordings => notes.any(
+    (n) =>
+        !n.purged &&
+        n.deleted == null &&
+        (n.folder == SystemFolders.callRecordings ||
+            n.source == 'call_recording'),
+  );
+
+  /// Returns all unique normalized tags currently used by active, unprotected notes
+  /// (unused tags are automatically hidden).
+  List<String> tags() {
+    final found = <String>{};
+    for (final n in notes) {
+      if (!n.purged && n.deleted == null && !n.locked) {
+        found.addAll(n.tagSet);
+      }
+    }
+    return found.toList()..sort();
+  }
+
+  /// Finds the most recently edited unlocked Quick Note (when [forceNew] is false
+  /// and [quickNoteResumeLast] is enabled), or creates a new Quick Note.
+  Note openOrCreateQuickNote({bool forceNew = false}) {
+    if (!forceNew && quickNoteResumeLast) {
+      final existing = notes
+          .where(
+            (n) =>
+                !n.purged &&
+                n.deleted == null &&
+                !n.locked &&
+                (n.folder == SystemFolders.quickNotes || n.source == 'quick'),
+          )
+          .toList()
+        ..sort((a, b) => b.updated.compareTo(a.updated));
+      if (existing.isNotEmpty) return existing.first;
+    }
+    return create(SystemFolders.quickNotes, 'quick');
+  }
+
+  /// Automatically synchronizes displayed titles of all `|auto` internal links
+  /// across the library whenever a note or section heading is renamed.
+  int syncInternalLinks() {
+    int updatedCount = 0;
+    for (final host in notes) {
+      if (host.purged || host.locked) continue;
+      if (LinkUtils.syncNoteLinkTitles(host, notes)) {
+        updatedCount++;
+        changed(host);
+      }
+    }
+    if (updatedCount > 0) notifyListeners();
+    return updatedCount;
+  }
+
+  /// Applies native Windows Quick Note host settings (hotkey, hot corner, TopMost).
+  Future<void> syncQuickNoteHostSettings() async {
+    await Native.configureQuickNote(
+      hotkey: quickNoteHotkey,
+      hotCorner: quickNoteHotCorner,
+      alwaysOnTop: quickNoteAlwaysOnTop,
+    );
+  }
+
+  void clearStatus() {
+    if (!saveFailed) status = '';
+    notifyListeners();
+  }
+
+  Future<void> retrySaving() async {
+    await flush();
+    saveFailed = false;
+    status = '';
+    for (final n in notes) {
+      changed(n);
+    }
+    for (final f in folders) {
+      try {
+        await folderSave(f);
+      } catch (e) {
+        saveFailed = true;
+        status = e.toString();
+      }
+    }
+    await flush();
+    notifyListeners();
+  }
+
+  String noteCount(int n) {
+    if (!ru) return '$n ${n == 1 ? 'note' : 'notes'}';
+    final tail = n % 100;
+    return '$n ${tail >= 11 && tail <= 14
+        ? 'заметок'
+        : n % 10 == 1
+        ? 'заметка'
+        : n % 10 >= 2 && n % 10 <= 4
+        ? 'заметки'
+        : 'заметок'}';
+  }
+
+  Future<void> open({String? directory}) async {
+    dataDirectory = directory ?? await Native.directory();
+    portableMode = await Native.isPortable();
+    await db.open(dataDirectory);
+    attachments = AttachmentStore(dataDirectory);
+    schemaVersion = await DatabaseMigrations.run(db, dataDirectory, attachments);
+
+    notes.addAll(
+      (await db.query(
+        "SELECT payload FROM records WHERE kind='note'",
+      )).map((s) => Note.from(jsonDecode(s))),
+    );
+    for (final n in notes) {
+      await _hydrateAttachments(n);
+    }
+    // Load persisted recently-opened timestamps.
+    final recentRows = await db.query(
+      'SELECT note_id || ":" || opened_at FROM recent_notes',
+    );
+    final recentMap = <String, int>{};
+    for (final row in recentRows) {
+      final sep = row.lastIndexOf(':');
+      if (sep > 0) {
+        final ts = int.tryParse(row.substring(sep + 1));
+        if (ts != null) recentMap[row.substring(0, sep)] = ts;
+      }
+    }
+    for (final n in notes) {
+      final ts = recentMap[n.id];
+      if (ts != null && (n.openedAt == null || ts > n.openedAt!)) {
+        n.openedAt = ts;
+      }
+    }
+
+    folders.addAll(
+      (await db.query(
+        "SELECT payload FROM records WHERE kind='folder'",
+      )).map((s) => Folder.from(jsonDecode(s))),
+    );
+    if (!folders.any((f) => f.id == 'notes')) {
+      final folder = Folder(id: 'notes', name: 'Notes', order: -1000);
+      folders.add(folder);
+      await db.put(folder.id, 'folder', folder.json());
+    }
+    language = await db.getSetting('language') ?? 'en';
+    theme = await db.getSetting('theme') ?? 'light';
+    accent = await db.getSetting('accent') ?? 'amber';
+    sort = await db.getSetting('sort') ?? 'updated';
+    sortAsc = (await db.getSetting('sortAsc') ?? 'false') == 'true';
+    _loadViewSorts(await db.getSetting('viewSorts'));
+    sidebarWidth =
+        (double.tryParse(await db.getSetting('sidebarWidth') ?? '') ??
+                defaultSidebarWidth)
+            .clamp(180.0, 380.0);
+    listWidth =
+        (double.tryParse(await db.getSetting('listWidth') ?? '') ??
+                defaultListWidth)
+            .clamp(240.0, 520.0);
+    showFolders = (await db.getSetting('showFolders') ?? 'true') != 'false';
+    typographicReplacements =
+        (await db.getSetting('typographicReplacements') ?? 'true') != 'false';
+    autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
+    autoSortChecklists =
+        (await db.getSetting('autoSortChecklists') ?? 'false') == 'true';
+    final vm = await db.getSetting('viewMode');
+    viewMode = vm == 'gallery' ? 'gallery' : 'list';
+    final tm = await db.getSetting('tagMatchMode');
+    tagMatchMode = tm == 'any' ? 'any' : 'all';
+    quickNoteAlwaysOnTop =
+        (await db.getSetting('quickNoteAlwaysOnTop') ?? 'true') != 'false';
+    quickNoteResumeLast =
+        (await db.getSetting('quickNoteResumeLast') ?? 'true') != 'false';
+    quickNoteHotCorner = await db.getSetting('quickNoteHotCorner') ?? 'off';
+    quickNoteHotkey = await db.getSetting('quickNoteHotkey') ?? 'Ctrl+Alt+Q';
+    _loadCustomDictionary(await db.getSetting('customDictionary'));
+    _loadToolbarSetting(await db.getSetting('toolbarItems'));
+
+    // Keep tombstones so synchronization cannot resurrect permanently removed notes.
+    for (final n in notes.where((n) => n.deleted != null && !n.purged)) {
+      if (DateTime.now().millisecondsSinceEpoch - n.deleted! >
+          const Duration(days: 30).inMilliseconds) {
+        await _removeStoredAttachmentsForNote(n.id);
+        n.purged = true;
+        n.blocks = [];
+        n.title = '';
+        n.tags = '';
+        n.cipher = '';
+        n.locked = false;
+        n.updated = DateTime.now().millisecondsSinceEpoch;
+        await db.put(n.id, 'note', n.json());
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _hydrateAttachments(Note n) async {
+    if (n.locked || n.purged) return;
+    for (final b in n.blocks) {
+      if (b['type'] == 'file' &&
+          (b['data'] == null || (b['data'] as String).isEmpty) &&
+          b['relPath'] is String) {
+        final data = await attachments.readBase64(b['relPath'] as String);
+        if (data != null) {
+          b['data'] = data;
+        }
+      }
+    }
+  }
+
+  /// Writes binary attachment payloads to managed storage and strips raw base64
+  /// from the SQLite JSON record for unprotected notes.
+  Future<Map<String, dynamic>> _prepareRecordForStorage(
+    Note note,
+    Map<String, dynamic> record,
+  ) async {
+    if (note.locked || note.purged) return record;
+    final storedBlocks = <Map<String, dynamic>>[];
+    final keepIds = <String>{};
+    for (final raw in (record['blocks'] as List? ?? [])) {
+      final b = Map<String, dynamic>.from(raw as Map);
+      if (b['type'] == 'file') {
+        final data = b['data'] as String?;
+        if (data != null && data.isNotEmpty) {
+          final existingId = b['attachmentId'] as String?;
+          final meta = await attachments.saveBase64(
+            noteId: note.id,
+            name: (b['name'] as String?) ?? 'attachment',
+            base64Data: data,
+            existingId: existingId,
+          );
+          await db.execute(
+            'INSERT OR REPLACE INTO attachments '
+            '(id, note_id, name, mime, size_bytes, rel_path, sha256, created_at) VALUES ('
+            '${NoteDatabase.quote(meta.id)}, '
+            '${NoteDatabase.quote(meta.noteId)}, '
+            '${NoteDatabase.quote(meta.name)}, '
+            '${NoteDatabase.quote(meta.mime)}, '
+            '${meta.sizeBytes}, '
+            '${NoteDatabase.quote(meta.relPath)}, '
+            '${NoteDatabase.quote(meta.sha256Hex)}, '
+            '${meta.createdAt})',
+          );
+          keepIds.add(meta.id);
+          // Sync metadata back onto the in-memory block too.
+          final liveBlock = note.blocks
+              .where((x) => x['id'] == b['id'])
+              .firstOrNull;
+          if (liveBlock != null) {
+            liveBlock['attachmentId'] = meta.id;
+            liveBlock['relPath'] = meta.relPath;
+            liveBlock['size'] = meta.sizeBytes;
+            liveBlock['sha256'] = meta.sha256Hex;
+            liveBlock['mime'] = meta.mime;
+          }
+          b['attachmentId'] = meta.id;
+          b['relPath'] = meta.relPath;
+          b['size'] = meta.sizeBytes;
+          b['sha256'] = meta.sha256Hex;
+          b['mime'] = meta.mime;
+          b.remove('data');
+        } else if (b['attachmentId'] is String) {
+          keepIds.add(b['attachmentId'] as String);
+        }
+      }
+      storedBlocks.add(b);
+    }
+    // Remove attachment files that were deleted from this note.
+    final existingRows = await db.query(
+      'SELECT id || "|" || rel_path FROM attachments WHERE note_id=${NoteDatabase.quote(note.id)}',
+    );
+    for (final row in existingRows) {
+      final sep = row.indexOf('|');
+      if (sep <= 0) continue;
+      final id = row.substring(0, sep);
+      final rel = row.substring(sep + 1);
+      if (!keepIds.contains(id)) {
+        await attachments.deleteFile(rel);
+        await db.execute(
+          'DELETE FROM attachments WHERE id=${NoteDatabase.quote(id)}',
+        );
+      }
+    }
+    return {...record, 'blocks': storedBlocks};
+  }
+
+  Future<void> _removeStoredAttachmentsForNote(String noteId) async {
+    final rows = await db.query(
+      'SELECT rel_path FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
+    );
+    for (final rel in rows) {
+      await attachments.deleteFile(rel);
+    }
+    await db.execute(
+      'DELETE FROM attachments WHERE note_id=${NoteDatabase.quote(noteId)}',
+    );
+  }
+
+  void _enqueue(Future<void> Function() action) {
+    saving = true;
+    _pendingSaves++;
+    if (!saveFailed) status = '';
+    notifyListeners();
+    _queue = _queue
+        .then((_) => action())
+        .catchError((Object e) {
+          saveFailed = true;
+          status = e.toString();
+        })
+        .whenComplete(() {
+          saving = --_pendingSaves > 0;
+          notifyListeners();
+        });
+  }
+
+  Future<void> flush() => _queue;
+
+  void changed(Note note) {
+    note.updated = DateTime.now().millisecondsSinceEpoch;
+    // Snapshot synchronously: later edits cannot change an in-flight save.
+    final snapshot = jsonEncode(note.content());
+    final record = jsonDecode(jsonEncode(note.json())) as Map<String, dynamic>;
+    final encrypt = note.locked && unlocked.contains(note.id);
+    _enqueue(() async {
+      Map<String, dynamic> toWrite = record;
+      if (encrypt) {
+        toWrite['cipher'] = note.cipher = await Native.protect(snapshot);
+      } else if (!note.locked && !note.purged) {
+        toWrite = await _prepareRecordForStorage(note, record);
+      }
+      await db.put(note.id, 'note', toWrite);
+      await Native.notifyChanged(noteId: note.id);
+    });
+  }
+
+  void markOpened(Note note) {
+    if (note.purged || note.deleted != null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    note.openedAt = now;
+    _enqueue(() async {
+      await db.execute(
+        'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
+        '(${NoteDatabase.quote(note.id)}, $now)',
+      );
+    });
+  }
+
+  void _loadCustomDictionary(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      customDictionary = [];
+      return;
+    }
+    try {
+      customDictionary = (jsonDecode(raw) as List).whereType<String>().toList()
+        ..sort();
+    } catch (_) {
+      customDictionary = [];
+    }
+  }
+
+  Future<void> addDictionaryWord(String word) async {
+    final clean = word.trim();
+    if (clean.isEmpty) return;
+    if (!customDictionary.any((w) => w.toLowerCase() == clean.toLowerCase())) {
+      customDictionary.add(clean);
+      customDictionary.sort();
+      await db.setting('customDictionary', jsonEncode(customDictionary));
+      notifyListeners();
+    }
+  }
+
+  Future<void> removeDictionaryWord(String word) async {
+    customDictionary.removeWhere((w) => w.toLowerCase() == word.toLowerCase());
+    await db.setting('customDictionary', jsonEncode(customDictionary));
+    notifyListeners();
+  }
+
+  void _loadToolbarSetting(String? raw) {
+    if (raw == null || raw.isEmpty) {
+      toolbarItems = List<String>.from(defaultToolbarIds);
+      return;
+    }
+    try {
+      final list = (jsonDecode(raw) as List)
+          .whereType<String>()
+          .where(allToolbarIds.contains)
+          .toList();
+      toolbarItems = list.isEmpty ? List<String>.from(defaultToolbarIds) : list;
+    } catch (_) {
+      toolbarItems = List<String>.from(defaultToolbarIds);
+    }
+  }
+
+  void _loadViewSorts(String? raw) {
+    viewSorts.clear();
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final map = Map<String, dynamic>.from(jsonDecode(raw));
+      for (final entry in map.entries) {
+        final v = Map<String, dynamic>.from(entry.value as Map);
+        final by = v['by'] as String?;
+        final asc = v['asc'] as bool?;
+        if (by != null && asc != null) {
+          viewSorts[entry.key] = (by: by, asc: asc);
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Reloads notes, folders, and UI settings saved by another Folio window.
+  Future<void> reloadFromDisk({String? activeNoteId}) async {
+    try {
+      final dbNotes = (await db.query(
+        "SELECT payload FROM records WHERE kind='note'",
+      )).map((s) => Note.from(jsonDecode(s))).toList();
+      final dbFolders = (await db.query(
+        "SELECT payload FROM records WHERE kind='folder'",
+      )).map((s) => Folder.from(jsonDecode(s))).toList();
+
+      for (final incoming in dbNotes) {
+        await _hydrateAttachments(incoming);
+        final idx = notes.indexWhere((x) => x.id == incoming.id);
+        if (idx < 0) {
+          notes.add(incoming);
+        } else {
+          final local = notes[idx];
+          if (incoming.updated > local.updated) {
+            if (local.locked &&
+                unlocked.contains(local.id) &&
+                incoming.locked &&
+                incoming.cipher == local.cipher) {
+              local.pinned = incoming.pinned;
+              local.folder = incoming.folder;
+              local.deleted = incoming.deleted;
+              local.purged = incoming.purged;
+              local.updated = incoming.updated;
+            } else {
+              notes[idx] = incoming;
+              if (incoming.locked) unlocked.remove(incoming.id);
+            }
+          }
+        }
+      }
+      for (final incoming in dbFolders) {
+        final idx = folders.indexWhere((x) => x.id == incoming.id);
+        if (idx < 0) {
+          folders.add(incoming);
+        } else if (incoming.updated > folders[idx].updated) {
+          folders[idx] = incoming;
+        }
+      }
+      language = await db.getSetting('language') ?? language;
+      theme = await db.getSetting('theme') ?? theme;
+      accent = await db.getSetting('accent') ?? accent;
+      sort = await db.getSetting('sort') ?? sort;
+      sortAsc = (await db.getSetting('sortAsc') ?? '$sortAsc') == 'true';
+      _loadViewSorts(await db.getSetting('viewSorts'));
+      _loadToolbarSetting(await db.getSetting('toolbarItems'));
+      notifyListeners();
+    } catch (_) {
+      // Ignore transient cross-window reload errors.
+    }
+  }
+
+  Note create([String folder = 'notes', String? source]) {
+    final inferredSource = source ??
+        switch (folder) {
+          SystemFolders.quickNotes => 'quick',
+          SystemFolders.imported => 'imported',
+          SystemFolders.mathNotes => 'math',
+          SystemFolders.callRecordings => 'call_recording',
+          _ => null,
+        };
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final n = Note(
+      id: uid(),
+      folder: folder,
+      source: inferredSource,
+      created: now,
+      updated: now,
+      openedAt: now,
+    );
+    notes.add(n);
+    changed(n);
+    markOpened(n);
+    return n;
+  }
+
+  Note copyNote(
+    Note source, {
+    required String targetFolder,
+    bool appendCopySuffix = false,
+  }) {
+    if (source.locked) {
+      throw StateError(
+        t(
+          'Remove protection before copying or duplicating.',
+          'Снимите защиту перед копированием или дублированием.',
+        ),
+      );
+    }
+    final clonedBlocks = <Map<String, dynamic>>[];
+    for (final b in source.blocks) {
+      final clone = Map<String, dynamic>.from(jsonDecode(jsonEncode(b)));
+      clone['id'] = uid();
+      if (clone['type'] == 'file') {
+        clone.remove('attachmentId');
+        clone.remove('relPath');
+      }
+      clonedBlocks.add(clone);
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final baseTitle = source.title.isNotEmpty
+        ? source.title
+        : source.effectiveTitle;
+    final copy = Note(
+      id: uid(),
+      folder: targetFolder,
+      title: appendCopySuffix && baseTitle.isNotEmpty
+          ? '$baseTitle (${t('copy', 'копия')})'
+          : source.title,
+      tags: source.tags,
+      source: source.source,
+      pinned: false,
+      created: now,
+      updated: now,
+      openedAt: now,
+      blocks: clonedBlocks,
+    );
+    notes.add(copy);
+    changed(copy);
+    return copy;
+  }
+
+  Note duplicateNote(Note source) =>
+      copyNote(source, targetFolder: source.folder, appendCopySuffix: true);
+
+  void bulkPin(Iterable<Note> items, bool pinned) {
+    for (final n in items) {
+      if (n.deleted == null && !n.purged && n.pinned != pinned) {
+        n.pinned = pinned;
+        changed(n);
+      }
+    }
+  }
+
+  void bulkMove(Iterable<Note> items, String targetFolder) {
+    for (final n in items) {
+      if (n.deleted == null && !n.purged && n.folder != targetFolder) {
+        n.folder = targetFolder;
+        changed(n);
+      }
+    }
+  }
+
+  List<Note> bulkCopy(Iterable<Note> items, String targetFolder) {
+    final copies = <Note>[];
+    for (final n in items) {
+      if (n.deleted == null && !n.purged && !n.locked) {
+        copies.add(copyNote(n, targetFolder: targetFolder));
+      }
+    }
+    return copies;
+  }
+
+  void bulkTrash(Iterable<Note> items) {
+    for (final n in items) {
+      if (n.deleted == null && !n.purged) {
+        trash(n);
+      }
+    }
+  }
+
+  void bulkRestore(Iterable<Note> items) {
+    for (final n in items) {
+      if (n.deleted != null && !n.purged) {
+        restore(n);
+      }
+    }
+  }
+
+  Future<void> bulkPurge(Iterable<Note> items) async {
+    for (final n in items.toList()) {
+      if (!n.purged) {
+        await purge(n);
+      }
+    }
+  }
+
+  List<Folder> childFolders(String? parentId) {
+    final list = folders
+        .where((f) => f.parent == parentId && !f.removed)
+        .toList();
+    list.sort((a, b) {
+      if (a.id == 'notes' && b.id != 'notes') return -1;
+      if (b.id == 'notes' && a.id != 'notes') return 1;
+      final ord = a.order.compareTo(b.order);
+      if (ord != 0) return ord;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return list;
+  }
+
+  bool isDescendantFolder(String candidateId, String ancestorId) {
+    String? cur = candidateId;
+    final seen = <String>{};
+    while (cur != null && seen.add(cur)) {
+      if (cur == ancestorId) return true;
+      cur = folders.where((f) => f.id == cur).firstOrNull?.parent;
+    }
+    return false;
+  }
+
+  Future<bool> moveFolder(Folder folder, {String? newParentId}) async {
+    if (folder.id == 'notes' || folder.rule != null) return false;
+    if (newParentId == folder.id) return false;
+    if (newParentId != null && isDescendantFolder(newParentId, folder.id)) {
+      return false;
+    }
+    if (newParentId != null) {
+      final target = folders
+          .where((f) => f.id == newParentId && !f.removed && f.rule == null)
+          .firstOrNull;
+      if (target == null) return false;
+    }
+    folder.parent = newParentId;
+    final siblings = childFolders(newParentId)
+        .where((f) => f.id != folder.id)
+        .toList();
+    folder.order = siblings.isEmpty
+        ? 1
+        : (siblings.map((f) => f.order).reduce((a, b) => a > b ? a : b) + 1);
+    await folderSave(folder);
+    return true;
+  }
+
+  Future<bool> reorderFolder(Folder folder, int delta) async {
+    if (folder.id == 'notes') return false;
+    final siblings = childFolders(folder.parent)
+        .where((f) => f.id != 'notes')
+        .toList();
+    final idx = siblings.indexWhere((f) => f.id == folder.id);
+    if (idx < 0) return false;
+    final nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= siblings.length) return false;
+    final moved = siblings.removeAt(idx);
+    siblings.insert(nextIdx, moved);
+    for (int i = 0; i < siblings.length; i++) {
+      siblings[i].order = i + 1;
+      await folderSave(siblings[i]);
+    }
+    return true;
+  }
+
+  Future<void> folderSave(Folder folder) async {
+    folder.updated = DateTime.now().millisecondsSinceEpoch;
+    await db.put(folder.id, 'folder', folder.json());
+    await Native.notifyChanged();
+    notifyListeners();
+  }
+
+  Future<void> removeFolder(Folder folder) async {
+    final ids = <String>{folder.id};
+    bool added = true;
+    while (added) {
+      added = false;
+      for (final f in folders) {
+        if (ids.contains(f.parent) && ids.add(f.id)) added = true;
+      }
+    }
+    for (final f in folders.where((f) => ids.contains(f.id))) {
+      f.removed = true;
+      await folderSave(f);
+    }
+    for (final n in notes.where((n) => ids.contains(n.folder))) {
+      n.folder = 'notes';
+      changed(n);
+    }
+    notifyListeners();
+  }
+
+  /// Creates a new smart folder with structured AND/OR [rule].
+  Future<Folder> createSmartFolder(String name, SmartFolderRule rule) async {
+    final f = Folder(
+      id: uid(),
+      name: name.trim(),
+      parent: null,
+      rule: rule.encode(),
+    );
+    folders.add(f);
+    await folderSave(f);
+    return f;
+  }
+
+  /// Updates an existing smart folder's name and/or rule criteria.
+  Future<void> updateSmartFolder(
+    Folder folder, {
+    String? name,
+    SmartFolderRule? rule,
+  }) async {
+    if (name != null && name.trim().isNotEmpty) {
+      folder.name = name.trim();
+    }
+    if (rule != null) {
+      folder.rule = rule.encode();
+    }
+    await folderSave(folder);
+  }
+
+  /// Converts a regular folder into a smart folder without losing its notes:
+  /// tags every note inside the folder (and subfolders) with `#<folder-slug>`,
+  /// moves those notes safely to the main `Notes` folder, and converts the
+  /// folder into a virtual smart folder matching that tag (or [customRule]).
+  Future<Folder> convertFolderToSmart(
+    Folder folder, {
+    SmartFolderRule? customRule,
+  }) async {
+    if (folder.id == SystemFolders.notes) {
+      throw StateError('The default Notes folder cannot be converted.');
+    }
+    final slug = TagUtils.slugForFolderName(folder.name);
+    final ids = <String>{folder.id};
+    bool added = true;
+    while (added) {
+      added = false;
+      for (final f in folders) {
+        if (!f.removed && ids.contains(f.parent) && ids.add(f.id)) {
+          added = true;
+        }
+      }
+    }
+    for (final n in notes.where(
+      (n) => !n.purged && ids.contains(n.folder),
+    )) {
+      if (!n.locked && customRule == null) {
+        final existing = TagUtils.extract(n.tags);
+        if (!existing.contains(slug)) {
+          n.tags = n.tags.trim().isEmpty ? slug : '${n.tags.trim()} $slug';
+        }
+      }
+      n.folder = SystemFolders.notes;
+      changed(n);
+    }
+    // Remove child regular folders (their notes were moved safely above).
+    for (final sub in folders.where(
+      (f) => f.id != folder.id && ids.contains(f.id),
+    )) {
+      sub.removed = true;
+      await folderSave(sub);
+    }
+    final effectiveRule =
+        customRule ??
+        SmartFolderRule(
+          match: SmartMatchMode.all,
+          conditions: [
+            SmartCondition(type: SmartConditionType.tag, value: slug),
+          ],
+        );
+    folder.parent = null;
+    folder.rule = effectiveRule.encode();
+    await folderSave(folder);
+    return folder;
+  }
+
+  /// Renames or merges [oldTag] into [newTag] across all unprotected notes and
+  /// smart folder rules. Returns the number of modified notes.
+  Future<int> renameTag(String oldTag, String newTag) async {
+    final oldNorm = TagUtils.normalize(oldTag);
+    final newNorm = TagUtils.normalize(newTag);
+    if (oldNorm.isEmpty || newNorm.isEmpty || oldNorm == newNorm) return 0;
+    int touched = 0;
+    for (final n in notes.where((n) => !n.purged && !n.locked)) {
+      if (!n.tagSet.contains(oldNorm)) continue;
+      bool modified = false;
+      final nextTags = TagUtils.renameInString(
+        n.tags,
+        oldNorm,
+        newNorm,
+        isTagListField: true,
+      );
+      if (nextTags != n.tags) {
+        n.tags = nextTags;
+        modified = true;
+      }
+      final nextTitle = TagUtils.renameInString(n.title, oldNorm, newNorm);
+      if (nextTitle != n.title) {
+        n.title = nextTitle;
+        modified = true;
+      }
+      for (final b in n.blocks) {
+        if ((b['type'] == 'text' || b['type'] == 'check') &&
+            b['text'] is String) {
+          final next = TagUtils.renameInString(
+            b['text'] as String,
+            oldNorm,
+            newNorm,
+          );
+          if (next != b['text']) {
+            b['text'] = next;
+            modified = true;
+          }
+        }
+      }
+      if (modified) {
+        touched++;
+        changed(n);
+      }
+    }
+    for (final f in folders.where((f) => !f.removed && f.rule != null)) {
+      final parsed = SmartFolderRule.parse(f.rule);
+      final updated = parsed.renameTag(oldNorm, newNorm);
+      final encoded = updated.encode();
+      if (encoded != f.rule) {
+        f.rule = encoded;
+        await folderSave(f);
+      }
+    }
+    await flush();
+    notifyListeners();
+    return touched;
+  }
+
+  /// Merges [sourceTag] into [targetTag] (alias of [renameTag] with deduplication).
+  Future<int> mergeTags(String sourceTag, String targetTag) =>
+      renameTag(sourceTag, targetTag);
+
+  /// Deletes [tag] from all unprotected notes. Returns number of modified notes.
+  Future<int> deleteTag(String tag) => deleteTags([tag]);
+
+  /// Bulk-deletes multiple tags across all unprotected notes.
+  Future<int> deleteTags(Iterable<String> tagsToDelete) async {
+    final norms = tagsToDelete
+        .map(TagUtils.normalize)
+        .where((t) => t.isNotEmpty)
+        .toSet();
+    if (norms.isEmpty) return 0;
+    int touched = 0;
+    for (final n in notes.where((n) => !n.purged && !n.locked)) {
+      if (n.tagSet.intersection(norms).isEmpty) continue;
+      bool modified = false;
+      String nextTags = n.tags;
+      String nextTitle = n.title;
+      for (final norm in norms) {
+        nextTags = TagUtils.removeFromString(
+          nextTags,
+          norm,
+          isTagListField: true,
+        );
+        nextTitle = TagUtils.removeFromString(nextTitle, norm);
+      }
+      if (nextTags != n.tags) {
+        n.tags = nextTags;
+        modified = true;
+      }
+      if (nextTitle != n.title) {
+        n.title = nextTitle;
+        modified = true;
+      }
+      for (final b in n.blocks) {
+        if ((b['type'] == 'text' || b['type'] == 'check') &&
+            b['text'] is String) {
+          var next = b['text'] as String;
+          for (final norm in norms) {
+            next = TagUtils.removeFromString(next, norm);
+          }
+          if (next != b['text']) {
+            b['text'] = next;
+            modified = true;
+          }
+        }
+      }
+      if (modified) {
+        touched++;
+        changed(n);
+      }
+    }
+    await flush();
+    notifyListeners();
+    return touched;
+  }
+
+  /// Converts `#tag` into ordinary plain text (`tag` without `#`) across all
+  /// unprotected notes (or a single [onlyNote]).
+  Future<int> convertTagToPlainText(String tag, {Note? onlyNote}) async {
+    final norm = TagUtils.normalize(tag);
+    if (norm.isEmpty) return 0;
+    final plainWord = norm.substring(1);
+    final targets = onlyNote != null
+        ? [onlyNote]
+        : notes.where((n) => !n.purged && !n.locked).toList();
+    int touched = 0;
+    for (final n in targets) {
+      if (n.purged || n.locked || !n.tagSet.contains(norm)) continue;
+      bool modified = false;
+      bool convertedInline = false;
+      final nextTitle = TagUtils.convertToPlainInString(n.title, norm);
+      if (nextTitle != n.title) {
+        n.title = nextTitle;
+        modified = true;
+        convertedInline = true;
+      }
+      for (final b in n.blocks) {
+        if ((b['type'] == 'text' || b['type'] == 'check') &&
+            b['text'] is String) {
+          final next = TagUtils.convertToPlainInString(
+            b['text'] as String,
+            norm,
+          );
+          if (next != b['text']) {
+            b['text'] = next;
+            modified = true;
+            convertedInline = true;
+          }
+        }
+      }
+      final nextTags = TagUtils.removeFromString(
+        n.tags,
+        norm,
+        isTagListField: true,
+      );
+      if (nextTags != n.tags) {
+        n.tags = nextTags;
+        modified = true;
+        // If tag only lived in the tag bar, preserve it as plain text in the note body.
+        if (!convertedInline) {
+          final targetBlock = n.blocks
+              .where((b) => b['type'] == 'text')
+              .lastOrNull;
+          if (targetBlock != null) {
+            final cur = (targetBlock['text'] as String?) ?? '';
+            targetBlock['text'] = cur.trim().isEmpty
+                ? plainWord
+                : '$cur $plainWord';
+          } else {
+            n.blocks.add({
+              'id': uid(),
+              'type': 'text',
+              'text': plainWord,
+              'marks': <dynamic>[],
+            });
+          }
+        }
+      }
+      if (modified) {
+        touched++;
+        changed(n);
+      }
+    }
+    await flush();
+    notifyListeners();
+    return touched;
+  }
+
+  void trash(Note n) {
+    n.deleted = DateTime.now().millisecondsSinceEpoch;
+    changed(n);
+  }
+
+  void restore(Note n) {
+    n.deleted = null;
+    changed(n);
+  }
+
+  Future<void> purge(Note n) async {
+    await _removeStoredAttachmentsForNote(n.id);
+    await db.execute(
+      'DELETE FROM recent_notes WHERE note_id=${NoteDatabase.quote(n.id)}',
+    );
+    n.purged = true;
+    n.title = '';
+    n.tags = '';
+    n.blocks = [];
+    n.cipher = '';
+    n.locked = false;
+    unlocked.remove(n.id);
+    changed(n);
+    await flush();
+    await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
+  Future<void> protect(Note n) async {
+    if (n.locked) return;
+    if (await Native.call('authenticate') != true) {
+      throw StateError(
+        t(
+          'Device authentication was cancelled or is unavailable.',
+          'Проверка устройства отменена или недоступна.',
+        ),
+      );
+    }
+    await _hydrateAttachments(n);
+    n.cipher = await Native.protect(jsonEncode(n.content()));
+    n.locked = true;
+    unlocked.add(n.id);
+    await _removeStoredAttachmentsForNote(n.id);
+    changed(n);
+    await flush();
+    // Truncate the journal so an older plaintext version is not left in WAL.
+    await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+    await db.execute('VACUUM');
+  }
+
+  Future<void> unlock(Note n) async {
+    n.loadContent(await Native.unprotect(n.cipher));
+    unlocked.add(n.id);
+    notifyListeners();
+  }
+
+  Future<void> unprotect(Note n) async {
+    if (!unlocked.contains(n.id)) await unlock(n);
+    n.locked = false;
+    n.cipher = '';
+    changed(n);
+  }
+
+  Future<void> lockAll() async {
+    await flush();
+    for (final n in notes.where((n) => n.locked)) {
+      n.title = '';
+      n.tags = '';
+      n.blocks = [];
+    }
+    unlocked.clear();
+    notifyListeners();
+  }
+
+  SortConfig effectiveSort(String viewId) {
+    final folder = folders.where((f) => f.id == viewId && !f.removed).firstOrNull;
+    if (folder != null && (folder.sortBy != null || folder.sortAsc != null)) {
+      final by = folder.sortBy ?? sort;
+      final asc = folder.sortAsc ?? (by == 'title' ? true : sortAsc);
+      return SortConfig(by: by, asc: asc, isCustom: true);
+    }
+    final custom = viewSorts[viewId];
+    if (custom != null) {
+      return SortConfig(by: custom.by, asc: custom.asc, isCustom: true);
+    }
+    final defaultAsc = sort == 'title' ? !sortAsc : sortAsc;
+    return SortConfig(by: sort, asc: defaultAsc, isCustom: false);
+  }
+
+  Future<void> setSortForView(
+    String viewId, {
+    String? by,
+    bool? asc,
+    bool resetToDefault = false,
+  }) async {
+    final folder = folders.where((f) => f.id == viewId && !f.removed).firstOrNull;
+    if (folder != null) {
+      if (resetToDefault) {
+        folder.sortBy = null;
+        folder.sortAsc = null;
+      } else {
+        final current = effectiveSort(viewId);
+        final nextBy = by ?? current.by;
+        final nextAsc = asc ??
+            (by != null && by != current.by
+                ? (nextBy == 'title')
+                : current.asc);
+        folder.sortBy = nextBy;
+        folder.sortAsc = nextAsc;
+      }
+      await folderSave(folder);
+      return;
+    }
+
+    if (resetToDefault) {
+      viewSorts.remove(viewId);
+    } else {
+      final current = effectiveSort(viewId);
+      final nextBy = by ?? current.by;
+      final nextAsc = asc ??
+          (by != null && by != current.by ? (nextBy == 'title') : current.asc);
+      viewSorts[viewId] = (by: nextBy, asc: nextAsc);
+    }
+    final encoded = jsonEncode({
+      for (final e in viewSorts.entries)
+        e.key: {'by': e.value.by, 'asc': e.value.asc},
+    });
+    await db.setting('viewSorts', encoded);
+    await Native.notifyChanged();
+    notifyListeners();
+  }
+
+  Future<void> preference(String key, String value) async {
+    switch (key) {
+      case 'language':
+        language = value;
+      case 'theme':
+        theme = value;
+      case 'accent':
+        accent = value;
+      case 'sort':
+        sort = value;
+      case 'sortAsc':
+        sortAsc = value == 'true';
+      case 'sidebarWidth':
+        sidebarWidth =
+            (double.tryParse(value) ?? defaultSidebarWidth).clamp(180.0, 380.0);
+      case 'listWidth':
+        listWidth =
+            (double.tryParse(value) ?? defaultListWidth).clamp(240.0, 520.0);
+      case 'showFolders':
+        showFolders = value != 'false';
+      case 'typographicReplacements':
+        typographicReplacements = value != 'false';
+      case 'autoCorrect':
+        autoCorrect = value != 'false';
+      case 'autoSortChecklists':
+        autoSortChecklists = value == 'true';
+      case 'viewMode':
+        viewMode = value == 'gallery' ? 'gallery' : 'list';
+      case 'tagMatchMode':
+        tagMatchMode = value == 'any' ? 'any' : 'all';
+      case 'quickNoteAlwaysOnTop':
+        quickNoteAlwaysOnTop = value != 'false';
+      case 'quickNoteResumeLast':
+        quickNoteResumeLast = value != 'false';
+      case 'quickNoteHotCorner':
+        quickNoteHotCorner = value;
+      case 'quickNoteHotkey':
+        quickNoteHotkey = value;
+      case 'toolbarItems':
+        _loadToolbarSetting(value);
+    }
+    await db.setting(key, value);
+    if (const [
+      'language',
+      'theme',
+      'accent',
+      'sort',
+      'sortAsc',
+      'toolbarItems',
+    ].contains(key)) {
+      await Native.notifyChanged();
+    }
+    notifyListeners();
+  }
+
+  Future<void> setToolbarItems(List<String> items) async {
+    final cleaned = items.where(allToolbarIds.contains).toList();
+    if (cleaned.isEmpty) return;
+    await preference('toolbarItems', jsonEncode(cleaned));
+  }
+
+  Future<void> resetLayout() async {
+    sidebarWidth = defaultSidebarWidth;
+    listWidth = defaultListWidth;
+    showFolders = true;
+    await db.setting('sidebarWidth', '$defaultSidebarWidth');
+    await db.setting('listWidth', '$defaultListWidth');
+    await db.setting('showFolders', 'true');
+    notifyListeners();
+  }
+
+  List<Note> visible(
+    String view,
+    String query, {
+    Set<String>? selectedTags,
+    String? tagMatch,
+  }) {
+    Folder? folder;
+    for (final f in folders) {
+      if (f.id == view) folder = f;
+    }
+    final activeTags = selectedTags == null
+        ? const <String>{}
+        : selectedTags
+              .map(TagUtils.normalize)
+              .where((t) => t.isNotEmpty)
+              .toSet();
+    final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
+    final q = query.toLowerCase().trim();
+    final result = notes.where((n) {
+      if (n.purged) return false;
+      if (view == SystemFolders.deleted) return n.deleted != null;
+      if (n.deleted != null) return false;
+      bool inView;
+      if (activeTags.isNotEmpty) {
+        if (n.locked) {
+          inView = false;
+        } else {
+          final nt = n.tagSet;
+          inView = matchAllTags
+              ? activeTags.every(nt.contains)
+              : activeTags.any(nt.contains);
+        }
+      } else {
+        inView = switch (view) {
+          SystemFolders.all => true,
+          SystemFolders.pinned => n.pinned,
+          SystemFolders.recent => n.openedAt != null,
+          SystemFolders.quickNotes =>
+            n.folder == SystemFolders.quickNotes || n.source == 'quick',
+          SystemFolders.imported =>
+            n.folder == SystemFolders.imported || n.source == 'imported',
+          SystemFolders.mathNotes =>
+            n.folder == SystemFolders.mathNotes || n.source == 'math',
+          SystemFolders.callRecordings =>
+            n.folder == SystemFolders.callRecordings ||
+                n.source == 'call_recording',
+          SystemFolders.checklist => !n.locked && n.matchesRule('checklist'),
+          SystemFolders.attachments => !n.locked && n.matchesRule('attachments'),
+          _ =>
+            view.startsWith('#')
+                ? (!n.locked && n.tagSet.contains(view.toLowerCase()))
+                : (folder?.rule != null
+                      ? n.matchesRule(folder!.rule!)
+                      : n.folder == view),
+        };
+      }
+      return inView &&
+          (q.isEmpty ||
+              (!n.locked &&
+                  q
+                      .split(RegExp(r'\s+'))
+                      .every((word) => n.plain.toLowerCase().contains(word))));
+    }).toList();
+
+    if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
+      result.sort(
+        (a, b) => (b.openedAt ?? 0).compareTo(a.openedAt ?? 0),
+      );
+      return result;
+    }
+
+    final cfg = effectiveSort(view);
+    result.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final cmp = switch (cfg.by) {
+        'title' => a.effectiveTitle.toLowerCase().compareTo(
+          b.effectiveTitle.toLowerCase(),
+        ),
+        'created' => a.created.compareTo(b.created),
+        _ => a.updated.compareTo(b.updated),
+      };
+      return cfg.asc ? cmp : -cmp;
+    });
+    return result;
+  }
+
+  Map<String, dynamic> bundle({bool includeProtected = false}) => {
+    'format': 'folio',
+    'version': 1,
+    'notes': notes
+        .where((n) => includeProtected || !n.locked)
+        .map((n) => n.json())
+        .toList(),
+    'folders': folders.map((f) => f.json()).toList(),
+  };
+
+  Future<void> merge(Map<String, dynamic> data) async {
+    if (data['format'] != 'folio' ||
+        data['version'] != 1 ||
+        data['notes'] is! List ||
+        data['folders'] is! List) {
+      throw const FormatException('This is not a supported Folio backup.');
+    }
+    // Validate the entire input before changing the library.
+    final incoming = (data['notes'] as List)
+        .map((j) => Note.from(Map<String, dynamic>.from(j)))
+        .toList();
+    final incomingFolders = (data['folders'] as List)
+        .map((j) => Folder.from(Map<String, dynamic>.from(j)))
+        .toList();
+    await flush();
+    await db.execute('BEGIN IMMEDIATE');
+    try {
+      for (final n in incoming) {
+        final old = notes.where((x) => x.id == n.id).firstOrNull;
+        if (old == null || old.updated < n.updated) {
+          final prepared = await _prepareRecordForStorage(n, n.json());
+          await db.put(n.id, 'note', prepared);
+        }
+      }
+      for (final f in incomingFolders) {
+        final old = folders.where((x) => x.id == f.id).firstOrNull;
+        if (old == null || old.updated < f.updated) {
+          await db.put(f.id, 'folder', f.json());
+        }
+      }
+      await db.execute('COMMIT');
+    } catch (_) {
+      await db.execute('ROLLBACK');
+      rethrow;
+    }
+    for (final n in incoming) {
+      final index = notes.indexWhere((x) => x.id == n.id);
+      if (index < 0) {
+        notes.add(n);
+      } else if (notes[index].updated < n.updated) {
+        notes[index] = n;
+        unlocked.remove(n.id);
+      }
+    }
+    for (final f in incomingFolders) {
+      final index = folders.indexWhere((x) => x.id == f.id);
+      if (index < 0) {
+        folders.add(f);
+      } else if (folders[index].updated < f.updated) {
+        folders[index] = f;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> backup() async {
+    await flush();
+    for (final n in notes) {
+      await _hydrateAttachments(n);
+    }
+    await Native.export(
+      'Folio-backup.folio',
+      base64Encode(utf8.encode(jsonEncode(bundle(includeProtected: true)))),
+    );
+  }
+
+  bool syncing = false;
+  Future<void> sync(String endpoint, String user, String password) async {
+    if (syncing) return;
+    final uri = Uri.parse(endpoint);
+    if (uri.scheme != 'https' || !uri.hasAuthority) {
+      throw const FormatException('Use a complete HTTPS WebDAV file URL.');
+    }
+    syncing = true;
+    notifyListeners();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      await flush();
+      final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
+      final get = await client.getUrl(uri).timeout(const Duration(seconds: 25));
+      get.headers.set('Authorization', auth);
+      final response = await get.close().timeout(const Duration(seconds: 25));
+      String? etag;
+      if (response.statusCode == 200) {
+        etag = response.headers.value('etag');
+        final text = await utf8.decoder
+            .bind(response)
+            .join()
+            .timeout(const Duration(seconds: 25));
+        await merge(Map<String, dynamic>.from(jsonDecode(text)));
+      } else if (response.statusCode == 404) {
+        await response.drain();
+      } else {
+        await response.drain();
+        throw HttpException('WebDAV read returned ${response.statusCode}.');
+      }
+      final put = await client.putUrl(uri);
+      put.headers.set('Authorization', auth);
+      put.headers.contentType = ContentType.json;
+      if (etag != null) {
+        put.headers.set('If-Match', etag);
+      } else {
+        put.headers.set('If-None-Match', '*');
+      }
+      put.write(jsonEncode(bundle()));
+      final sent = await put.close().timeout(const Duration(seconds: 25));
+      await sent.drain();
+      if (sent.statusCode < 200 || sent.statusCode >= 300) {
+        throw HttpException(
+          sent.statusCode == 412
+              ? 'The remote file changed. Sync again to merge it safely.'
+              : 'WebDAV write returned ${sent.statusCode}.',
+        );
+      }
+    } finally {
+      client.close(force: true);
+      syncing = false;
+      notifyListeners();
+    }
+  }
+
+  void autoSync(String endpoint, String user, String password) {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
+      try {
+        await sync(endpoint, user, password);
+        status = t('Synced', 'Синхронизировано');
+      } catch (e) {
+        status = e.toString();
+        notifyListeners();
+      }
+    });
+  }
+
+  void stopSync() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    db.close();
+    super.dispose();
+  }
+}

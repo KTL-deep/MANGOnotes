@@ -1,0 +1,35 @@
+# Dependencies & toolchains
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+toolchain/
+
+# Build & packaging outputs
+build/
+packages/
+dist/
+shots/
+bin/
+obj/
+windows/bin/
+windows/obj/
+android/.gradle/
+android/local.properties
+android/**/build/
+
+# Local runtime & user data files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.bak-v*
+window-state.json
+portable-data/
+portable.mode
+*.log
+
+# IDE & OS clutter
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

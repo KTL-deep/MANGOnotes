@@ -1,0 +1,8 @@
+analyzer:
+  exclude:
+    - toolchain/**
+    - packages/**
+    - build/**
+    - .dart_tool/**
+    - bin/**
+    - obj/**

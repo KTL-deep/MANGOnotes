@@ -1,0 +1,97 @@
+name: Build & Release (Windows + Android)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  analyze:
+    name: Dart Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze lib test
+
+  build-android:
+    name: Build Android APK (ARM64)
+    needs: analyze
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build Android Release APK
+        run: flutter build apk --release --target-platform android-arm64
+      - name: Rename APK artifact
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/Folio-Android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folio-Android-APK
+          path: dist/Folio-Android-arm64.apk
+
+  build-windows:
+    name: Build Windows x64 Release
+    needs: analyze
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter precache --windows
+      - name: Build Windows Release
+        shell: pwsh
+        run: |
+          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\Folio-Windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folio-Windows-ZIP
+          path: dist/Folio-Windows-x64.zip
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Beta / Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
+          generate_release_notes: true
+          files: |
+            artifacts/Folio-Android-APK/Folio-Android-arm64.apk
+            artifacts/Folio-Windows-ZIP/Folio-Windows-x64.zip

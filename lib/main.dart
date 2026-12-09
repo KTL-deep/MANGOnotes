@@ -1,0 +1,4099 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'data/smart_folder_rules.dart';
+import 'editor.dart';
+import 'editor/link_utils.dart';
+import 'library.dart';
+import 'models.dart';
+import 'platform.dart';
+import 'ui/gallery_view.dart';
+import 'ui/icons.dart';
+import 'ui/note_window.dart';
+import 'ui/quick_note_window.dart';
+import 'ui/smart_folder_dialog.dart';
+import 'ui/split_divider.dart';
+import 'ui/tag_pill.dart';
+import 'ui/theme.dart';
+import 'ui/toolbar_config.dart';
+
+final captureKey = GlobalKey();
+void main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final captureIndex = args.indexOf('--screenshot');
+  final dataIndex = args.indexOf('--data-dir');
+  final noteIndex = args.indexOf('--note');
+  final noteWindowId =
+      noteIndex >= 0 && noteIndex + 1 < args.length ? args[noteIndex + 1] : null;
+  final isQuickNote = args.contains('--quick-note');
+  final uriIndex = args.indexOf('--uri');
+  final launchUri =
+      uriIndex >= 0 && uriIndex + 1 < args.length ? args[uriIndex + 1] : null;
+  final lib = Library();
+  String? error;
+  try {
+    await lib.open(
+      directory: dataIndex >= 0 && dataIndex + 1 < args.length
+          ? args[dataIndex + 1]
+          : captureIndex >= 0 && captureIndex + 1 < args.length
+          ? '${File(args[captureIndex + 1]).parent.path}/screenshot-library'
+          : null,
+    );
+    if (Platform.isWindows && !isQuickNote && noteWindowId == null) {
+      await lib.syncQuickNoteHostSettings();
+    }
+  } catch (e) {
+    error = e.toString();
+  }
+  Native.channel.setMessageHandler((message) async {
+    if (message == 'closing') {
+      await lib.flush();
+      return lib.saveFailed ? 'failed' : 'ready';
+    }
+    return '';
+  });
+  if (isQuickNote && error == null) {
+    runApp(QuickNoteApp(lib: lib, initialUri: launchUri));
+    return;
+  }
+  runApp(
+    Folio(
+      lib: lib,
+      error: error,
+      noteWindowId: noteWindowId,
+      initialDirectory: dataIndex >= 0 && dataIndex + 1 < args.length
+          ? args[dataIndex + 1]
+          : captureIndex >= 0 && captureIndex + 1 < args.length
+          ? '${File(args[captureIndex + 1]).parent.path}/screenshot-library'
+          : null,
+    ),
+  );
+  final index = args.indexOf('--screenshot');
+  if (index >= 0 && index + 1 < args.length) {
+    int frames = 0;
+    void frame(Duration d) {
+      if (++frames < 120) {
+        WidgetsBinding.instance.addPostFrameCallback(frame);
+        WidgetsBinding.instance.scheduleFrame();
+        return;
+      }
+      Future<void>(() async {
+        try {
+          final boundary =
+              captureKey.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary;
+          final img = await boundary.toImage(pixelRatio: 1.5);
+          final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
+          final f = File(args[index + 1]);
+          await f.parent.create(recursive: true);
+          await f.writeAsBytes(bytes!.buffer.asUint8List());
+          await lib.flush();
+          await Native.call('quit');
+        } catch (e) {
+          stderr.writeln(e);
+          exit(1);
+        }
+      });
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(frame);
+    WidgetsBinding.instance.scheduleFrame();
+  }
+}
+
+class Folio extends StatefulWidget {
+  final Library lib;
+  final String? error;
+  final String? noteWindowId;
+  final String? initialDirectory;
+  const Folio({
+    super.key,
+    required this.lib,
+    this.error,
+    this.noteWindowId,
+    this.initialDirectory,
+  });
+  @override
+  State<Folio> createState() => _FolioState();
+}
+
+class _FolioState extends State<Folio> {
+  bool? _lastDarkChrome;
+  String? _openError;
+  bool _retrying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _openError = widget.error;
+  }
+
+  Future<void> _retryOpen({String? overrideDirectory}) async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      widget.lib.db.close();
+      widget.lib.notes.clear();
+      widget.lib.folders.clear();
+      await widget.lib.open(
+        directory: overrideDirectory ?? widget.initialDirectory,
+      );
+      if (mounted) {
+        setState(() {
+          _openError = null;
+          _retrying = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _openError = e.toString();
+          _retrying = false;
+        });
+      }
+    }
+  }
+
+  void _syncNativeChrome(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    if (_lastDarkChrome == dark) return;
+    _lastDarkChrome = dark;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Native.setWindowTheme(dark: dark);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.lib,
+    builder: (context, _) => RepaintBoundary(
+      key: captureKey,
+      child: MaterialApp(
+        title: 'Folio',
+        debugShowCheckedModeBanner: false,
+        locale: Locale(widget.lib.language),
+        supportedLocales: const [Locale('en'), Locale('ru')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        themeMode: widget.lib.theme == 'dark'
+            ? ThemeMode.dark
+            : widget.lib.theme == 'system'
+            ? ThemeMode.system
+            : ThemeMode.light,
+        theme: FolioTheme.build(dark: false, accentId: widget.lib.accent),
+        darkTheme: FolioTheme.build(dark: true, accentId: widget.lib.accent),
+        builder: (context, child) {
+          _syncNativeChrome(Theme.of(context).brightness);
+          return child ?? const SizedBox.shrink();
+        },
+        home: _openError != null
+            ? Scaffold(
+                body: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 620),
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Folio could not open your local library / Не удалось открыть локальную библиотеку',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          SelectableText(_openError!),
+                          const SizedBox(height: 20),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 10,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: _retrying ? null : () => _retryOpen(),
+                                icon: const Icon(Icons.refresh, size: 18),
+                                label: const Text('Retry / Повторить'),
+                              ),
+                              if (Platform.isWindows)
+                                OutlinedButton.icon(
+                                  onPressed: _retrying
+                                      ? null
+                                      : () async {
+                                          final pDir =
+                                              await Native.portableDirectory();
+                                          if (pDir != null) {
+                                            await _retryOpen(
+                                              overrideDirectory: pDir,
+                                            );
+                                          }
+                                        },
+                                  icon: const Icon(Icons.folder_open, size: 18),
+                                  label: const Text(
+                                    'Open portable folder / Открыть portable-папку',
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : widget.noteWindowId != null
+            ? NoteWindowScreen(lib: widget.lib, noteId: widget.noteWindowId!)
+            : Home(lib: widget.lib),
+      ),
+    ),
+  );
+}
+
+class Home extends StatefulWidget {
+  final Library lib;
+  const Home({super.key, required this.lib});
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> with WidgetsBindingObserver {
+  Library get lib => widget.lib;
+  String view = 'all', query = '';
+  Note? selected;
+  final selectedIds = <String>{};
+  final selectedTags = <String>{};
+  final navHistory = NavigationHistory();
+  String? _highlightSectionId;
+  bool selectMode = false;
+  bool galleryEditing = false;
+  String? _lastClickedNoteId;
+  int mobilePage = 0;
+  bool isFullscreen = false;
+  String? _editorKeyId;
+  GlobalKey<NoteEditorState> editor = GlobalKey<NoteEditorState>();
+
+  GlobalKey<NoteEditorState> _keyForEditor(Note n) {
+    final id = '${n.id}-${lib.unlocked.contains(n.id)}';
+    if (_editorKeyId != id) {
+      _editorKeyId = id;
+      editor = GlobalKey<NoteEditorState>();
+    }
+    return editor;
+  }
+  final search = TextEditingController();
+  final url = TextEditingController(),
+      user = TextEditingController(),
+      password = TextEditingController();
+  final collapsed = <String>{};
+  final sidebarFocus = FocusNode(debugLabel: 'sidebar');
+  final listFocus = FocusNode(debugLabel: 'note-list');
+  bool auto = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    url.text = '';
+    Native.channel.setMessageHandler((message) async {
+      if (message == 'closing') {
+        await lib.flush();
+        return lib.saveFailed ? 'failed' : 'ready';
+      }
+      if (message != null && message.startsWith('{')) {
+        try {
+          final data = jsonDecode(message) as Map<String, dynamic>;
+          switch (data['event']) {
+            case 'reload':
+              await lib.reloadFromDisk(activeNoteId: selected?.id);
+              if (mounted && selected != null) {
+                selected = lib.notes
+                    .where((n) => n.id == selected!.id && !n.purged)
+                    .firstOrNull;
+                setState(() {});
+              }
+            case 'fullscreenChanged':
+              if (mounted) {
+                setState(() => isFullscreen = data['value'] == true);
+              }
+            case 'openNote':
+              await lib.reloadFromDisk(activeNoteId: selected?.id);
+              final targetId = data['noteId'] as String?;
+              if (mounted && targetId != null) {
+                navigateToNote(targetId);
+              }
+            case 'uri':
+              final rawUri = data['uri'] as String?;
+              if (mounted && rawUri != null) {
+                await _handleFolioUri(rawUri);
+              }
+          }
+        } catch (_) {}
+      }
+      return '';
+    });
+  }
+
+  Future<void> _handleFolioUri(String rawUri) async {
+    final parsed = LinkUtils.parseFolioUri(rawUri);
+    if (parsed == null) return;
+    if (parsed.action == 'note' && parsed.noteId != null) {
+      navigateToNote(parsed.noteId!, sectionBlockId: parsed.sectionBlockId);
+    } else if (parsed.action == 'quick-note') {
+      await Native.openQuickNote(uri: rawUri);
+    }
+  }
+
+  /// Navigates to [noteId] (optionally focusing [sectionBlockId]) and pushes onto Back/Forward history.
+  void navigateToNote(
+    String noteId, {
+    String? sectionBlockId,
+    bool recordHistory = true,
+  }) {
+    final target = lib.notes
+        .where((n) => n.id == noteId && !n.purged && n.deleted == null)
+        .firstOrNull;
+    if (target == null) return;
+    lib.markOpened(target);
+    if (recordHistory) {
+      navHistory.visit(target.id, sectionBlockId: sectionBlockId);
+    }
+    setState(() {
+      selectedIds.clear();
+      selectMode = false;
+      selected = target;
+      _highlightSectionId = sectionBlockId;
+      _lastClickedNoteId = target.id;
+      mobilePage = 2;
+      if (lib.viewMode == 'gallery') {
+        galleryEditing = true;
+      }
+    });
+    if (sectionBlockId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        editor.currentState?.focusSection(sectionBlockId);
+      });
+    }
+  }
+
+  void navBack() {
+    final prev = navHistory.back();
+    if (prev != null) {
+      navigateToNote(
+        prev.noteId,
+        sectionBlockId: prev.sectionBlockId,
+        recordHistory: false,
+      );
+    }
+  }
+
+  void navForward() {
+    final next = navHistory.forward();
+    if (next != null) {
+      navigateToNote(
+        next.noteId,
+        sectionBlockId: next.sectionBlockId,
+        recordHistory: false,
+      );
+    }
+  }
+
+  Future<void> toggleSidebar() async {
+    final next = !lib.showFolders;
+    await lib.preference('showFolders', next.toString());
+    if (mounted && MediaQuery.sizeOf(context).width < 1000) {
+      setState(() {
+        mobilePage = mobilePage == 0 ? 1 : 0;
+      });
+    }
+  }
+
+  Future<void> toggleFullscreen() async {
+    final next = await Native.toggleFullscreen();
+    if (mounted) setState(() => isFullscreen = next);
+  }
+
+  Future<void> openInNewWindow(Note n) async {
+    await guard(() async {
+      await lib.flush();
+      await Native.openNoteWindow(
+        n.id,
+        title: n.locked
+            ? lib.t('Protected note', 'Защищённая заметка')
+            : n.title.trim().isEmpty
+            ? lib.t('New Note', 'Новая заметка')
+            : n.title.trim(),
+      );
+    });
+  }
+
+  void duplicateNote(Note n) {
+    try {
+      final copy = lib.duplicateNote(n);
+      setState(() => selected = copy);
+    } catch (e) {
+      error(e);
+    }
+  }
+
+  Future<void> copyToFolder(Note n) async {
+    final target = await pickDestinationFolder(
+      lib.t('Copy note to folder', 'Скопировать заметку в папку'),
+    );
+    if (target == null) return;
+    try {
+      final copy = lib.copyNote(n, targetFolder: target);
+      setState(() => selected = copy);
+    } catch (e) {
+      error(e);
+    }
+  }
+
+  void clearMultiSelection() {
+    if (selectedIds.isNotEmpty || selectMode) {
+      setState(() {
+        selectedIds.clear();
+        selectMode = false;
+      });
+    }
+  }
+
+  List<Note> get _multiSelectedNotes => lib.notes
+      .where((n) => selectedIds.contains(n.id) && !n.purged)
+      .toList();
+
+  void _selectNoteSingle(Note n, {required bool phone}) {
+    lib.markOpened(n);
+    navHistory.visit(n.id);
+    setState(() {
+      selectedIds.clear();
+      selectMode = false;
+      selected = n;
+      _highlightSectionId = null;
+      _lastClickedNoteId = n.id;
+      mobilePage = 2;
+      if (lib.viewMode == 'gallery') {
+        galleryEditing = true;
+      }
+    });
+  }
+
+  void _handleNoteTap(Note n, List<Note> currentList, {required bool phone}) {
+    if (!phone) listFocus.requestFocus();
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (shift && _lastClickedNoteId != null) {
+      final start = currentList.indexWhere((x) => x.id == _lastClickedNoteId);
+      final end = currentList.indexWhere((x) => x.id == n.id);
+      if (start >= 0 && end >= 0) {
+        final lo = start < end ? start : end;
+        final hi = start < end ? end : start;
+        setState(() {
+          for (int i = lo; i <= hi; i++) {
+            selectedIds.add(currentList[i].id);
+          }
+          selected = n;
+        });
+        return;
+      }
+    }
+    if (ctrl || selectMode) {
+      setState(() {
+        if (!selectedIds.add(n.id)) {
+          selectedIds.remove(n.id);
+        }
+        _lastClickedNoteId = n.id;
+        selected = n;
+      });
+      return;
+    }
+    _selectNoteSingle(n, phone: phone);
+  }
+
+  String folderDisplayName(String folderId) => switch (folderId) {
+    SystemFolders.notes => lib.t('Notes', 'Заметки'),
+    SystemFolders.quickNotes => lib.t('Quick Notes', 'Быстрые заметки'),
+    SystemFolders.imported => lib.t('Imported Notes', 'Импортированные заметки'),
+    SystemFolders.mathNotes => lib.t('Math Notes', 'Математические заметки'),
+    SystemFolders.callRecordings =>
+      lib.t('Call Recordings', 'Записи разговоров'),
+    _ =>
+      lib.folders
+              .where((f) => f.id == folderId && !f.removed)
+              .firstOrNull
+              ?.name ??
+          lib.t('Notes', 'Заметки'),
+  };
+
+  Future<void> toggleProtection(Note n) async {
+    await guard(() async {
+      if (n.locked) {
+        await lib.lockAll();
+        setState(() {});
+      } else {
+        if (await confirm(
+          lib.t('Protect this note?', 'Защитить заметку?'),
+          lib.t(
+            'Device authentication protects encrypted text, drawings and attachments. Protected notes stay on this device and are excluded from sync.',
+            'Проверка устройства защищает зашифрованные текст, рисунки и вложения. Защищённые заметки остаются на устройстве и не синхронизируются.',
+          ),
+        )) {
+          await lib.protect(n);
+        }
+      }
+    });
+  }
+
+  void cyclePaneFocus() {
+    if (sidebarFocus.hasFocus) {
+      listFocus.requestFocus();
+    } else if (listFocus.hasFocus) {
+      if (selected != null) {
+        editor.currentState?.focusFirstBlock();
+      } else if (lib.showFolders) {
+        sidebarFocus.requestFocus();
+      }
+    } else if (lib.showFolders) {
+      sidebarFocus.requestFocus();
+    } else {
+      listFocus.requestFocus();
+    }
+  }
+
+  void selectAdjacentNote(int delta) {
+    final visible = lib.visible(view, query);
+    if (visible.isEmpty) return;
+    final idx =
+        selected == null ? -1 : visible.indexWhere((n) => n.id == selected!.id);
+    final nextIdx = idx < 0
+        ? (delta > 0 ? 0 : visible.length - 1)
+        : (idx + delta).clamp(0, visible.length - 1);
+    final next = visible[nextIdx];
+    lib.markOpened(next);
+    setState(() {
+      selected = next;
+      _lastClickedNoteId = next.id;
+    });
+  }
+
+  Future<void> renameCurrentTarget() async {
+    if (sidebarFocus.hasFocus) {
+      final f = lib.folders
+          .where((x) => x.id == view && x.id != 'notes' && !x.removed)
+          .firstOrNull;
+      if (f != null) {
+        await folderAction('rename', f);
+        return;
+      }
+    }
+    if (selected != null && !selected!.locked && selected!.deleted == null) {
+      editor.currentState?.focusTitle();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!Native.busy &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)) {
+      lib.lockAll().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  void error(Object e) {
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString()),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  Future<void> guard(Future<void> Function() task) async {
+    try {
+      await task();
+    } catch (e) {
+      error(e);
+    }
+  }
+
+  void choose(String id) {
+    setState(() {
+      view = id;
+      selectedTags.clear();
+      galleryEditing = false;
+      selected = null;
+      selectedIds.clear();
+      selectMode = false;
+      query = '';
+      search.clear();
+      mobilePage = 1;
+    });
+  }
+
+  void toggleTagFilter(String tag) {
+    final norm = TagUtils.normalize(tag);
+    if (norm.isEmpty) return;
+    setState(() {
+      if (!selectedTags.add(norm)) {
+        selectedTags.remove(norm);
+      }
+      galleryEditing = false;
+      selected = null;
+      selectedIds.clear();
+      selectMode = false;
+      if (selectedTags.isEmpty) {
+        view = SystemFolders.all;
+      } else if (selectedTags.length == 1) {
+        view = selectedTags.first;
+      } else {
+        view = 'tags';
+      }
+      mobilePage = 1;
+    });
+  }
+
+  Widget _viewModeSwitcher(ColorScheme cs, {bool compact = false}) {
+    final isGallery = lib.viewMode == 'gallery';
+    Widget segment({
+      required Key key,
+      required bool active,
+      required IconData icon,
+      required String label,
+      required String tooltip,
+      required VoidCallback onTap,
+    }) => Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(7),
+        onTap: onTap,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10,
+            vertical: 5,
+          ),
+          decoration: BoxDecoration(
+            color: active ? cs.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: .06),
+                      blurRadius: 3,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: active ? cs.primary : cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? cs.onSurface : cs.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: .65),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: .4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          segment(
+            key: const ValueKey('view-mode-list'),
+            active: !isGallery,
+            icon: Icons.view_list_outlined,
+            label: lib.t('List', 'Список'),
+            tooltip: lib.t('List view (Ctrl+1)', 'Вид списка (Ctrl+1)'),
+            onTap: () => setViewMode('list'),
+          ),
+          const SizedBox(width: 2),
+          segment(
+            key: const ValueKey('view-mode-gallery'),
+            active: isGallery,
+            icon: Icons.grid_view_outlined,
+            label: lib.t('Gallery', 'Галерея'),
+            tooltip: lib.t('Gallery view (Ctrl+2)', 'Вид галереи (Ctrl+2)'),
+            onTap: () => setViewMode('gallery'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> setViewMode(String mode) async {
+    final next = mode == 'gallery' ? 'gallery' : 'list';
+    await lib.preference('viewMode', next);
+    if (mounted) {
+      setState(() {
+        galleryEditing = false;
+      });
+    }
+  }
+
+  Future<void> _showTagMenu(String tag, Offset position) async {
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'rename',
+          child: Text(lib.t('Rename tag…', 'Переименовать тег…')),
+        ),
+        PopupMenuItem(
+          value: 'merge',
+          child: Text(lib.t('Merge with tag…', 'Объединить с тегом…')),
+        ),
+        PopupMenuItem(
+          value: 'plain',
+          child: Text(
+            lib.t('Convert to plain text', 'Преобразовать в обычный текст'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            lib.t('Delete tag from all notes', 'Удалить тег из всех заметок'),
+            style: const TextStyle(color: Colors.red),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'rename':
+        final raw = await askText(
+          lib.t('Rename tag', 'Переименовать тег'),
+          lib.t('New tag name', 'Новое имя тега'),
+          value: tag.startsWith('#') ? tag.substring(1) : tag,
+        );
+        if (raw == null) return;
+        final next = TagUtils.normalize(raw);
+        if (next.isEmpty || next == tag) return;
+        await lib.renameTag(tag, next);
+        if (mounted) {
+          setState(() {
+            if (selectedTags.remove(tag)) selectedTags.add(next);
+            if (view == tag) view = next;
+          });
+        }
+      case 'merge':
+        final otherTags = lib.tags().where((t) => t != tag).toList();
+        String? target;
+        if (otherTags.isNotEmpty) {
+          target = await showDialog<String>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: Text(
+                lib.t(
+                  'Merge $tag into…',
+                  'Объединить $tag с…',
+                ),
+              ),
+              children: [
+                for (final t in otherTags)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, t),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: TagPill(tag: t),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        } else {
+          final raw = await askText(
+            lib.t('Merge tag into', 'Объединить тег с'),
+            '#tag',
+          );
+          if (raw != null) target = TagUtils.normalize(raw);
+        }
+        if (target == null || target.isEmpty || target == tag) return;
+        await lib.mergeTags(tag, target);
+        if (mounted) {
+          setState(() {
+            if (selectedTags.remove(tag)) selectedTags.add(target!);
+            if (view == tag) view = target!;
+          });
+        }
+      case 'plain':
+        if (await confirm(
+          lib.t('Convert tag to plain text?', 'Преобразовать тег в текст?'),
+          lib.t(
+            'All occurrences of $tag will become regular text without #.',
+            'Все упоминания $tag станут обычным текстом без символа #.',
+          ),
+        )) {
+          await lib.convertTagToPlainText(tag);
+          if (mounted) {
+            setState(() {
+              selectedTags.remove(tag);
+              if (view == tag) view = SystemFolders.all;
+            });
+          }
+        }
+      case 'delete':
+        if (await confirm(
+          lib.t('Delete tag $tag?', 'Удалить тег $tag?'),
+          lib.t(
+            'This removes $tag from every note. Notes themselves are kept.',
+            'Тег $tag будет удалён из всех заметок. Сами заметки сохранятся.',
+          ),
+        )) {
+          await lib.deleteTag(tag);
+          if (mounted) {
+            setState(() {
+              selectedTags.remove(tag);
+              if (view == tag) view = SystemFolders.all;
+            });
+          }
+        }
+    }
+  }
+
+  Future<void> _bulkDeleteSelectedTags() async {
+    if (selectedTags.isEmpty) return;
+    final list = selectedTags.toList()..sort();
+    if (!await confirm(
+      lib.t(
+        'Delete ${list.length} selected tags?',
+        'Удалить выбранные теги (${list.length})?',
+      ),
+      lib.t(
+        'Selected tags (${list.join(', ')}) will be removed from all notes.',
+        'Выбранные теги (${list.join(', ')}) будут удалены из всех заметок.',
+      ),
+    )) {
+      return;
+    }
+    await lib.deleteTags(list);
+    if (mounted) {
+      setState(() {
+        selectedTags.clear();
+        view = SystemFolders.all;
+      });
+    }
+  }
+
+  void newNote() {
+    setState(() {
+      selectedIds.clear();
+      selectMode = false;
+      final String targetFolder;
+      if (SystemFolders.writableSystemFolders.contains(view)) {
+        targetFolder = view;
+      } else {
+        final folder = lib.folders
+            .where((f) => f.id == view && !f.removed && f.rule == null)
+            .firstOrNull;
+        targetFolder = folder?.id ?? SystemFolders.notes;
+      }
+      selected = lib.create(targetFolder);
+      if (lib.viewMode == 'gallery') {
+        galleryEditing = true;
+      }
+      if (view == SystemFolders.deleted ||
+          view == 'tags' ||
+          view.startsWith('#') ||
+          view == SystemFolders.pinned ||
+          view == SystemFolders.recent ||
+          view == SystemFolders.checklist ||
+          view == SystemFolders.attachments) {
+        view = SystemFolders.all;
+      }
+      mobilePage = 2;
+    });
+  }
+
+  String get heading => switch (view) {
+    SystemFolders.all => lib.t('All Notes', 'Все заметки'),
+    SystemFolders.quickNotes => lib.t('Quick Notes', 'Быстрые заметки'),
+    SystemFolders.recent => lib.t('Recently Opened', 'Недавно открытые'),
+    SystemFolders.pinned => lib.t('Pinned', 'Закреплённые'),
+    SystemFolders.imported => lib.t('Imported Notes', 'Импортированные заметки'),
+    SystemFolders.mathNotes => lib.t('Math Notes', 'Математические заметки'),
+    SystemFolders.callRecordings =>
+      lib.t('Call Recordings', 'Записи разговоров'),
+    SystemFolders.deleted => lib.t('Recently Deleted', 'Недавно удалённые'),
+    SystemFolders.checklist => lib.t('Checklists', 'Списки дел'),
+    SystemFolders.attachments => lib.t('Attachments', 'Вложения'),
+    'tags' => selectedTags.isEmpty
+        ? lib.t('Tags', 'Теги')
+        : selectedTags.join(' '),
+    _ =>
+      view.startsWith('#')
+          ? view
+          : lib.folders.where((f) => f.id == view).firstOrNull?.name ??
+                lib.t('Notes', 'Заметки'),
+  };
+  Future<String?> askText(
+    String title,
+    String label, {
+    String value = '',
+  }) async {
+    final c = TextEditingController(text: value);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 340,
+          child: TextField(
+            controller: c,
+            autofocus: true,
+            decoration: InputDecoration(labelText: label),
+            onSubmitted: (v) {
+              if (v.trim().isNotEmpty) Navigator.pop(context, v.trim());
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(lib.t('Cancel', 'Отмена')),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (c.text.trim().isNotEmpty)
+                Navigator.pop(context, c.text.trim());
+            },
+            child: Text(lib.t('Save', 'Сохранить')),
+          ),
+        ],
+      ),
+    );
+    c.dispose();
+    return result;
+  }
+
+  Future<bool> confirm(String title, String body) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(lib.t('Cancel', 'Отмена')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(lib.t('Continue', 'Продолжить')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  Future<void> newFolder({String? parent, bool smart = false}) async {
+    if (smart) {
+      final result = await showSmartFolderDialog(context: context, lib: lib);
+      if (result == null || !mounted) return;
+      final f = await lib.createSmartFolder(result.name, result.rule);
+      choose(f.id);
+      return;
+    }
+    final c = TextEditingController();
+    final choice = await showDialog<({String name, bool makeSmart})>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('new-folder-dialog'),
+        title: Text(lib.t('New folder', 'Новая папка')),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: c,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: lib.t('Name', 'Название'),
+                ),
+                onSubmitted: (v) {
+                  if (v.trim().isNotEmpty) {
+                    Navigator.pop(ctx, (name: v.trim(), makeSmart: false));
+                  }
+                },
+              ),
+              if (parent == null) ...[
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  key: const ValueKey('new-folder-make-smart'),
+                  onPressed: () => Navigator.pop(
+                    ctx,
+                    (name: c.text.trim(), makeSmart: true),
+                  ),
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: Text(
+                    lib.t(
+                      'Make into Smart Folder…',
+                      'Сделать умной папкой…',
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(lib.t('Cancel', 'Отмена')),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (c.text.trim().isNotEmpty) {
+                Navigator.pop(ctx, (name: c.text.trim(), makeSmart: false));
+              }
+            },
+            child: Text(lib.t('Save', 'Сохранить')),
+          ),
+        ],
+      ),
+    );
+    c.dispose();
+    if (choice == null || !mounted) return;
+    if (choice.makeSmart) {
+      final result = await showSmartFolderDialog(
+        context: context,
+        lib: lib,
+        initialName: choice.name,
+      );
+      if (result == null || !mounted) return;
+      final f = await lib.createSmartFolder(result.name, result.rule);
+      choose(f.id);
+      return;
+    }
+    final f = Folder(
+      id: uid(),
+      name: choice.name,
+      parent: parent,
+      rule: null,
+    );
+    lib.folders.add(f);
+    await lib.folderSave(f);
+    choose(f.id);
+  }
+
+  Future<void> folderAction(String action, Folder folder) async {
+    switch (action) {
+      case 'rename':
+        final name = await askText(
+          lib.t('Rename folder', 'Переименовать папку'),
+          lib.t('Name', 'Название'),
+          value: folder.name,
+        );
+        if (name != null) {
+          folder.name = name;
+          await lib.folderSave(folder);
+        }
+      case 'edit_smart':
+        final result = await showSmartFolderDialog(
+          context: context,
+          lib: lib,
+          initialName: folder.name,
+          initialRule: SmartFolderRule.parse(folder.rule),
+          editing: true,
+        );
+        if (result != null) {
+          await lib.updateSmartFolder(
+            folder,
+            name: result.name,
+            rule: result.rule,
+          );
+        }
+      case 'convert_smart':
+        final defaultSlug = TagUtils.slugForFolderName(folder.name);
+        final defaultRule = SmartFolderRule(
+          match: SmartMatchMode.all,
+          conditions: [
+            SmartCondition(type: SmartConditionType.tag, value: defaultSlug),
+          ],
+        );
+        final result = await showSmartFolderDialog(
+          context: context,
+          lib: lib,
+          initialName: folder.name,
+          initialRule: defaultRule,
+          converting: true,
+        );
+        if (result != null) {
+          folder.name = result.name;
+          final sameDefault = result.rule.encode() == defaultRule.encode();
+          await lib.convertFolderToSmart(
+            folder,
+            customRule: sameDefault ? null : result.rule,
+          );
+          choose(folder.id);
+        }
+      case 'nested':
+        await newFolder(parent: folder.id);
+      case 'move_up':
+        await lib.reorderFolder(folder, -1);
+      case 'move_down':
+        await lib.reorderFolder(folder, 1);
+      case 'move_root':
+        await lib.moveFolder(folder, newParentId: null);
+      case 'delete':
+        final isSmart = folder.rule != null;
+        if (await confirm(
+          lib.t(
+            isSmart ? 'Remove smart folder?' : 'Remove folder?',
+            isSmart ? 'Удалить умную папку?' : 'Удалить папку?',
+          ),
+          lib.t(
+            isSmart
+                ? 'The smart folder will be removed. Your original notes will not be deleted.'
+                : 'Its notes will move to Notes. Nested folders will also be removed.',
+            isSmart
+                ? 'Умная папка будет удалена. Исходные заметки сохранятся.'
+                : 'Заметки переместятся в «Заметки». Вложенные папки также будут удалены.',
+          ),
+        )) {
+          await lib.removeFolder(folder);
+          choose('all');
+        }
+    }
+  }
+
+  Future<void> import() async {
+    await guard(() async {
+      final f = await Native.pick();
+      if (f == null) return;
+      final name = f['name'] as String;
+      if (name.toLowerCase().endsWith('.folio')) {
+        await lib.merge(
+          Map<String, dynamic>.from(
+            jsonDecode(utf8.decode(base64Decode(f['data']))),
+          ),
+        );
+        setState(() => selected = null);
+      } else {
+        final importedNote = lib.create(SystemFolders.imported, 'imported');
+        if (name.toLowerCase().endsWith('.txt') ||
+            name.toLowerCase().endsWith('.md')) {
+          importedNote.title = name.replaceFirst(RegExp(r'\.[^.]+$'), '');
+          importedNote.blocks = [
+            {
+              'id': uid(),
+              'type': 'text',
+              'text': utf8.decode(base64Decode(f['data'])),
+              'marks': [],
+            },
+          ];
+        } else {
+          importedNote.title = name;
+          importedNote.blocks = [
+            {'id': uid(), 'type': 'file', 'name': name, 'data': f['data']},
+          ];
+        }
+        lib.changed(importedNote);
+        setState(() {
+          view = SystemFolders.imported;
+          selected = importedNote;
+          mobilePage = 2;
+        });
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final wide = MediaQuery.sizeOf(context).width >= 1000;
+    final medium = MediaQuery.sizeOf(context).width >= 700;
+    return Shortcuts(
+      shortcuts: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+            const _NewIntent(),
+        const SingleActivator(
+          LogicalKeyboardKey.keyN,
+          control: true,
+          shift: true,
+        ): const _NewFolderIntent(),
+        const SingleActivator(LogicalKeyboardKey.keyD, control: true):
+            const _DuplicateIntent(),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            const _SearchIntent(),
+        const SingleActivator(
+          LogicalKeyboardKey.keyF,
+          control: true,
+          shift: true,
+        ): const _SearchIntent(),
+        const SingleActivator(LogicalKeyboardKey.comma, control: true):
+            const _SettingsIntent(),
+        const SingleActivator(LogicalKeyboardKey.keyW, control: true):
+            const _CloseWindowIntent(),
+        const SingleActivator(LogicalKeyboardKey.digit0, control: true):
+            const _FocusMainIntent(),
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true):
+            const _ListViewIntent(),
+        const SingleActivator(LogicalKeyboardKey.digit2, control: true):
+            const _GalleryViewIntent(),
+        const SingleActivator(
+          LogicalKeyboardKey.keyQ,
+          control: true,
+          alt: true,
+        ): const _QuickNoteIntent(),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+            const _NavBackIntent(),
+        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
+            const _NavForwardIntent(),
+        const SingleActivator(LogicalKeyboardKey.backslash, control: true):
+            const _ToggleSidebarIntent(),
+        const SingleActivator(LogicalKeyboardKey.f11):
+            const _ToggleFullscreenIntent(),
+        const SingleActivator(LogicalKeyboardKey.f2): const _RenameIntent(),
+        const SingleActivator(LogicalKeyboardKey.f6): const _CyclePaneIntent(),
+        const SingleActivator(LogicalKeyboardKey.escape): const _EscapeIntent(),
+      },
+      child: Actions(
+        actions: {
+          _NewIntent: CallbackAction<_NewIntent>(
+            onInvoke: (_) {
+              newNote();
+              return null;
+            },
+          ),
+          _NewFolderIntent: CallbackAction<_NewFolderIntent>(
+            onInvoke: (_) {
+              newFolder();
+              return null;
+            },
+          ),
+          _DuplicateIntent: CallbackAction<_DuplicateIntent>(
+            onInvoke: (_) {
+              if (selected != null && selected!.deleted == null) {
+                duplicateNote(selected!);
+              }
+              return null;
+            },
+          ),
+          _SearchIntent: CallbackAction<_SearchIntent>(
+            onInvoke: (_) {
+              setState(() => mobilePage = 1);
+              searchFocus.requestFocus();
+              return null;
+            },
+          ),
+          _SettingsIntent: CallbackAction<_SettingsIntent>(
+            onInvoke: (_) {
+              settings();
+              return null;
+            },
+          ),
+          _CloseWindowIntent: CallbackAction<_CloseWindowIntent>(
+            onInvoke: (_) {
+              Native.closeWindow();
+              return null;
+            },
+          ),
+          _FocusMainIntent: CallbackAction<_FocusMainIntent>(
+            onInvoke: (_) {
+              Native.focusMainWindow();
+              return null;
+            },
+          ),
+          _ListViewIntent: CallbackAction<_ListViewIntent>(
+            onInvoke: (_) {
+              setViewMode('list');
+              return null;
+            },
+          ),
+          _GalleryViewIntent: CallbackAction<_GalleryViewIntent>(
+            onInvoke: (_) {
+              setViewMode('gallery');
+              return null;
+            },
+          ),
+          _QuickNoteIntent: CallbackAction<_QuickNoteIntent>(
+            onInvoke: (_) {
+              Native.openQuickNote();
+              return null;
+            },
+          ),
+          _NavBackIntent: CallbackAction<_NavBackIntent>(
+            onInvoke: (_) {
+              navBack();
+              return null;
+            },
+          ),
+          _NavForwardIntent: CallbackAction<_NavForwardIntent>(
+            onInvoke: (_) {
+              navForward();
+              return null;
+            },
+          ),
+          _ToggleSidebarIntent: CallbackAction<_ToggleSidebarIntent>(
+            onInvoke: (_) {
+              toggleSidebar();
+              return null;
+            },
+          ),
+          _ToggleFullscreenIntent: CallbackAction<_ToggleFullscreenIntent>(
+            onInvoke: (_) {
+              toggleFullscreen();
+              return null;
+            },
+          ),
+          _RenameIntent: CallbackAction<_RenameIntent>(
+            onInvoke: (_) {
+              renameCurrentTarget();
+              return null;
+            },
+          ),
+          _CyclePaneIntent: CallbackAction<_CyclePaneIntent>(
+            onInvoke: (_) {
+              cyclePaneFocus();
+              return null;
+            },
+          ),
+          _EscapeIntent: CallbackAction<_EscapeIntent>(
+            onInvoke: (_) {
+              if (isFullscreen) {
+                Native.toggleFullscreen(enabled: false);
+              } else if (lib.viewMode == 'gallery' && galleryEditing) {
+                setState(() => galleryEditing = false);
+              } else if (selectedIds.isNotEmpty || selectMode) {
+                clearMultiSelection();
+              } else if (searchFocus.hasFocus && query.isNotEmpty) {
+                search.clear();
+                setState(() => query = '');
+              } else {
+                listFocus.requestFocus();
+              }
+              return null;
+            },
+          ),
+        },
+        child: PopScope(
+          canPop: medium || mobilePage == 0,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop && !medium) {
+              setState(() => mobilePage = mobilePage == 2 ? 1 : 0);
+            }
+          },
+          child: Scaffold(
+            body: SafeArea(
+              child: Column(
+                children: [
+                  if (medium)
+                    Container(
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerLow,
+                        border: Border(
+                          bottom: BorderSide(
+                            color: cs.outlineVariant.withValues(alpha: .45),
+                          ),
+                        ),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: lib.t(
+                              'Toggle sidebar (Ctrl+\\)',
+                              'Скрыть или показать папки (Ctrl+\\)',
+                            ),
+                            onPressed: toggleSidebar,
+                            icon: const FolioIcon(FolioGlyph.sidebar, size: 19),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            key: const ValueKey('nav-back'),
+                            tooltip: lib.t('Back (Alt+Left)', 'Назад (Alt+←)'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: navHistory.canGoBack ? navBack : null,
+                            icon: const Icon(Icons.arrow_back_ios_new, size: 15),
+                          ),
+                          IconButton(
+                            key: const ValueKey('nav-forward'),
+                            tooltip: lib.t('Forward (Alt+Right)', 'Вперёд (Alt+→)'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: navHistory.canGoForward ? navForward : null,
+                            icon: const Icon(Icons.arrow_forward_ios, size: 15),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            lib.t('Notes', 'Заметки'),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          _viewModeSwitcher(cs),
+                          const Spacer(),
+                          if (lib.saving)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 10),
+                              child: Text(
+                                lib.t('Saving…', 'Сохранение…'),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          if (Platform.isWindows)
+                            IconButton(
+                              key: const ValueKey('open-quick-note-btn'),
+                              tooltip: lib.t(
+                                'Quick Note (${lib.quickNoteHotkey})',
+                                'Быстрая заметка (${lib.quickNoteHotkey})',
+                              ),
+                              onPressed: () => Native.openQuickNote(),
+                              icon: Icon(Icons.bolt, size: 20, color: cs.primary),
+                            ),
+                          IconButton(
+                            tooltip: lib.t(
+                              isFullscreen
+                                  ? 'Exit fullscreen (F11)'
+                                  : 'Fullscreen (F11)',
+                              isFullscreen
+                                  ? 'Выйти из полноэкранного режима (F11)'
+                                  : 'Полноэкранный режим (F11)',
+                            ),
+                            onPressed: toggleFullscreen,
+                            icon: FolioIcon(
+                              isFullscreen
+                                  ? FolioGlyph.exitFullscreen
+                                  : FolioGlyph.fullscreen,
+                              size: 18,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: lib.t(
+                              'Settings (Ctrl+,)',
+                              'Настройки (Ctrl+,)',
+                            ),
+                            onPressed: settings,
+                            icon: const Icon(Icons.settings_outlined, size: 20),
+                          ),
+                          IconButton(
+                            tooltip: lib.t('New note', 'Новая заметка'),
+                            onPressed: newNote,
+                            icon: FolioIcon(
+                              FolioGlyph.compose,
+                              size: 20,
+                              color: cs.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (lib.status.isNotEmpty)
+                    MaterialBanner(
+                      content: Text(lib.status),
+                      actions: [
+                        TextButton(
+                          onPressed: () {
+                            if (lib.saveFailed) {
+                              lib.retrySaving();
+                            } else {
+                              lib.clearStatus();
+                            }
+                          },
+                          child: Text(
+                            lib.saveFailed
+                                ? lib.t('Retry saving', 'Повторить сохранение')
+                                : lib.t('Dismiss', 'Закрыть'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  Expanded(
+                    child: wide
+                        ? LayoutBuilder(
+                            builder: (context, constraints) {
+                              final totalW = constraints.maxWidth;
+                              const minEditorW = 360.0;
+                              final sidebarW = lib.showFolders
+                                  ? lib.sidebarWidth.clamp(180.0, 380.0)
+                                  : 0.0;
+                              final maxListW = (totalW - sidebarW - minEditorW - 14)
+                                  .clamp(240.0, 520.0);
+                              final listW = lib.listWidth.clamp(240.0, maxListW);
+                              return Row(
+                                children: [
+                                  if (lib.showFolders) ...[
+                                    SizedBox(width: sidebarW, child: sidebar()),
+                                    SplitDivider(
+                                      key: const ValueKey('sidebar-divider'),
+                                      tooltip: lib.t(
+                                        'Drag to resize sidebar (double-click to reset)',
+                                        'Потяните для изменения ширины (двойной клик — сброс)',
+                                      ),
+                                      onDelta: (dx) {
+                                        setState(() {
+                                          lib.sidebarWidth =
+                                              (lib.sidebarWidth + dx)
+                                                  .clamp(180.0, 380.0);
+                                        });
+                                      },
+                                      onDragEnd: () => lib.preference(
+                                        'sidebarWidth',
+                                        lib.sidebarWidth.toStringAsFixed(1),
+                                      ),
+                                      onReset: () => lib.preference(
+                                        'sidebarWidth',
+                                        '${Library.defaultSidebarWidth}',
+                                      ),
+                                    ),
+                                  ],
+                                  if (lib.viewMode == 'gallery') ...[
+                                    Expanded(
+                                      child: galleryEditing && selected != null
+                                          ? detail()
+                                          : noteList(),
+                                    ),
+                                  ] else ...[
+                                    SizedBox(width: listW, child: noteList()),
+                                    SplitDivider(
+                                      key: const ValueKey('list-divider'),
+                                      tooltip: lib.t(
+                                        'Drag to resize note list (double-click to reset)',
+                                        'Потяните для изменения ширины (двойной клик — сброс)',
+                                      ),
+                                      onDelta: (dx) {
+                                        setState(() {
+                                          lib.listWidth = (lib.listWidth + dx)
+                                              .clamp(240.0, maxListW);
+                                        });
+                                      },
+                                      onDragEnd: () => lib.preference(
+                                        'listWidth',
+                                        lib.listWidth.toStringAsFixed(1),
+                                      ),
+                                      onReset: () => lib.preference(
+                                        'listWidth',
+                                        '${Library.defaultListWidth}',
+                                      ),
+                                    ),
+                                    Expanded(child: detail()),
+                                  ],
+                                ],
+                              );
+                            },
+                          )
+                        : medium
+                        ? Row(
+                            children: [
+                              SizedBox(
+                                width: 270,
+                                child: mobilePage == 0 ? sidebar() : noteList(),
+                              ),
+                              Expanded(child: detail()),
+                            ],
+                          )
+                        : AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 260),
+                            transitionBuilder: (child, animation) =>
+                                SlideTransition(
+                                  position:
+                                      Tween<Offset>(
+                                        begin: const Offset(.12, 0),
+                                        end: Offset.zero,
+                                      ).animate(
+                                        CurvedAnimation(
+                                          parent: animation,
+                                          curve: Curves.easeOutCubic,
+                                        ),
+                                      ),
+                                  child: FadeTransition(
+                                    opacity: animation,
+                                    child: child,
+                                  ),
+                                ),
+                            child: GestureDetector(
+                              onHorizontalDragEnd: (details) {
+                                if ((details.primaryVelocity ?? 0) > 400 &&
+                                    mobilePage > 0)
+                                  setState(() => mobilePage--);
+                              },
+                              key: ValueKey(mobilePage),
+                              child: switch (mobilePage) {
+                                0 => sidebar(),
+                                1 => noteList(),
+                                _ => detail(),
+                              },
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  final searchFocus = FocusNode();
+  Widget sidebar() {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    final tags =
+        lib.notes
+            .where((n) => !n.purged && n.deleted == null && !n.locked)
+            .expand((n) => n.tagSet)
+            .toSet()
+            .toList()
+          ..sort();
+    Widget group(List<Widget> children) => Container(
+      margin: EdgeInsets.symmetric(horizontal: phone ? 16 : 8),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: phone ? cs.surface : Colors.transparent,
+        borderRadius: BorderRadius.circular(phone ? 22 : 10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+    return Focus(
+      focusNode: sidebarFocus,
+      child: Container(
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerLow,
+        ),
+        child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (phone)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
+              child: Row(
+                children: [
+                  const Spacer(),
+                  IconButton(
+                    tooltip: lib.t('Create folder', 'Создать папку'),
+                    onPressed: () => newFolder(),
+                    icon: const Icon(Icons.create_new_folder_outlined),
+                  ),
+                  IconButton(
+                    tooltip: lib.t('Settings', 'Настройки'),
+                    onPressed: settings,
+                    icon: const Icon(Icons.settings_outlined),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              phone ? 20 : 18,
+              phone ? 8 : 18,
+              18,
+              18,
+            ),
+            child: Text(
+              lib.t('Folders', 'Папки'),
+              style: TextStyle(
+                fontSize: phone ? 34 : 23,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.8,
+              ),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  group([
+                    nav(
+                      SystemFolders.all,
+                      Icons.folder_outlined,
+                      lib.t('All Notes', 'Все заметки'),
+                    ),
+                    nav(
+                      SystemFolders.quickNotes,
+                      Icons.bolt_outlined,
+                      lib.t('Quick Notes', 'Быстрые заметки'),
+                    ),
+                    nav(
+                      SystemFolders.recent,
+                      Icons.history,
+                      lib.t('Recently Opened', 'Недавно открытые'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.pinned,
+                      Icons.push_pin_outlined,
+                      lib.t('Pinned', 'Закреплённые'),
+                    ),
+                  ]),
+                  DragTarget<_FolderDrag>(
+                    onWillAcceptWithDetails: (d) {
+                      final f = lib.folders
+                          .where((x) => x.id == d.data.folderId)
+                          .firstOrNull;
+                      return f != null && f.parent != null;
+                    },
+                    onAcceptWithDetails: (d) {
+                      final f = lib.folders
+                          .where((x) => x.id == d.data.folderId)
+                          .firstOrNull;
+                      if (f != null) {
+                        guard(() => lib.moveFolder(f, newParentId: null));
+                      }
+                    },
+                    builder: (context, candidates, _) => Container(
+                      color: candidates.isNotEmpty
+                          ? cs.primary.withValues(alpha: .16)
+                          : null,
+                      padding: const EdgeInsets.fromLTRB(22, 24, 12, 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              lib.t('On My Device', 'На устройстве'),
+                              style: const TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          PopupMenuButton<String>(
+                            tooltip: lib.t('Create folder', 'Создать папку'),
+                            icon: const Icon(Icons.more_horiz, size: 20),
+                            onSelected: (v) => newFolder(smart: v == 'smart'),
+                            itemBuilder: (_) => [
+                              PopupMenuItem(
+                                value: 'folder',
+                                child: Text(lib.t('New folder', 'Новая папка')),
+                              ),
+                              PopupMenuItem(
+                                value: 'smart',
+                                child: Text(
+                                  lib.t(
+                                    'New smart folder',
+                                    'Новая смарт-папка',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  group([
+                    for (final f in lib.childFolders(null)) folderRow(f, 0),
+                    nav(
+                      SystemFolders.imported,
+                      Icons.download_done_outlined,
+                      lib.t('Imported Notes', 'Импортированные заметки'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.mathNotes,
+                      Icons.functions,
+                      lib.t('Math Notes', 'Математические заметки'),
+                      smart: true,
+                    ),
+                    if (lib.hasCallRecordings)
+                      nav(
+                        SystemFolders.callRecordings,
+                        Icons.call_outlined,
+                        lib.t('Call Recordings', 'Записи разговоров'),
+                        smart: true,
+                      ),
+                    nav(
+                      SystemFolders.checklist,
+                      Icons.check_circle_outline,
+                      lib.t('Checklists', 'Списки дел'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.attachments,
+                      Icons.attach_file,
+                      lib.t('Attachments', 'Вложения'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.deleted,
+                      Icons.delete_outline,
+                      lib.t('Recently Deleted', 'Недавно удалённые'),
+                    ),
+                  ]),
+                  if (tags.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 24, 14, 10),
+                      child: Row(
+                        children: [
+                          Text(
+                            lib.t('Tags', 'Теги'),
+                            style: const TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (selectedTags.isNotEmpty) ...[
+                            Tooltip(
+                              message: lib.t(
+                                'Delete selected tags',
+                                'Удалить выбранные теги',
+                              ),
+                              child: InkWell(
+                                key: const ValueKey('tag-bulk-delete'),
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: _bulkDeleteSelectedTags,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.delete_outline,
+                                    size: 16,
+                                    color: cs.error,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Tooltip(
+                              message: lib.t(
+                                'Clear tag filter',
+                                'Сбросить фильтр тегов',
+                              ),
+                              child: InkWell(
+                                key: const ValueKey('tag-filter-clear'),
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => choose(SystemFolders.all),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.close,
+                                    size: 16,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (selectedTags.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
+                        child: Row(
+                          children: [
+                            ChoiceChip(
+                              key: const ValueKey('tag-match-all'),
+                              label: Text(
+                                lib.t('All (AND)', 'Все (И)'),
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              selected: lib.tagMatchMode != 'any',
+                              onSelected: (_) =>
+                                  lib.preference('tagMatchMode', 'all'),
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              key: const ValueKey('tag-match-any'),
+                              label: Text(
+                                lib.t('Any (OR)', 'Любой (ИЛИ)'),
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              selected: lib.tagMatchMode == 'any',
+                              onSelected: (_) =>
+                                  lib.preference('tagMatchMode', 'any'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    group([
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Wrap(
+                            alignment: WrapAlignment.start,
+                            runAlignment: WrapAlignment.start,
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final tag in tags)
+                                TagPill(
+                                  key: ValueKey('sidebar-tag-$tag'),
+                                  tag: tag,
+                                  selected:
+                                      selectedTags.contains(tag) || view == tag,
+                                  onTap: () => toggleTagFilter(tag),
+                                  onSecondaryTapDown: (d) =>
+                                      _showTagMenu(tag, d.globalPosition),
+                                  onLongPressStart: (d) =>
+                                      _showTagMenu(tag, d.globalPosition),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ]),
+                  ],
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: lib.t('New folder', 'Новая папка'),
+                  onPressed: () => newFolder(),
+                  icon: const Icon(Icons.create_new_folder_outlined),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: lib.t('Search notes', 'Поиск заметок'),
+                  onPressed: () {
+                    choose('all');
+                    searchFocus.requestFocus();
+                  },
+                  icon: const Icon(Icons.search),
+                ),
+                IconButton(
+                  tooltip: lib.t('New note', 'Новая заметка'),
+                  onPressed: newNote,
+                  icon: const Icon(Icons.edit_square, size: 26),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+
+  Widget folderRow(Folder f, int depth) {
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    final children = lib.childFolders(f.id);
+    Widget row = DragTarget<Object>(
+      key: ValueKey('folder-drop-${f.id}'),
+      onWillAcceptWithDetails: (d) {
+        if (f.rule != null) return false;
+        if (d.data is _NoteDrag) return true;
+        if (d.data is _FolderDrag) {
+          final draggedId = (d.data as _FolderDrag).folderId;
+          return draggedId != f.id && !lib.isDescendantFolder(f.id, draggedId);
+        }
+        return false;
+      },
+      onAcceptWithDetails: (d) {
+        if (d.data is _NoteDrag) {
+          final ids = (d.data as _NoteDrag).noteIds;
+          final items = lib.notes.where((n) => ids.contains(n.id)).toList();
+          lib.bulkMove(items, f.id);
+          clearMultiSelection();
+          setState(() {});
+        } else if (d.data is _FolderDrag) {
+          final dragged = lib.folders
+              .where((x) => x.id == (d.data as _FolderDrag).folderId)
+              .firstOrNull;
+          if (dragged != null) {
+            collapsed.remove(f.id);
+            guard(() => lib.moveFolder(dragged, newParentId: f.id));
+          }
+        }
+      },
+      builder: (context, candidates, rejected) => Container(
+        decoration: candidates.isNotEmpty
+            ? BoxDecoration(
+                color: Theme.of(context).colorScheme.primary.withValues(alpha: .18),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.primary.withValues(alpha: .65),
+                  width: 1.2,
+                ),
+              )
+            : null,
+        child: nav(
+          f.id,
+          f.rule != null
+              ? Icons.auto_awesome_outlined
+              : Icons.folder_outlined,
+          f.id == 'notes' ? lib.t('Notes', 'Заметки') : f.name,
+          depth: depth,
+          folder: f,
+          hasChildren: children.isNotEmpty,
+        ),
+      ),
+    );
+    if (f.id != 'notes' && f.rule == null) {
+      final feedback = Material(
+        elevation: 6,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.folder_outlined,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Text(f.name),
+            ],
+          ),
+        ),
+      );
+      row = phone
+          ? LongPressDraggable<_FolderDrag>(
+              data: _FolderDrag(f.id),
+              delay: const Duration(milliseconds: 300),
+              feedback: feedback,
+              child: row,
+            )
+          : Draggable<_FolderDrag>(
+              data: _FolderDrag(f.id),
+              dragAnchorStrategy: pointerDragAnchorStrategy,
+              feedback: feedback,
+              childWhenDragging: Opacity(opacity: .45, child: row),
+              child: row,
+            );
+    }
+    return Column(
+      children: [
+        row,
+        if (!collapsed.contains(f.id))
+          for (final child in children) folderRow(child, depth + 1),
+      ],
+    );
+  }
+
+  Widget nav(
+    String id,
+    IconData icon,
+    String name, {
+    int depth = 0,
+    Folder? folder,
+    bool hasChildren = false,
+    bool smart = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    final active = view == id;
+    final count = lib.visible(id, '').length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      child: GestureDetector(
+        onSecondaryTapDown: (folder != null && folder.id != 'notes')
+            ? (d) async {
+                final action = await showMenu<String>(
+                  context: context,
+                  position: RelativeRect.fromLTRB(
+                    d.globalPosition.dx,
+                    d.globalPosition.dy,
+                    d.globalPosition.dx,
+                    d.globalPosition.dy,
+                  ),
+                  items: [
+                    PopupMenuItem(
+                      value: 'rename',
+                      child: Text(lib.t('Rename (F2)', 'Переименовать (F2)')),
+                    ),
+                    if (folder.rule != null)
+                      PopupMenuItem(
+                        value: 'edit_smart',
+                        child: Text(
+                          lib.t('Edit Smart Folder…', 'Настроить критерии…'),
+                        ),
+                      ),
+                    if (folder.rule == null) ...[
+                      PopupMenuItem(
+                        value: 'nested',
+                        child: Text(
+                          lib.t('Add subfolder', 'Добавить подпапку'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'convert_smart',
+                        child: Text(
+                          lib.t(
+                            'Convert to Smart Folder…',
+                            'Преобразовать в умную папку…',
+                          ),
+                        ),
+                      ),
+                    ],
+                    PopupMenuItem(
+                      value: 'move_up',
+                      child: Text(lib.t('Move up', 'Переместить выше')),
+                    ),
+                    PopupMenuItem(
+                      value: 'move_down',
+                      child: Text(lib.t('Move down', 'Переместить ниже')),
+                    ),
+                    if (folder.parent != null && folder.rule == null)
+                      PopupMenuItem(
+                        value: 'move_root',
+                        child: Text(
+                          lib.t('Move to top level', 'На верхний уровень'),
+                        ),
+                      ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Text(
+                        lib.t('Remove folder', 'Удалить папку'),
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ],
+                );
+                if (action != null && mounted) {
+                  await guard(() => folderAction(action, folder));
+                }
+              }
+            : null,
+        child: Material(
+          color: active && !phone
+              ? cs.primary.withValues(alpha: .18)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            onTap: () {
+              sidebarFocus.requestFocus();
+              choose(id);
+            },
+          child: Padding(
+            padding: EdgeInsets.only(
+              left: 10 + depth * 12.0,
+              right: 10,
+              top: phone ? 15 : 10,
+              bottom: phone ? 15 : 10,
+            ),
+            child: Row(
+              children: [
+                if (hasChildren)
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      if (!collapsed.add(id)) collapsed.remove(id);
+                    }),
+                    child: Icon(
+                      collapsed.contains(id)
+                          ? Icons.chevron_right
+                          : Icons.expand_more,
+                      size: 14,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                Icon(
+                  icon,
+                  size: phone ? 25 : 19,
+                  color: active
+                      ? cs.primary
+                      : smart
+                      ? cs.onSurfaceVariant
+                      : cs.primary.withValues(alpha: .85),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: phone ? 17 : 13,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: phone ? 17 : 12,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                if (phone)
+                  Icon(Icons.chevron_right, size: 21, color: cs.outlineVariant),
+                if (folder != null && folder.id != 'notes')
+                  SizedBox(
+                    width: 23,
+                    height: 18,
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.more_horiz, size: 15),
+                      onSelected: (v) => guard(() => folderAction(v, folder)),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'rename',
+                          child: Text(lib.t('Rename', 'Переименовать')),
+                        ),
+                        if (folder.rule != null)
+                          PopupMenuItem(
+                            value: 'edit_smart',
+                            child: Text(
+                              lib.t('Edit Smart Folder…', 'Настроить критерии…'),
+                            ),
+                          ),
+                        if (folder.rule == null) ...[
+                          PopupMenuItem(
+                            value: 'nested',
+                            child: Text(
+                              lib.t('Add subfolder', 'Добавить подпапку'),
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'convert_smart',
+                            child: Text(
+                              lib.t(
+                                'Convert to Smart Folder…',
+                                'Преобразовать в умную папку…',
+                              ),
+                            ),
+                          ),
+                        ],
+                        PopupMenuItem(
+                          value: 'move_up',
+                          child: Text(lib.t('Move up', 'Выше')),
+                        ),
+                        PopupMenuItem(
+                          value: 'move_down',
+                          child: Text(lib.t('Move down', 'Ниже')),
+                        ),
+                        if (folder.parent != null && folder.rule == null)
+                          PopupMenuItem(
+                            value: 'move_root',
+                            child: Text(
+                              lib.t('Move to top level', 'На верхний уровень'),
+                            ),
+                          ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Text(lib.t('Remove folder', 'Удалить папку')),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  String dateGroup(Note note) {
+    if (note.pinned && view != SystemFolders.recent) {
+      return lib.t('Pinned', 'Закреплённые');
+    }
+    final sortCfg = lib.effectiveSort(view);
+    if (sortCfg.by == 'title' && view != SystemFolders.recent) {
+      return lib.t('Notes', 'Заметки');
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final ts = view == SystemFolders.recent
+        ? (note.openedAt ?? note.updated)
+        : (sortCfg.by == 'created' ? note.created : note.updated);
+    final date = DateTime.fromMillisecondsSinceEpoch(ts);
+    if (!date.isBefore(today)) return lib.t('Today', 'Сегодня');
+    if (!date.isBefore(today.subtract(const Duration(days: 1)))) {
+      return lib.t('Yesterday', 'Вчера');
+    }
+    if (!date.isBefore(today.subtract(const Duration(days: 7)))) {
+      return lib.t('Previous 7 Days', 'Последние 7 дней');
+    }
+    if (!date.isBefore(today.subtract(const Duration(days: 30)))) {
+      return lib.t('Previous 30 Days', 'Последние 30 дней');
+    }
+    if (date.year == now.year) {
+      final months = lib.ru
+          ? const [
+              'Январь',
+              'Февраль',
+              'Март',
+              'Апрель',
+              'Май',
+              'Июнь',
+              'Июль',
+              'Август',
+              'Сентябрь',
+              'Октябрь',
+              'Ноябрь',
+              'Декабрь',
+            ]
+          : const [
+              'January',
+              'February',
+              'March',
+              'April',
+              'May',
+              'June',
+              'July',
+              'August',
+              'September',
+              'October',
+              'November',
+              'December',
+            ];
+      return months[date.month - 1];
+    }
+    return '${date.year}';
+  }
+
+  Future<void> noteMenu(Note n, Offset position) async {
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: [
+        if (n.deleted == null) ...[
+          if (Platform.isWindows)
+            PopupMenuItem(
+              value: 'new_window',
+              child: Text(
+                lib.t('Open in new window', 'Открыть в новом окне'),
+              ),
+            ),
+          PopupMenuItem(
+            value: 'pin',
+            child: Text(
+              lib.t(
+                n.pinned ? 'Unpin' : 'Pin note',
+                n.pinned ? 'Открепить' : 'Закрепить',
+              ),
+            ),
+          ),
+          if (!n.locked)
+            PopupMenuItem(
+              value: 'duplicate',
+              child: Text(lib.t('Duplicate (Ctrl+D)', 'Дублировать (Ctrl+D)')),
+            ),
+          if (!n.locked)
+            PopupMenuItem(
+              value: 'copy',
+              child: Text(lib.t('Copy to folder…', 'Скопировать в папку…')),
+            ),
+          PopupMenuItem(
+            value: 'move',
+            child: Text(lib.t('Move to folder', 'Переместить в папку')),
+          ),
+          PopupMenuItem(
+            value: 'delete',
+            child: Text(
+              lib.t('Delete', 'Удалить'),
+              style: const TextStyle(color: Colors.red),
+            ),
+          ),
+        ] else
+          PopupMenuItem(
+            value: 'restore',
+            child: Text(lib.t('Restore', 'Восстановить')),
+          ),
+      ],
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'new_window':
+        await openInNewWindow(n);
+      case 'pin':
+        n.pinned = !n.pinned;
+        lib.changed(n);
+      case 'duplicate':
+        duplicateNote(n);
+      case 'copy':
+        await copyToFolder(n);
+      case 'move':
+        await move(n);
+      case 'delete':
+        lib.trash(n);
+        setState(() {
+          if (selected?.id == n.id) selected = null;
+        });
+      case 'restore':
+        lib.restore(n);
+    }
+  }
+
+  Widget noteList() {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    final notes = lib.visible(
+      view,
+      query,
+      selectedTags: selectedTags.isEmpty ? null : selectedTags,
+    );
+    final sortCfg = lib.effectiveSort(view);
+    final multiItems = _multiSelectedNotes;
+    return Focus(
+      focusNode: listFocus,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        if (searchFocus.hasFocus) return KeyEventResult.ignored;
+        if (HardwareKeyboard.instance.isControlPressed &&
+            event.logicalKey == LogicalKeyboardKey.keyA &&
+            listFocus.hasPrimaryFocus) {
+          setState(() {
+            selectMode = true;
+            selectedIds
+              ..clear()
+              ..addAll(notes.map((n) => n.id));
+          });
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          selectAdjacentNote(1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          selectAdjacentNote(-1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.enter && selected != null) {
+          editor.currentState?.focusFirstBlock();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.delete &&
+            listFocus.hasPrimaryFocus) {
+          if (selectedIds.isNotEmpty && view != SystemFolders.deleted) {
+            lib.bulkTrash(multiItems);
+            if (selected != null && selectedIds.contains(selected!.id)) {
+              selected = null;
+            }
+            clearMultiSelection();
+            return KeyEventResult.handled;
+          }
+          if (selected != null && selected!.deleted == null) {
+            lib.trash(selected!);
+            setState(() => selected = null);
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: phone ? cs.surfaceContainerLow : cs.surface,
+        ),
+        child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 12, 0),
+            child: Row(
+              children: [
+                if (MediaQuery.sizeOf(context).width < 1000)
+                  TextButton.icon(
+                    onPressed: () => setState(() => mobilePage = 0),
+                    icon: const Icon(Icons.chevron_left, size: 26),
+                    label: Text(
+                      lib.t('Folders', 'Папки'),
+                      style: const TextStyle(fontSize: 17),
+                    ),
+                  ),
+                const Spacer(),
+                if (phone)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: _viewModeSwitcher(cs, compact: true),
+                  ),
+                IconButton(
+                  key: const ValueKey('toggle-select-mode'),
+                  tooltip: lib.t(
+                    selectMode || selectedIds.isNotEmpty
+                        ? 'Exit selection'
+                        : 'Select notes',
+                    selectMode || selectedIds.isNotEmpty
+                        ? 'Завершить выбор'
+                        : 'Выбрать заметки',
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      if (selectMode || selectedIds.isNotEmpty) {
+                        selectMode = false;
+                        selectedIds.clear();
+                      } else {
+                        selectMode = true;
+                      }
+                    });
+                  },
+                  icon: Icon(
+                    selectMode || selectedIds.isNotEmpty
+                        ? Icons.check_box
+                        : Icons.check_box_outlined,
+                    size: 19,
+                    color: selectMode || selectedIds.isNotEmpty
+                        ? cs.primary
+                        : cs.onSurfaceVariant,
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: lib.t('Sort notes', 'Сортировать'),
+                  icon: Icon(Icons.more_horiz, color: cs.primary),
+                  onSelected: (v) async {
+                    if (v == 'asc') {
+                      await lib.setSortForView(view, asc: true);
+                    } else if (v == 'desc') {
+                      await lib.setSortForView(view, asc: false);
+                    } else if (v == 'reset_sort') {
+                      await lib.setSortForView(view, resetToDefault: true);
+                    } else if (v == 'make_default') {
+                      await lib.preference('sort', sortCfg.by);
+                      await lib.preference(
+                        'sortAsc',
+                        (sortCfg.by == 'title' ? !sortCfg.asc : sortCfg.asc)
+                            .toString(),
+                      );
+                      await lib.setSortForView(view, resetToDefault: true);
+                    } else {
+                      await lib.setSortForView(view, by: v);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    for (final pair in [
+                      ('updated', lib.t('Date edited', 'Дата изменения')),
+                      ('created', lib.t('Date created', 'Дата создания')),
+                      ('title', lib.t('Title', 'Название')),
+                    ])
+                      CheckedPopupMenuItem(
+                        value: pair.$1,
+                        checked: sortCfg.by == pair.$1,
+                        child: Text(pair.$2),
+                      ),
+                    const PopupMenuDivider(),
+                    CheckedPopupMenuItem(
+                      value: 'desc',
+                      checked: !sortCfg.asc,
+                      child: Text(
+                        sortCfg.by == 'title'
+                            ? lib.t('Descending (Z → A)', 'По убыванию (Я → А)')
+                            : lib.t('Newest first', 'Сначала новые'),
+                      ),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: 'asc',
+                      checked: sortCfg.asc,
+                      child: Text(
+                        sortCfg.by == 'title'
+                            ? lib.t('Ascending (A → Z)', 'По возрастанию (А → Я)')
+                            : lib.t('Oldest first', 'Сначала старые'),
+                      ),
+                    ),
+                    if (sortCfg.isCustom) ...[
+                      const PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'reset_sort',
+                        child: Text(
+                          lib.t('Use default sort', 'Сортировка по умолчанию'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'make_default',
+                        child: Text(
+                          lib.t(
+                            'Apply as default for all folders',
+                            'Сделать сортировкой по умолчанию',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+            child: Text(
+              heading,
+              style: TextStyle(
+                fontSize: phone ? 34 : 26,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.8,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: TextField(
+              controller: search,
+              focusNode: searchFocus,
+              onChanged: (v) => setState(() => query = v),
+              style: const TextStyle(fontSize: 17),
+              decoration: InputDecoration(
+                hintText: lib.t('Search', 'Поиск'),
+                prefixIcon: const Icon(Icons.search, size: 23),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        onPressed: () {
+                          search.clear();
+                          setState(() => query = '');
+                        },
+                        icon: const Icon(Icons.cancel, size: 19),
+                      ),
+                filled: true,
+                fillColor: cs.surfaceContainer,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 22),
+          if (view == 'deleted')
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                lib.t(
+                  'Notes are kept here for 30 days.',
+                  'Заметки хранятся здесь 30 дней.',
+                ),
+              ),
+            ),
+          Expanded(
+            child: notes.isEmpty
+                ? Center(
+                    child: Text(
+                      lib.t(
+                        query.isEmpty ? 'No Notes' : 'No Results',
+                        query.isEmpty ? 'Нет заметок' : 'Ничего не найдено',
+                      ),
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : lib.viewMode == 'gallery'
+                ? GalleryViewWidget<_NoteDrag>(
+                    lib: lib,
+                    notes: notes,
+                    selectedId: selected?.id,
+                    selectedIds: selectedIds,
+                    selectMode: selectMode,
+                    dateGroupOf: dateGroup,
+                    folderNameOf: folderDisplayName,
+                    dragDataOf: (n) => _NoteDrag(
+                      selectedIds.contains(n.id) ? selectedIds.toList() : [n.id],
+                    ),
+                    onTapNote: (n) => _handleNoteTap(n, notes, phone: phone),
+                    onContextMenu: noteMenu,
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: notes.length,
+                    itemBuilder: (context, index) {
+                      final n = notes[index];
+                      final group = dateGroup(n);
+                      final start =
+                          index == 0 || dateGroup(notes[index - 1]) != group;
+                      final end =
+                          index == notes.length - 1 ||
+                          dateGroup(notes[index + 1]) != group;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (start)
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                2,
+                                index == 0 ? 0 : 24,
+                                0,
+                                12,
+                              ),
+                              child: Text(
+                                group,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ClipRRect(
+                            borderRadius: BorderRadius.vertical(
+                              top: Radius.circular(start ? 14 : 0),
+                              bottom: Radius.circular(end ? 14 : 0),
+                            ),
+                            child: LongPressDraggable<_NoteDrag>(
+                              data: _NoteDrag(
+                                selectedIds.contains(n.id)
+                                    ? selectedIds.toList()
+                                    : [n.id],
+                              ),
+                              delay: const Duration(milliseconds: 650),
+                              feedback: Material(
+                                elevation: 8,
+                                borderRadius: BorderRadius.circular(14),
+                                child: SizedBox(
+                                  width: 240,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(16),
+                                    child: Text(
+                                      selectedIds.contains(n.id) &&
+                                              selectedIds.length > 1
+                                          ? lib.noteCount(selectedIds.length)
+                                          : n.locked
+                                          ? lib.t(
+                                              'Protected note',
+                                              'Защищённая заметка',
+                                            )
+                                          : n.effectiveTitle.isEmpty
+                                          ? lib.t('New Note', 'Новая заметка')
+                                          : n.effectiveTitle,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              child: Dismissible(
+                                key: ValueKey('swipe-${n.id}'),
+                                direction: n.deleted == null
+                                    ? DismissDirection.horizontal
+                                    : DismissDirection.none,
+                                background: Container(
+                                  color: const Color(0xffff9f0a),
+                                  alignment: Alignment.centerLeft,
+                                  padding: const EdgeInsets.only(left: 24),
+                                  child: const Icon(
+                                    Icons.push_pin,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                secondaryBackground: Container(
+                                  color: const Color(0xffff453a),
+                                  alignment: Alignment.centerRight,
+                                  padding: const EdgeInsets.only(right: 24),
+                                  child: const Icon(
+                                    Icons.delete_outline,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                confirmDismiss: (direction) async {
+                                  if (direction ==
+                                      DismissDirection.startToEnd) {
+                                    n.pinned = !n.pinned;
+                                    lib.changed(n);
+                                    return false;
+                                  }
+                                  return true;
+                                },
+                                onDismissed: (_) {
+                                  lib.trash(n);
+                                  setState(() {
+                                    selectedIds.remove(n.id);
+                                    if (selected?.id == n.id) selected = null;
+                                  });
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        lib.t(
+                                          'Moved to Recently Deleted',
+                                          'Перемещено в недавно удалённые',
+                                        ),
+                                      ),
+                                      action: SnackBarAction(
+                                        label: lib.t('Undo', 'Отменить'),
+                                        onPressed: () => lib.restore(n),
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: noteCard(n, notes),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+          Container(
+            height: 56,
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow.withValues(alpha: .95),
+              border: Border(
+                top: BorderSide(color: cs.outlineVariant.withValues(alpha: .5)),
+              ),
+            ),
+            child: selectedIds.isNotEmpty
+                ? Row(
+                    key: const ValueKey('bulk-action-bar'),
+                    children: [
+                      const SizedBox(width: 8),
+                      Text(
+                        '${selectedIds.length}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: lib.t('Select all', 'Выбрать все'),
+                        onPressed: () => setState(() {
+                          selectedIds
+                            ..clear()
+                            ..addAll(notes.map((n) => n.id));
+                        }),
+                        icon: const Icon(Icons.select_all, size: 18),
+                      ),
+                      const Spacer(),
+                      if (view == SystemFolders.deleted) ...[
+                        IconButton(
+                          tooltip: lib.t('Restore selected', 'Восстановить'),
+                          onPressed: () {
+                            lib.bulkRestore(multiItems);
+                            clearMultiSelection();
+                          },
+                          icon: const Icon(Icons.restore, size: 19),
+                        ),
+                        IconButton(
+                          tooltip: lib.t(
+                            'Delete permanently',
+                            'Удалить навсегда',
+                          ),
+                          onPressed: () => guard(() async {
+                            if (await confirm(
+                              lib.t('Delete forever?', 'Удалить навсегда?'),
+                              lib.t(
+                                'Selected notes cannot be recovered.',
+                                'Выбранные заметки нельзя будет восстановить.',
+                              ),
+                            )) {
+                              await lib.bulkPurge(multiItems);
+                              if (selected != null &&
+                                  selectedIds.contains(selected!.id)) {
+                                selected = null;
+                              }
+                              clearMultiSelection();
+                            }
+                          }),
+                          icon: const Icon(
+                            Icons.delete_forever_outlined,
+                            size: 19,
+                          ),
+                        ),
+                      ] else ...[
+                        IconButton(
+                          tooltip: lib.t(
+                            multiItems.every((n) => n.pinned)
+                                ? 'Unpin selected'
+                                : 'Pin selected',
+                            multiItems.every((n) => n.pinned)
+                                ? 'Открепить выбранные'
+                                : 'Закрепить выбранные',
+                          ),
+                          onPressed: () {
+                            final allPinned = multiItems.every((n) => n.pinned);
+                            lib.bulkPin(multiItems, !allPinned);
+                            clearMultiSelection();
+                          },
+                          icon: const Icon(Icons.push_pin_outlined, size: 18),
+                        ),
+                        IconButton(
+                          tooltip: lib.t('Move selected', 'Переместить'),
+                          onPressed: () async {
+                            final dest = await pickDestinationFolder(
+                              lib.t(
+                                'Move selected notes',
+                                'Переместить выбранные заметки',
+                              ),
+                            );
+                            if (dest != null) {
+                              lib.bulkMove(multiItems, dest);
+                              clearMultiSelection();
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.drive_file_move_outline,
+                            size: 19,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: lib.t('Copy selected', 'Скопировать'),
+                          onPressed: () async {
+                            final dest = await pickDestinationFolder(
+                              lib.t(
+                                'Copy selected notes',
+                                'Скопировать выбранные заметки',
+                              ),
+                            );
+                            if (dest != null) {
+                              lib.bulkCopy(multiItems, dest);
+                              clearMultiSelection();
+                            }
+                          },
+                          icon: const Icon(Icons.copy_outlined, size: 18),
+                        ),
+                        IconButton(
+                          tooltip: lib.t('Delete selected', 'Удалить'),
+                          onPressed: () {
+                            lib.bulkTrash(multiItems);
+                            if (selected != null &&
+                                selectedIds.contains(selected!.id)) {
+                              selected = null;
+                            }
+                            clearMultiSelection();
+                          },
+                          icon: const Icon(Icons.delete_outline, size: 19),
+                        ),
+                      ],
+                      IconButton(
+                        tooltip: lib.t('Cancel', 'Отмена'),
+                        onPressed: clearMultiSelection,
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      const SizedBox(width: 48),
+                      Expanded(
+                        child: Text(
+                          lib.noteCount(notes.length),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: lib.t('New note', 'Новая заметка'),
+                        onPressed: newNote,
+                        icon: Icon(
+                          Icons.edit_square,
+                          color: cs.primary,
+                          size: 26,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+
+  Widget noteCard(Note n, List<Note> currentList) {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
+    final displayTitle = n.effectiveTitle;
+    final preview = n.previewText;
+    final isMultiSelected = selectedIds.contains(n.id);
+    final image = n.locked
+        ? null
+        : n.blocks
+              .where(
+                (b) =>
+                    b['type'] == 'file' &&
+                    b['data'] is String &&
+                    (b['data'] as String).isNotEmpty &&
+                    RegExp(
+                      r'\.(png|jpe?g|gif|webp)$',
+                      caseSensitive: false,
+                    ).hasMatch(b['name'] ?? ''),
+              )
+              .firstOrNull;
+    return GestureDetector(
+      onSecondaryTapDown: (d) => noteMenu(n, d.globalPosition),
+      onLongPressStart: (d) => noteMenu(n, d.globalPosition),
+      onDoubleTap:
+          Platform.isWindows && !phone && n.deleted == null && !selectMode
+              ? () => openInNewWindow(n)
+              : null,
+      child: Material(
+        color: isMultiSelected || (selected?.id == n.id && !phone)
+            ? cs.primary.withValues(alpha: isMultiSelected ? .28 : .22)
+            : cs.surface,
+        child: InkWell(
+          onTap: () => _handleNoteTap(n, currentList, phone: phone),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: cs.outlineVariant.withValues(alpha: .5),
+                  width: .5,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                if (selectMode || selectedIds.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: Icon(
+                      isMultiSelected
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      size: 20,
+                      color: isMultiSelected ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (n.pinned) ...[
+                            Icon(Icons.push_pin, size: 13, color: cs.primary),
+                            const SizedBox(width: 4),
+                          ],
+                          if (n.locked)
+                            const Icon(Icons.lock_outline, size: 14),
+                          Expanded(
+                            child: Text(
+                              n.locked
+                                  ? lib.t(
+                                      'Protected note',
+                                      'Защищённая заметка',
+                                    )
+                                  : displayTitle.isEmpty
+                                  ? lib.t('New Note', 'Новая заметка')
+                                  : displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: phone ? 17 : 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}  ${n.locked
+                            ? lib.t('Locked', 'Заблокировано')
+                            : preview.isEmpty
+                            ? lib.t('No additional text', 'Нет дополнительного текста')
+                            : preview}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: phone ? 15 : 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      if (view == SystemFolders.all ||
+                          view == SystemFolders.recent ||
+                          view == SystemFolders.pinned)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.folder_outlined,
+                                size: 16,
+                                color: cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  folderDisplayName(n.folder),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (image != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.memory(
+                        base64Decode(image['data']),
+                        width: 54,
+                        height: 54,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) =>
+                            const Icon(Icons.insert_drive_file_outlined),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget detail() {
+    final n = selected;
+    final cs = Theme.of(context).colorScheme;
+    if (n == null) return welcome();
+    return Column(
+      children: [
+        Container(
+          height: 55,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: .7),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              if (lib.viewMode == 'gallery' && galleryEditing)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TextButton.icon(
+                    key: const ValueKey('gallery-back-btn'),
+                    onPressed: () => setState(() => galleryEditing = false),
+                    icon: const Icon(Icons.grid_view_outlined, size: 17),
+                    label: Text(lib.t('Gallery', 'Галерея')),
+                  ),
+                ),
+              if (MediaQuery.sizeOf(context).width < 700)
+                IconButton(
+                  tooltip: lib.t('Notes', 'Заметки'),
+                  onPressed: () => setState(() => mobilePage = 1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+              Icon(
+                n.locked ? Icons.lock_outline : Icons.folder_outlined,
+                size: 14,
+                color: cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  folderDisplayName(n.folder),
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+              ),
+              if (n.deleted != null) ...[
+                TextButton.icon(
+                  onPressed: () {
+                    lib.restore(n);
+                    choose('all');
+                  },
+                  icon: const Icon(Icons.restore, size: 16),
+                  label: Text(lib.t('Restore', 'Восстановить')),
+                ),
+                IconButton(
+                  tooltip: lib.t('Delete permanently', 'Удалить навсегда'),
+                  onPressed: () => guard(() async {
+                    if (await confirm(
+                      lib.t('Delete forever?', 'Удалить навсегда?'),
+                      lib.t(
+                        'This note cannot be recovered.',
+                        'Эту заметку нельзя будет восстановить.',
+                      ),
+                    )) {
+                      await lib.purge(n);
+                      setState(() => selected = null);
+                    }
+                  }),
+                  icon: const Icon(Icons.delete_forever_outlined, size: 20),
+                ),
+              ] else ...[
+                if (Platform.isWindows)
+                  IconButton(
+                    tooltip: lib.t(
+                      'Open in new window',
+                      'Открыть в новом окне',
+                    ),
+                    onPressed: () => openInNewWindow(n),
+                    icon: const FolioIcon(FolioGlyph.popout, size: 18),
+                  ),
+                IconButton(
+                  tooltip: lib.t(
+                    n.pinned ? 'Unpin' : 'Pin note',
+                    n.pinned ? 'Открепить' : 'Закрепить',
+                  ),
+                  onPressed: () {
+                    n.pinned = !n.pinned;
+                    lib.changed(n);
+                  },
+                  icon: Icon(
+                    n.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    size: 19,
+                    color: n.pinned ? cs.primary : null,
+                  ),
+                ),
+                IconButton(
+                  tooltip: lib.t('Move to folder', 'Переместить в папку'),
+                  onPressed: () => move(n),
+                  icon: const Icon(Icons.drive_file_move_outline, size: 20),
+                ),
+                IconButton(
+                  tooltip: lib.t('Note protection', 'Защита заметки'),
+                  onPressed: () => toggleProtection(n),
+                  icon: Icon(
+                    n.locked ? Icons.lock : Icons.lock_outline,
+                    size: 19,
+                  ),
+                ),
+                IconButton(
+                  tooltip: lib.t(
+                    'Move to Recently Deleted',
+                    'В недавно удалённые',
+                  ),
+                  onPressed: () {
+                    lib.trash(n);
+                    setState(() => selected = null);
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: lib.t('More actions', 'Ещё'),
+                  icon: const Icon(Icons.more_horiz, size: 20),
+                  onSelected: (v) => guard(() async {
+                    switch (v) {
+                      case 'export':
+                        await lib.flush();
+                        await Native.export(
+                          '${n.title.isEmpty ? 'Note' : n.title}.txt',
+                          base64Encode(utf8.encode(n.plain)),
+                        );
+                      case 'duplicate':
+                        duplicateNote(n);
+                      case 'copy':
+                        await copyToFolder(n);
+                      case 'unprotect':
+                        await lib.unprotect(n);
+                    }
+                  }),
+                  itemBuilder: (_) => [
+                    if (!n.locked)
+                      PopupMenuItem(
+                        value: 'export',
+                        child: Text(lib.t('Export text', 'Экспорт текста')),
+                      ),
+                    if (!n.locked)
+                      PopupMenuItem(
+                        value: 'duplicate',
+                        child: Text(lib.t('Duplicate', 'Дублировать')),
+                      ),
+                    if (!n.locked)
+                      PopupMenuItem(
+                        value: 'copy',
+                        child: Text(
+                          lib.t('Copy to folder…', 'Скопировать в папку…'),
+                        ),
+                      ),
+                    if (n.locked)
+                      PopupMenuItem(
+                        value: 'unprotect',
+                        child: Text(lib.t('Remove protection', 'Снять защиту')),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: n.locked && !lib.unlocked.contains(n.id)
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.lock_outline_rounded,
+                        size: 44,
+                        color: cs.primary,
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        lib.t('A private thought.', 'Личная мысль.'),
+                        style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        lib.t(
+                          'Unlock with your device to read this note.',
+                          'Подтвердите личность, чтобы прочитать заметку.',
+                        ),
+                        style: TextStyle(color: cs.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton.icon(
+                        onPressed: () => guard(() => lib.unlock(n)),
+                        icon: const Icon(Icons.fingerprint),
+                        label: Text(lib.t('Unlock note', 'Открыть заметку')),
+                      ),
+                    ],
+                  ),
+                )
+              : AbsorbPointer(
+                  absorbing: n.deleted != null,
+                  child: NoteEditor(
+                    key: _keyForEditor(n),
+                    note: n,
+                    lib: lib,
+                    changed: () => lib.changed(n),
+                    isFullscreen: isFullscreen,
+                    onPin: () {
+                      n.pinned = !n.pinned;
+                      lib.changed(n);
+                    },
+                    onMove: () => move(n),
+                    onProtect: () => toggleProtection(n),
+                    onDuplicate: () => duplicateNote(n),
+                    onOpenInNewWindow:
+                        Platform.isWindows ? () => openInNewWindow(n) : null,
+                    onToggleFullscreen:
+                        Platform.isWindows ? toggleFullscreen : null,
+                    onCustomizeToolbar: () =>
+                        showCustomizeToolbarDialog(context, lib),
+                    onNavigateToNote: (id, {sectionBlockId}) =>
+                        navigateToNote(id, sectionBlockId: sectionBlockId),
+                    highlightSectionBlockId: _highlightSectionId,
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Future<String?> pickDestinationFolder(String title) async {
+    final options = <(String, String, int)>[];
+    void addTree(String? parentId, int depth) {
+      for (final f in lib.childFolders(parentId)) {
+        if (f.rule != null) continue;
+        options.add((f.id, f.id == 'notes' ? lib.t('Notes', 'Заметки') : f.name, depth));
+        addTree(f.id, depth + 1);
+      }
+    }
+
+    addTree(null, 0);
+    options.add((
+      SystemFolders.quickNotes,
+      lib.t('Quick Notes', 'Быстрые заметки'),
+      0,
+    ));
+    options.add((
+      SystemFolders.mathNotes,
+      lib.t('Math Notes', 'Математические заметки'),
+      0,
+    ));
+
+    return showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(title),
+        children: [
+          for (final item in options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, item.$1),
+              child: Padding(
+                padding: EdgeInsets.only(left: item.$3 * 16.0),
+                child: Text(item.$2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> move(Note n) async {
+    final id = await pickDestinationFolder(
+      lib.t('Move note', 'Переместить заметку'),
+    );
+    if (id != null) {
+      n.folder = id;
+      lib.changed(n);
+      setState(() {});
+    }
+  }
+
+  Widget welcome() => Center(
+    child: Text(
+      lib.t('No Note Selected', 'Заметка не выбрана'),
+      style: TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w600,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
+  Future<void> settings() async {
+    await showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.tune, size: 20),
+              const SizedBox(width: 12),
+              Text(lib.t('Your workspace', 'Ваше пространство')),
+            ],
+          ),
+          content: SizedBox(
+            width: 530,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    lib.t('Appearance', 'Оформление'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(
+                        value: 'light',
+                        icon: const Icon(Icons.light_mode_outlined, size: 16),
+                        label: Text(lib.t('Light', 'Светлая')),
+                      ),
+                      ButtonSegment(
+                        value: 'dark',
+                        icon: const Icon(Icons.dark_mode_outlined, size: 16),
+                        label: Text(lib.t('Dark', 'Тёмная')),
+                      ),
+                      ButtonSegment(
+                        value: 'system',
+                        label: Text(lib.t('System', 'Системная')),
+                      ),
+                    ],
+                    selected: {lib.theme},
+                    onSelectionChanged: (v) async {
+                      await lib.preference('theme', v.first);
+                      update(() {});
+                    },
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    lib.t('Accent color', 'Акцентный цвет'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final option in FolioTheme.accents)
+                        Tooltip(
+                          message: lib.t(option.en, option.ru),
+                          child: InkWell(
+                            key: ValueKey('accent-${option.id}'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
+                              await lib.preference('accent', option.id);
+                              update(() {});
+                            },
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: option.lightPrimary,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: lib.accent == option.id
+                                      ? Theme.of(context).colorScheme.onSurface
+                                      : Colors.transparent,
+                                  width: 2.5,
+                                ),
+                              ),
+                              child: lib.accent == option.id
+                                  ? const Icon(
+                                      Icons.check,
+                                      size: 18,
+                                      color: Colors.white,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          showCustomizeToolbarDialog(this.context, lib);
+                        },
+                        icon: const FolioIcon(FolioGlyph.sliders, size: 16),
+                        label: Text(
+                          lib.t(
+                            'Customize toolbar',
+                            'Настроить панель инструментов',
+                          ),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await lib.resetLayout();
+                          update(() {});
+                        },
+                        icon: const Icon(Icons.view_column_outlined, size: 17),
+                        label: Text(
+                          lib.t('Reset panel widths', 'Сбросить ширину панелей'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      lib.t(
+                        'Automatically sort completed checklist items',
+                        'Автоматически перемещать выполненные задачи вниз',
+                      ),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    value: lib.autoSortChecklists,
+                    onChanged: (v) async {
+                      await lib.preference('autoSortChecklists', v.toString());
+                      update(() {});
+                    },
+                  ),
+                  if (Platform.isWindows) ...[
+                    const SizedBox(height: 12),
+                    const Divider(),
+                    const SizedBox(height: 10),
+                    Text(
+                      lib.t(
+                        'Quick Note & Browser Integration',
+                        'Быстрая заметка и браузеры',
+                      ),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        lib.t(
+                          'Keep Quick Note always on top',
+                          'Окно быстрой заметки поверх других окон',
+                        ),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      value: lib.quickNoteAlwaysOnTop,
+                      onChanged: (v) async {
+                        await lib.preference(
+                          'quickNoteAlwaysOnTop',
+                          v.toString(),
+                        );
+                        await lib.syncQuickNoteHostSettings();
+                        update(() {});
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        lib.t(
+                          'Continue last Quick Note',
+                          'Продолжать последнюю быструю заметку',
+                        ),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      value: lib.quickNoteResumeLast,
+                      onChanged: (v) async {
+                        await lib.preference(
+                          'quickNoteResumeLast',
+                          v.toString(),
+                        );
+                        update(() {});
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: const [
+                              'Ctrl+Alt+Q',
+                              'Ctrl+Shift+Q',
+                              'Alt+Shift+Q',
+                              'off',
+                            ].contains(lib.quickNoteHotkey)
+                                ? lib.quickNoteHotkey
+                                : 'Ctrl+Alt+Q',
+                            decoration: InputDecoration(
+                              labelText: lib.t(
+                                'Global hotkey',
+                                'Глобальная клавиша',
+                              ),
+                              isDense: true,
+                            ),
+                            items: [
+                              const DropdownMenuItem(
+                                value: 'Ctrl+Alt+Q',
+                                child: Text('Ctrl+Alt+Q'),
+                              ),
+                              const DropdownMenuItem(
+                                value: 'Ctrl+Shift+Q',
+                                child: Text('Ctrl+Shift+Q'),
+                              ),
+                              const DropdownMenuItem(
+                                value: 'Alt+Shift+Q',
+                                child: Text('Alt+Shift+Q'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'off',
+                                child: Text(lib.t('Disabled', 'Отключено')),
+                              ),
+                            ],
+                            onChanged: (v) async {
+                              if (v != null) {
+                                await lib.preference('quickNoteHotkey', v);
+                                await lib.syncQuickNoteHostSettings();
+                                update(() {});
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: const [
+                              'off',
+                              'bottomRight',
+                              'bottomLeft',
+                              'topRight',
+                              'topLeft',
+                            ].contains(lib.quickNoteHotCorner)
+                                ? lib.quickNoteHotCorner
+                                : 'off',
+                            decoration: InputDecoration(
+                              labelText: lib.t('Hot corner', 'Активный угол'),
+                              isDense: true,
+                            ),
+                            items: [
+                              DropdownMenuItem(
+                                value: 'off',
+                                child: Text(lib.t('Off', 'Выкл')),
+                              ),
+                              DropdownMenuItem(
+                                value: 'bottomRight',
+                                child: Text(
+                                  lib.t('Bottom right', 'Правый нижний'),
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value: 'bottomLeft',
+                                child: Text(
+                                  lib.t('Bottom left', 'Левый нижний'),
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value: 'topRight',
+                                child: Text(
+                                  lib.t('Top right', 'Правый верхний'),
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value: 'topLeft',
+                                child: Text(
+                                  lib.t('Top left', 'Левый верхний'),
+                                ),
+                              ),
+                            ],
+                            onChanged: (v) async {
+                              if (v != null) {
+                                await lib.preference('quickNoteHotCorner', v);
+                                await lib.syncQuickNoteHostSettings();
+                                update(() {});
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Native.registerUriProtocol(true);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    lib.t(
+                                      'Registered folio:// protocol for this Windows user',
+                                      'Протокол folio:// зарегистрирован для текущего пользователя',
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.link, size: 16),
+                          label: Text(
+                            lib.t(
+                              'Enable folio:// links',
+                              'Включить ссылки folio://',
+                            ),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(
+                                text: LinkUtils.browserBookmarklet(),
+                              ),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    lib.t(
+                                      'Browser bookmarklet copied — add it to your bookmarks bar to save web links & selections to Quick Note.',
+                                      'Букмарклет скопирован — добавьте его в закладки браузера для сохранения ссылок и выделенного текста в Quick Note.',
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                          label: Text(
+                            lib.t(
+                              'Copy browser bookmarklet',
+                              'Скопировать букмарклет браузера',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: lib.language,
+                    decoration: InputDecoration(
+                      labelText: lib.t('Language', 'Язык'),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'en', child: Text('English')),
+                      DropdownMenuItem(value: 'ru', child: Text('Русский')),
+                    ],
+                    onChanged: (v) async {
+                      if (v != null) {
+                        await lib.preference('language', v);
+                        update(() {});
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 23),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  Text(
+                    lib.t('Keep a copy', 'Резервная копия'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    lib.t(
+                      'Backups include notes and attachments. Protected notes can only be opened by this Windows account or Android installation.',
+                      'Резервные копии включают заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
+                    ),
+                    style: const TextStyle(fontSize: 12, height: 1.6),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => guard(() => lib.backup()),
+                        icon: const Icon(Icons.save_alt, size: 17),
+                        label: Text(lib.t('Export backup', 'Экспорт копии')),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          import();
+                        },
+                        icon: const Icon(Icons.file_upload_outlined, size: 17),
+                        label: Text(lib.t('Import', 'Импорт')),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 17),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  Text(
+                    lib.t('Optional WebDAV sync', 'Синхронизация WebDAV'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    lib.t(
+                      'Connect the same HTTPS file URL on each device. Unprotected notes and attachments merge by edit time. Protected notes stay local. Keep both devices’ clocks correct. Credentials are kept for this session only.',
+                      'Подключите один HTTPS-адрес файла на всех устройствах. Незащищённые заметки и вложения объединяются по времени изменения. Защищённые заметки остаются локально. Часы устройств должны быть точными. Данные входа хранятся только в текущем сеансе.',
+                    ),
+                    style: const TextStyle(fontSize: 12, height: 1.6),
+                  ),
+                  const SizedBox(height: 15),
+                  TextField(
+                    controller: url,
+                    decoration: InputDecoration(
+                      labelText: lib.t('HTTPS file URL', 'HTTPS-адрес файла'),
+                      hintText: 'https://cloud.example/notes.folio',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: user,
+                          decoration: InputDecoration(
+                            labelText: lib.t('Username', 'Имя пользователя'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: password,
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText: lib.t(
+                              'App password',
+                              'Пароль приложения',
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      lib.t('Sync every two minutes', 'Каждые две минуты'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    value: auto,
+                    onChanged: (v) {
+                      update(() => auto = v);
+                      if (v) {
+                        lib.autoSync(url.text, user.text, password.text);
+                      } else {
+                        lib.stopSync();
+                      }
+                    },
+                  ),
+                  FilledButton.icon(
+                    onPressed: lib.syncing
+                        ? null
+                        : () async {
+                            update(() {});
+                            try {
+                              await lib.sync(
+                                url.text,
+                                user.text,
+                                password.text,
+                              );
+                              if (mounted) setState(() => selected = null);
+                              if (context.mounted)
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      lib.t(
+                                        'Library synchronized',
+                                        'Библиотека синхронизирована',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                            } catch (e) {
+                              error(e);
+                            }
+                            update(() {});
+                          },
+                    icon: Icon(
+                      lib.syncing ? Icons.hourglass_empty : Icons.sync,
+                      size: 18,
+                    ),
+                    label: Text(lib.t('Sync now', 'Синхронизировать')),
+                  ),
+                  const SizedBox(height: 22),
+                  Text(
+                    '${lib.t('Folio 1.0 · Native Flutter · Offline first', 'Folio 1.0 · Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(lib.t('Done', 'Готово')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    search.dispose();
+    searchFocus.dispose();
+    sidebarFocus.dispose();
+    listFocus.dispose();
+    url.dispose();
+    user.dispose();
+    password.dispose();
+    super.dispose();
+  }
+}
+
+class _NewIntent extends Intent {
+  const _NewIntent();
+}
+
+class _NewFolderIntent extends Intent {
+  const _NewFolderIntent();
+}
+
+class _DuplicateIntent extends Intent {
+  const _DuplicateIntent();
+}
+
+class _SearchIntent extends Intent {
+  const _SearchIntent();
+}
+
+class _SettingsIntent extends Intent {
+  const _SettingsIntent();
+}
+
+class _CloseWindowIntent extends Intent {
+  const _CloseWindowIntent();
+}
+
+class _FocusMainIntent extends Intent {
+  const _FocusMainIntent();
+}
+
+class _ListViewIntent extends Intent {
+  const _ListViewIntent();
+}
+
+class _GalleryViewIntent extends Intent {
+  const _GalleryViewIntent();
+}
+
+class _QuickNoteIntent extends Intent {
+  const _QuickNoteIntent();
+}
+
+class _NavBackIntent extends Intent {
+  const _NavBackIntent();
+}
+
+class _NavForwardIntent extends Intent {
+  const _NavForwardIntent();
+}
+
+class _ToggleSidebarIntent extends Intent {
+  const _ToggleSidebarIntent();
+}
+
+class _ToggleFullscreenIntent extends Intent {
+  const _ToggleFullscreenIntent();
+}
+
+class _RenameIntent extends Intent {
+  const _RenameIntent();
+}
+
+class _CyclePaneIntent extends Intent {
+  const _CyclePaneIntent();
+}
+
+class _EscapeIntent extends Intent {
+  const _EscapeIntent();
+}
+
+class _NoteDrag {
+  final List<String> noteIds;
+  const _NoteDrag(this.noteIds);
+}
+
+class _FolderDrag {
+  final String folderId;
+  const _FolderDrag(this.folderId);
+}

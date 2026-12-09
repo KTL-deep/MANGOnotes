@@ -1,0 +1,2327 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/main.dart' as app;
+import '../lib/database.dart';
+import '../lib/data/smart_folder_rules.dart';
+import '../lib/library.dart';
+import '../lib/models.dart';
+import '../lib/editor.dart';
+import '../lib/drawing.dart';
+import '../lib/editor/link_utils.dart';
+import '../lib/editor/list_table_utils.dart';
+import '../lib/editor/rich_text_utils.dart';
+import '../lib/editor/table_block.dart';
+import '../lib/platform.dart';
+import '../lib/ui/link_dialog.dart';
+import '../lib/ui/smart_folder_dialog.dart';
+import '../lib/ui/tag_pill.dart';
+import '../lib/ui/theme.dart';
+
+/// Runs inside the real Flutter Windows engine. Test fixtures never enter the
+/// normal library. Assertions throw in both product and debug compilation.
+void main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final path = args[args.indexOf('--data-dir') + 1];
+  final reports = <String>[];
+  final failures = <String>[];
+  final errors = <String>[];
+  FlutterError.onError = (details) {
+    errors.add('${details.exception}\n${details.stack}');
+  };
+  final lib = Library();
+  void check(bool result, String label) {
+    if (!result) throw StateError(label);
+    reports.add(label);
+  }
+
+  try {
+    await lib.open(directory: path);
+    check(lib.notes.isEmpty, 'Fresh library contains no sample notes');
+    final parent = Folder(id: uid(), name: 'Research'),
+        child = Folder(id: uid(), name: 'Field notes');
+    child.parent = parent.id;
+    lib.folders.addAll([parent, child]);
+    await lib.folderSave(parent);
+    await lib.folderSave(child);
+    final note = lib.create(child.id);
+    note.title = 'A quieter kind of workspace';
+    note.tags = '#ideas #личное';
+    note.pinned = true;
+    note.blocks = [
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'A place to think, collect and begin again.',
+        'marks': <dynamic>[],
+      },
+      {
+        'id': uid(),
+        'type': 'check',
+        'text': 'Leave space for a new idea',
+        'done': false,
+        'marks': <dynamic>[],
+      },
+      {
+        'id': uid(),
+        'type': 'table',
+        'cells': [
+          ['Focus', 'Next step'],
+          ['Writing', 'Make time'],
+        ],
+      },
+      {
+        'id': uid(),
+        'type': 'file',
+        'name': 'test.pdf',
+        'data': base64Encode(utf8.encode('%PDF-1.4\n%%EOF')),
+      },
+      {
+        'id': uid(),
+        'type': 'drawing',
+        'strokes': [
+          {
+            'color': 0xffb88719,
+            'width': 3.0,
+            'points': [
+              [.1, .4, .5],
+              [.3, .25, .7],
+              [.5, .4, 1.0],
+              [.7, .3, .5],
+            ],
+          },
+        ],
+      },
+    ];
+    lib.changed(note);
+    await lib.flush();
+    check(lib.status.isEmpty, 'Automatic SQLite save succeeds');
+    check(
+      lib.visible(child.id, '').single.id == note.id,
+      'Nested folder selects its own notes',
+    );
+    check(
+      lib.visible('all', 'think begin').single.id == note.id,
+      'Full-text search matches multiple body terms',
+    );
+    check(
+      lib.visible('#личное', '').single.id == note.id,
+      'Cyrillic tags are recognized',
+    );
+    check(
+      lib.visible('pinned', '').single.id == note.id,
+      'Pinned notes filter works',
+    );
+    final smart = Folder(id: uid(), name: 'With tasks', rule: 'checklist');
+    lib.folders.add(smart);
+    await lib.folderSave(smart);
+    check(
+      lib.visible(smart.id, '').single.id == note.id,
+      'Smart folders select checklist notes',
+    );
+    check(
+      lib.visible('attachments', '').single.id == note.id,
+      'Attachment smart filter works',
+    );
+    final reopened = Library();
+    await reopened.open(directory: path);
+    final copy = reopened.notes.single;
+    check(
+      copy.title == note.title &&
+          copy.blocks.length == 5 &&
+          copy.blocks[2]['cells'][1][1] == 'Make time',
+      'Notes, tables, files and strokes survive reopening',
+    );
+    check(
+      copy.blocks[3]['data'] == note.blocks[3]['data'],
+      'Attachment bytes survive SQLite round-trip',
+    );
+    check(
+      reopened.schemaVersion == 2,
+      'Database runs automatic migration to schema v2',
+    );
+    final rawNoteJson = (await reopened.db.query(
+      "SELECT payload FROM records WHERE id='${note.id}'",
+    )).single;
+    final attRows = await reopened.db.query(
+      "SELECT rel_path FROM attachments WHERE note_id='${note.id}'",
+    );
+    check(
+      attRows.length == 1 &&
+          File('$path/${attRows.single}').existsSync() &&
+          !rawNoteJson.contains(note.blocks[3]['data'] as String),
+      'Unprotected attachments are stored in managed files outside SQLite JSON',
+    );
+    reopened.dispose();
+
+    // --- Stage 2: Legacy v0->v2 migration with safety backup ---
+    final legacyDir = '$path/legacy-v0';
+    final legacyDb = NoteDatabase();
+    await legacyDb.open(legacyDir);
+    final legacyPdfB64 = base64Encode(utf8.encode('%PDF-1.7\nlegacy\n%%EOF'));
+    await legacyDb.put('legacy-note-1', 'note', {
+      'id': 'legacy-note-1',
+      'folder': 'notes',
+      'title': 'Legacy Note',
+      'tags': '',
+      'pinned': false,
+      'locked': false,
+      'cipher': '',
+      'purged': false,
+      'created': 1700000000000,
+      'updated': 1700000000000,
+      'blocks': [
+        {
+          'id': 'blk-1',
+          'type': 'file',
+          'name': 'legacy.pdf',
+          'data': legacyPdfB64,
+        },
+      ],
+    });
+    legacyDb.close();
+    final migratedLib = Library();
+    await migratedLib.open(directory: legacyDir);
+    final migratedNote = migratedLib.notes.firstWhere(
+      (x) => x.id == 'legacy-note-1',
+    );
+    final migratedRaw = (await migratedLib.db.query(
+      "SELECT payload FROM records WHERE id='legacy-note-1'",
+    )).single;
+    check(
+      migratedLib.schemaVersion == 2 &&
+          File('$legacyDir/folio.sqlite.bak-v0').existsSync() &&
+          migratedNote.blocks.first['data'] == legacyPdfB64 &&
+          !migratedRaw.contains(legacyPdfB64),
+      'Legacy v0 database backs up and migrates inline attachments without data loss',
+    );
+    migratedLib.dispose();
+
+    // --- Stage 2: First-line title, copy, recent notes, system folders, folder move/reorder, per-folder sort, bulk ops ---
+    final stage2Dir = '$path/stage2-unit';
+    final s2 = Library();
+    await s2.open(directory: stage2Dir);
+    final firstLineNote = s2.create();
+    firstLineNote.blocks = [
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'Auto title from first line\nBody preview line',
+        'marks': <dynamic>[],
+      },
+    ];
+    check(
+      firstLineNote.effectiveTitle == 'Auto title from first line' &&
+          firstLineNote.previewText == 'Body preview line',
+      'Empty-title note derives its title from the first line',
+    );
+
+    final fAlpha = Folder(id: uid(), name: 'Alpha', order: 1);
+    final fBeta = Folder(id: uid(), name: 'Beta', order: 2);
+    s2.folders.addAll([fAlpha, fBeta]);
+    await s2.folderSave(fAlpha);
+    await s2.folderSave(fBeta);
+    final movedChild = await s2.moveFolder(fBeta, newParentId: fAlpha.id);
+    final blockedCycle = await s2.moveFolder(fAlpha, newParentId: fBeta.id);
+    check(
+      movedChild && fBeta.parent == fAlpha.id && !blockedCycle,
+      'Folders support reparenting and prevent cyclic nesting',
+    );
+    await s2.moveFolder(fBeta, newParentId: null);
+    final reordered = await s2.reorderFolder(fBeta, -1);
+    final rootOrder = s2
+        .childFolders(null)
+        .where((f) => f.id != 'notes')
+        .map((f) => f.id)
+        .toList();
+    check(
+      reordered && rootOrder.first == fBeta.id,
+      'Sibling folders can be reordered persistently',
+    );
+
+    final qNote = s2.create(SystemFolders.quickNotes);
+    final iNote = s2.create(SystemFolders.imported);
+    final mNote = s2.create(SystemFolders.mathNotes);
+    check(
+      !s2.hasCallRecordings &&
+          s2.visible(SystemFolders.quickNotes, '').single.id == qNote.id &&
+          s2.visible(SystemFolders.imported, '').single.id == iNote.id &&
+          s2.visible(SystemFolders.mathNotes, '').single.id == mNote.id,
+      'System folders isolate Quick, Imported and Math notes; Call Recordings stays hidden when empty',
+    );
+    final callNote = s2.create(SystemFolders.callRecordings);
+    check(
+      s2.hasCallRecordings &&
+          s2.visible(SystemFolders.callRecordings, '').single.id == callNote.id,
+      'Call Recordings system folder appears automatically when recordings exist',
+    );
+
+    final nA = s2.create(fAlpha.id)..title = 'Zebra';
+    nA.created = 1000;
+    nA.updated = 2000;
+    s2.changed(nA);
+    final nB = s2.create(fAlpha.id)..title = 'Apple';
+    nB.created = 3000;
+    nB.updated = 1000;
+    s2.changed(nB);
+    await s2.setSortForView(fAlpha.id, by: 'title', asc: true);
+    final ascTitles = s2.visible(fAlpha.id, '').map((x) => x.title).toList();
+    await s2.setSortForView(fAlpha.id, by: 'title', asc: false);
+    final descTitles = s2.visible(fAlpha.id, '').map((x) => x.title).toList();
+    check(
+      ascTitles.first == 'Apple' && descTitles.first == 'Zebra',
+      'Per-folder sorting supports ascending and descending order independently',
+    );
+
+    final copied = s2.copyNote(nA, targetFolder: fBeta.id);
+    check(
+      copied.id != nA.id &&
+          copied.folder == fBeta.id &&
+          copied.title == 'Zebra',
+      'Copying a note creates an independent note in the target folder',
+    );
+    s2.bulkPin([nA, nB], true);
+    s2.bulkMove([nA, nB], fBeta.id);
+    check(
+      nA.pinned && nB.pinned && nA.folder == fBeta.id && nB.folder == fBeta.id,
+      'Bulk pin and bulk move update multiple notes at once',
+    );
+    s2.bulkTrash([nA, nB]);
+    check(
+      s2.visible(SystemFolders.deleted, '').length == 2,
+      'Bulk delete moves all selected notes to Recently Deleted',
+    );
+    s2.bulkRestore([nA, nB]);
+    check(
+      s2.visible(SystemFolders.deleted, '').isEmpty,
+      'Bulk restore recovers all selected notes',
+    );
+    s2.markOpened(copied);
+    await s2.flush();
+    s2.dispose();
+    final s2Reopened = Library();
+    await s2Reopened.open(directory: stage2Dir);
+    check(
+      s2Reopened.visible(SystemFolders.recent, '').first.id == copied.id &&
+          s2Reopened.effectiveSort(fAlpha.id).by == 'title' &&
+          s2Reopened.effectiveSort(fAlpha.id).asc == false,
+      'Recently opened order and per-folder sort settings survive reopening',
+    );
+    s2Reopened.dispose();
+    final marks = MarkController('hello world', []);
+    marks.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
+    marks.format('bold');
+    check(
+      marks.marks.single['s'] == 'bold',
+      'Selected text receives bold formatting',
+    );
+    marks.value = const TextEditingValue(
+      text: 'hello brave world',
+      selection: TextSelection.collapsed(offset: 12),
+    );
+    check(
+      marks.marks.single['b'] == 5,
+      'Formatting remains attached through text insertion',
+    );
+    marks.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
+    marks.format('bold');
+    check(marks.marks.isEmpty, 'Formatting can be toggled off');
+    marks.dispose();
+    final blank = MarkController('', []);
+    blank.selection = const TextSelection.collapsed(offset: 0);
+    blank.format('bold');
+    blank.value = const TextEditingValue(
+      text: 'Привет',
+      selection: TextSelection.collapsed(offset: 6),
+    );
+    check(
+      blank.marks.any((m) => m['s'] == 'bold' && m['a'] == 0 && m['b'] == 6),
+      'Formatting selected before typing applies to Cyrillic input',
+    );
+    blank.value = const TextEditingValue(
+      text: 'Привет!',
+      selection: TextSelection.collapsed(offset: 7),
+    );
+    check(
+      blank.marks.any((m) => m['s'] == 'bold' && m['b'] == 7),
+      'Typing at the end of a formatted range retains its style',
+    );
+    blank.dispose();
+    final toggle = MarkController('bold', [
+      {'a': 0, 'b': 4, 's': 'bold'},
+    ]);
+    toggle.selection = const TextSelection.collapsed(offset: 4);
+    toggle.format('bold');
+    toggle.value = const TextEditingValue(
+      text: 'bold plain',
+      selection: TextSelection.collapsed(offset: 10),
+    );
+    check(
+      toggle.marks.every((m) => m['b'] <= 4),
+      'Turning bold off at the caret leaves subsequent text unformatted',
+    );
+    toggle.dispose();
+
+    // --- Stage 3 user-feedback checks: toggle formatting ON/OFF at caret & on selection, heading toggle, tag colors ---
+    final liveFmt = MarkController('Start ', []);
+    liveFmt.selection = const TextSelection.collapsed(offset: 6);
+    liveFmt.format('bold');
+    liveFmt.restoreSelectionPreservingPending(
+      const TextSelection.collapsed(offset: 6),
+    );
+    check(
+      liveFmt.activeStyles().contains('bold'),
+      'Enabling bold at caret preserves pending style across selection restore',
+    );
+    liveFmt.value = const TextEditingValue(
+      text: 'Start bold',
+      selection: TextSelection.collapsed(offset: 10),
+    );
+    liveFmt.format('bold');
+    liveFmt.restoreSelectionPreservingPending(
+      const TextSelection.collapsed(offset: 10),
+    );
+    check(
+      !liveFmt.activeStyles().contains('bold'),
+      'Clicking bold again at caret turns bold off for subsequent typing',
+    );
+    liveFmt.value = const TextEditingValue(
+      text: 'Start bold plain',
+      selection: TextSelection.collapsed(offset: 16),
+    );
+    check(
+      liveFmt.marks.any(
+            (m) => m['s'] == 'bold' && m['a'] == 6 && m['b'] == 10,
+          ) &&
+          liveFmt.marks.every((m) => (m['b'] as int) <= 10),
+      'Subsequent text after toggling bold off stays plain while earlier text stays bold',
+    );
+    liveFmt.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
+    liveFmt.format('heading');
+    check(
+      liveFmt.marks.any((m) => m['s'] == 'heading'),
+      'Heading style applies to selection',
+    );
+    liveFmt.format('heading');
+    check(
+      !liveFmt.marks.any((m) => m['s'] == 'heading'),
+      'Clicking heading again toggles heading off back to normal text',
+    );
+    liveFmt.dispose();
+
+    check(
+      TagColors.accentFor('#ideas', dark: false) !=
+          TagColors.accentFor('#личное', dark: false),
+      'Different tags receive distinct deterministic pill colors',
+    );
+
+    // --- Stage 3 unit checks: 5 highlights, fonts/sizes/colors, clear, paste modes, typography, spellcheck, sections ---
+    final rich = MarkController('Sample formatted paragraph', []);
+    rich.selection = const TextSelection(baseOffset: 0, extentOffset: 6);
+    rich.format('hl:pink');
+    check(
+      rich.marks.any((m) => m['s'] == 'hl:pink'),
+      'Pink highlight mark applies to selection',
+    );
+    rich.format('hl:blue');
+    check(
+      rich.marks.any((m) => m['s'] == 'hl:blue') &&
+          !rich.marks.any((m) => m['s'] == 'hl:pink'),
+      'Switching highlight color replaces previous highlight cleanly',
+    );
+    rich.format('font:Georgia');
+    rich.format('size:20');
+    rich.format('color:blue');
+    check(
+      rich.marks.any((m) => m['s'] == 'font:Georgia') &&
+          rich.marks.any((m) => m['s'] == 'size:20') &&
+          rich.marks.any((m) => m['s'] == 'color:blue'),
+      'Font family, font size and text color marks apply to selection',
+    );
+    rich.clearFormatting();
+    check(
+      rich.marks.isEmpty,
+      'Clear formatting removes all marks in selection',
+    );
+    // Paste modes: plain, original (HTML), match current style
+    rich.value = const TextEditingValue(
+      text: 'BoldWord',
+      selection: TextSelection(baseOffset: 0, extentOffset: 8),
+    );
+    rich.format('bold');
+    rich.selection = const TextSelection.collapsed(offset: 4);
+    rich.insertTextWithMode('Plain');
+    check(
+      rich.text == 'BoldPlainWord' &&
+          !rich.marks.any(
+            (m) => m['s'] == 'bold' && (m['a'] as int) <= 4 && (m['b'] as int) >= 9,
+          ),
+      'Paste without formatting strips inline styles on inserted text',
+    );
+    final htmlRoundTrip = RichClipboard.parseHtml(
+      RichClipboard.toHtml('Hello', [
+        {'a': 0, 'b': 5, 's': 'italic'},
+      ]),
+    );
+    check(
+      htmlRoundTrip.text == 'Hello' &&
+          htmlRoundTrip.marks.any((m) => m['s'] == 'italic'),
+      'Rich HTML clipboard round-trip preserves formatting marks',
+    );
+    rich.selection = const TextSelection.collapsed(offset: 2);
+    rich.insertTextWithMode('X', matchCurrentStyle: true);
+    check(
+      rich.marks.any(
+        (m) => m['s'] == 'bold' && (m['a'] as int) <= 2 && (m['b'] as int) >= 3,
+      ),
+      'Paste matching style inherits active formatting at caret',
+    );
+    rich.dispose();
+
+    final typoDash = TextTransforms.apply(
+      'Hello -- ',
+      9,
+      typography: true,
+      autoCorrect: true,
+      ru: false,
+    );
+    final typoEllipsis = TextTransforms.apply(
+      'Wait...',
+      7,
+      typography: true,
+      autoCorrect: true,
+      ru: false,
+    );
+    final typoAutoEn = TextTransforms.apply(
+      'teh ',
+      4,
+      typography: true,
+      autoCorrect: true,
+      ru: false,
+    );
+    final typoAutoRu = TextTransforms.apply(
+      'привте ',
+      7,
+      typography: true,
+      autoCorrect: true,
+      ru: true,
+    );
+    check(
+      typoDash?.text == 'Hello — ' &&
+          typoEllipsis?.text == 'Wait…' &&
+          typoAutoEn?.text == 'the ' &&
+          typoAutoRu?.text == 'привет ',
+      'Typographic replacements and EN/RU auto-correction work deterministically',
+    );
+
+    final spellRes = await Native.spellCheck('This is a wrngword test', lang: 'en-US');
+    await lib.addDictionaryWord('wrngword');
+    final spellAfterDict = await Native.spellCheck(
+      'This is a wrngword test',
+      lang: 'en-US',
+      dictionary: lib.customDictionary,
+    );
+    check(
+      spellAfterDict.every((i) => i['word'] != 'wrngword') &&
+          spellRes.length >= spellAfterDict.length,
+      'Windows SpellCheck API responds and respects custom dictionary words',
+    );
+    await lib.removeDictionaryWord('wrngword');
+
+    final secBlocks = <Map<String, dynamic>>[
+      {
+        'id': 'h1',
+        'type': 'text',
+        'text': 'Main Section',
+        'marks': [
+          {'a': 0, 'b': 12, 's': 'heading'},
+        ],
+        'collapsed': false,
+      },
+      {
+        'id': 'h2',
+        'type': 'text',
+        'text': 'Sub Section',
+        'marks': [
+          {'a': 0, 'b': 11, 's': 'subheading'},
+        ],
+        'collapsed': true,
+      },
+      {'id': 'p1', 'type': 'text', 'text': 'Nested body', 'marks': <dynamic>[]},
+      {
+        'id': 'h1b',
+        'type': 'text',
+        'text': 'Next Main Section',
+        'marks': [
+          {'a': 0, 'b': 17, 's': 'heading'},
+        ],
+      },
+    ];
+    final subCollapsed = SectionTree.compute(secBlocks);
+    secBlocks[0]['collapsed'] = true;
+    final topCollapsed = SectionTree.compute(secBlocks);
+    check(
+      subCollapsed.hiddenIds.contains('p1') &&
+          !subCollapsed.hiddenIds.contains('h2') &&
+          topCollapsed.hiddenIds.contains('h2') &&
+          topCollapsed.hiddenIds.contains('p1') &&
+          !topCollapsed.hiddenIds.contains('h1b'),
+      'Collapsible section tree supports nested headings and subheadings',
+    );
+    await lib.db.execute(
+      "CREATE TRIGGER test_write_failure BEFORE INSERT ON records BEGIN SELECT RAISE(FAIL,'Simulated write failure'); END",
+    );
+    lib.changed(note);
+    await lib.flush();
+    check(
+      lib.saveFailed && !lib.saving && lib.status.isNotEmpty,
+      'A failed SQLite write is surfaced instead of reporting saved',
+    );
+    await lib.db.execute('DROP TRIGGER test_write_failure');
+    await lib.retrySaving();
+    check(
+      !lib.saveFailed && lib.status.isEmpty && !lib.saving,
+      'Retry saving persists the current library after a failed write',
+    );
+    lib.trash(note);
+    check(
+      lib.visible('all', '').isEmpty &&
+          lib.visible('deleted', '').single.id == note.id,
+      'Deleted notes leave the library and enter recovery',
+    );
+    lib.restore(note);
+    check(
+      lib.visible('deleted', '').isEmpty && lib.visible('all', '').length == 1,
+      'Restore returns a deleted note',
+    );
+    final remote = Note.from(note.json());
+    remote.updated = note.updated + 100;
+    remote.title = 'Merged edit';
+    await lib.merge({
+      'format': 'folio',
+      'version': 1,
+      'notes': [remote.json()],
+      'folders': [],
+    });
+    check(
+      lib.notes.single.title == 'Merged edit',
+      'A newer synchronized edit merges',
+    );
+    final older = Note.from(note.json());
+    older.updated = 1;
+    older.title = 'Outdated';
+    await lib.merge({
+      'format': 'folio',
+      'version': 1,
+      'notes': [older.json()],
+      'folders': [],
+    });
+    check(
+      lib.notes.single.title == 'Merged edit',
+      'An older synchronized edit cannot overwrite a newer one',
+    );
+    await lib.removeFolder(smart);
+    check(
+      lib.notes.length == 1 && !lib.notes.single.purged,
+      'Removing a smart folder preserves notes',
+    );
+    await lib.removeFolder(parent);
+    check(
+      lib.notes.single.folder == 'notes' && child.removed,
+      'Removing a parent moves notes and removes nested folders',
+    );
+    final disposable = lib.create();
+    lib.trash(disposable);
+    await lib.purge(disposable);
+    check(
+      lib.visible('all', '').length == 1 && lib.visible('deleted', '').isEmpty,
+      'Permanent deletion retains only a synchronization tombstone',
+    );
+    bool rejected = false;
+    try {
+      await lib.merge({'format': 'wrong'});
+    } catch (_) {
+      rejected = true;
+    }
+    check(rejected, 'Invalid backup is rejected before changing the library');
+    final availability = await Native.call('authAvailability');
+    check(
+      availability is int && availability >= 0,
+      'Windows Hello availability API responds (status $availability)',
+    );
+    final cipher = await Native.protect('Secret text and attachment bytes');
+    check(
+      !cipher.contains('Secret text'),
+      'Native protection returns an encrypted payload',
+    );
+    final secret = Note(id: uid(), locked: true, cipher: cipher);
+    lib.notes.add(secret);
+    secret.pinned = true;
+    lib.changed(secret);
+    await lib.flush();
+    lib.trash(secret);
+    await lib.flush();
+    final secretRecord = jsonDecode(
+      (await lib.db.query(
+        "SELECT payload FROM records WHERE id='${secret.id}'",
+      )).single,
+    );
+    check(
+      secretRecord['cipher'] == cipher &&
+          (secretRecord['blocks'] as List).isEmpty,
+      'Locked-note metadata changes preserve the encrypted content',
+    );
+    check(
+      !jsonEncode(lib.bundle()).contains(cipher),
+      'Protected notes stay out of synchronization bundles',
+    );
+    await lib.purge(secret);
+    final expiry = Library();
+    await expiry.open(directory: '$path/expiry');
+    final expired = expiry.create();
+    expired.deleted = DateTime.now()
+        .subtract(const Duration(days: 31))
+        .millisecondsSinceEpoch;
+    expiry.changed(expired);
+    await expiry.flush();
+    expiry.dispose();
+    final expiryRead = Library();
+    await expiryRead.open(directory: '$path/expiry');
+    check(
+      expiryRead.notes.single.purged &&
+          expiryRead.visible('deleted', '').isEmpty,
+      'Notes older than 30 days expire on reopening',
+    );
+    expiryRead.dispose();
+    bool insecure = false;
+    try {
+      await lib.sync('http://example.test/notes', 'user', 'password');
+    } catch (_) {
+      insecure = true;
+    }
+    check(
+      insecure && !lib.syncing,
+      'Sync rejects an insecure endpoint without changing notes',
+    );
+    final n = lib.notes.firstWhere((n) => !n.purged);
+    n.title = 'A quieter kind of workspace';
+    lib.changed(n);
+    await lib.flush();
+    runApp(app.Folio(lib: lib));
+    final uiController = LiveWidgetController(WidgetsBinding.instance);
+    await uiController.pump(const Duration(milliseconds: 500));
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      find.byType(NoteEditor).evaluate().isNotEmpty,
+      'Selecting a note opens the real editor',
+    );
+    final editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    editor.title.text = 'Edited through the interface';
+    final titleField = uiController.widget<TextField>(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.controller == editor.title,
+      ),
+    );
+    titleField.onChanged!(editor.title.text);
+    final body = n.blocks.first;
+    final ctrl = editor.controller(body);
+    ctrl.selection = const TextSelection(baseOffset: 0, extentOffset: 7);
+    editor.active = ctrl;
+    editor.activeId = body['id'];
+    editor.format('heading');
+    check(
+      body['marks'].any((m) => m['s'] == 'heading'),
+      'Heading formatting updates the saved document',
+    );
+    editor.format('italic');
+    editor.format('underline');
+    editor.format('highlight');
+    await lib.flush();
+    check(
+      body['marks'].length == 4 && lib.status.isEmpty,
+      'Italic, underline and highlight persist without save errors',
+    );
+    await uiController.tap(find.byType(Checkbox).first);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks[1]['done'] == true,
+      'Interactive checkbox toggles through pointer input',
+    );
+    editor.add('check');
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.where((b) => b['type'] == 'check').length == 2,
+      'Checklist toolbar adds an editable task',
+    );
+    editor.add('table');
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.where((b) => b['type'] == 'table').length == 2,
+      'Table toolbar adds an editable table',
+    );
+    await uiController.tap(find.text('Row').first);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      (n.blocks[2]['cells'] as List).length == 3,
+      'Table row control changes the document',
+    );
+    await uiController.tap(find.text('Column').first);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      (n.blocks[2]['cells'] as List).every((r) => (r as List).length == 3),
+      'Table column control changes every row',
+    );
+    final cell = uiController.widget<TextFormField>(
+      find.byKey(ValueKey('${n.blocks[2]['id']}-1-1')),
+    );
+    cell.onChanged!('Проверено / Verified');
+    await lib.flush();
+    final cellRead = Library();
+    await cellRead.open(directory: path);
+    check(
+      cellRead.notes.firstWhere((x) => x.id == n.id).blocks[2]['cells'][1][1] ==
+          'Проверено / Verified',
+      'Edited table cells persist after reopening SQLite',
+    );
+    cellRead.dispose();
+    editor.add('text');
+    await uiController.pump(const Duration(milliseconds: 150));
+    final newText = n.blocks.last;
+    final newController = editor.controller(newText);
+    newController.value = const TextEditingValue(
+      text: 'Undo this edit',
+      selection: TextSelection.collapsed(offset: 14),
+    );
+    editor.undo();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.last['text'] == '',
+      'Undo restores the document before typing',
+    );
+    editor.redo();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.last['text'] == 'Undo this edit',
+      'Redo restores the typed document',
+    );
+    final restored = n.blocks.last;
+    editor.active = editor.controller(restored);
+    editor.activeId = restored['id'];
+    editor.listStyle('bullet');
+    editor.indent(1);
+    check(
+      restored['list'] == 'bullet' && restored['indent'] == 1,
+      'Bulleted paragraphs and indentation update the document',
+    );
+    editor.continueList(restored, 'First\nSecond');
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.last['text'] == 'Second' && n.blocks.last['list'] == 'bullet',
+      'Return continues an editable list paragraph',
+    );
+    await uiController.tap(find.text('Aa'));
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      find.text('Formatting').evaluate().isNotEmpty,
+      'Aa opens the Notes formatting panel',
+    );
+    // --- Stage 3 UI checks: focus & selection preservation, 5 highlights, quote, divider, align, RTL, collapsible sections ---
+    final liveBody = n.blocks.first;
+    final liveCtrl = editor.controller(liveBody);
+    final bodyFocus = editor.focus(liveBody['id']);
+    bodyFocus.requestFocus();
+    await uiController.pump(const Duration(milliseconds: 100));
+    liveCtrl.selection = const TextSelection(baseOffset: 0, extentOffset: 7);
+    editor.active = liveCtrl;
+    editor.activeId = liveBody['id'];
+    await uiController.tap(find.byKey(const ValueKey('btn-hl:purple')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      bodyFocus.hasFocus &&
+          liveCtrl.selection.start == 0 &&
+          liveCtrl.selection.end == 7 &&
+          (liveBody['marks'] as List).any((m) => m['s'] == 'hl:purple'),
+      'Formatting panel preserves editor focus and selection while applying 5-color highlights',
+    );
+    await uiController.tap(find.byKey(const ValueKey('btn-quote')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      liveBody['quote'] == true &&
+          find.byKey(ValueKey('quote-${liveBody['id']}')).evaluate().isNotEmpty,
+      'Block quote style renders and persists on active paragraph',
+    );
+    editor.setAlignment('center');
+    editor.toggleDirection();
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      liveBody['align'] == 'center' && liveBody['dir'] == 'rtl',
+      'Paragraph alignment and text direction update and persist',
+    );
+    editor.setAlignment('left');
+    editor.toggleDirection();
+    await uiController.tap(find.byKey(const ValueKey('btn-divider')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      n.blocks.any((b) => b['type'] == 'divider'),
+      'Divider line block inserts cleanly via formatting panel',
+    );
+    await screenshot('$path/../stage3-formatting.png');
+    // Test collapsible heading hover-reveal chevron in real UI + persistence across reopen
+    final headingHover = find.byKey(ValueKey('heading-hover-${liveBody['id']}'));
+    final collapseBtn = find.byKey(ValueKey('collapse-${liveBody['id']}'));
+    final beforeHoverDx = uiController.getTopLeft(
+      find.byKey(ValueKey('quote-${liveBody['id']}')),
+    ).dx;
+    final hoverGesture = await uiController.createGesture(
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    await hoverGesture.addPointer(location: Offset.zero);
+    await uiController.pump();
+    await hoverGesture.moveTo(uiController.getCenter(headingHover));
+    await uiController.pump(const Duration(milliseconds: 220));
+    final afterHoverDx = uiController.getTopLeft(
+      find.byKey(ValueKey('quote-${liveBody['id']}')),
+    ).dx;
+    check(
+      collapseBtn.evaluate().isNotEmpty && afterHoverDx > beforeHoverDx + 10,
+      'Heading stays flush-left normally and reveals collapse chevron on hover',
+    );
+    await uiController.tap(collapseBtn);
+    await uiController.pump(const Duration(milliseconds: 150));
+    await hoverGesture.moveTo(const Offset(5, 5));
+    await hoverGesture.removePointer();
+    await lib.flush();
+    final collapseRead = Library();
+    await collapseRead.open(directory: path);
+    final persistedHeading = collapseRead.notes
+        .firstWhere((x) => x.id == n.id)
+        .blocks
+        .firstWhere((b) => b['id'] == liveBody['id']);
+    check(
+      liveBody['collapsed'] == true &&
+          persistedHeading['collapsed'] == true &&
+          find.textContaining('hidden items').evaluate().isEmpty &&
+          find.byType(Checkbox).evaluate().isEmpty &&
+          n.plain.contains('Проверено / Verified'),
+      'Collapsed section hides children without clutter text and persists across reopen',
+    );
+    collapseRead.dispose();
+    // Expand back so subsequent checks (Checkbox, Drawing, Image) remain visible!
+    await uiController.tap(collapseBtn);
+    await uiController.pump(const Duration(milliseconds: 150));
+    // Verify heading applies on FIRST click on a blank trailing line of a multi-line block
+    final firstClickBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Intro line\n',
+      'marks': <dynamic>[],
+    };
+    n.blocks.add(firstClickBlk);
+    editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 150));
+    final fcCtrl = editor.controller(firstClickBlk);
+    fcCtrl.selection = const TextSelection.collapsed(offset: 11);
+    editor.active = fcCtrl;
+    editor.activeId = firstClickBlk['id'] as String;
+    editor.format('heading');
+    await uiController.pump(const Duration(milliseconds: 150));
+    final splitHeadingCtrl = editor.active!;
+    check(
+      splitHeadingCtrl.activeStyles().contains('heading'),
+      'Heading activates on the very first click even on a new blank line',
+    );
+    splitHeadingCtrl.value = const TextEditingValue(
+      text: 'Instant Heading',
+      selection: TextSelection.collapsed(offset: 15),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
+    final splitHeadingBlk = editor.activeBlock!;
+    check(
+      (splitHeadingBlk['marks'] as List).any((m) => m['s'] == 'heading'),
+      'Typing immediately after first heading click produces heading text',
+    );
+    // Clean up temporary first-click heading blocks
+    n.blocks.remove(splitHeadingBlk);
+    n.blocks.remove(firstClickBlk);
+    editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 150));
+    // Verify multi-line heading block splits & collapses text beneath it cleanly!
+    final mlHeading = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Multi-line Heading\nHidden detail line',
+      'marks': [
+        {'a': 0, 'b': 18, 's': 'heading'},
+      ],
+    };
+    n.blocks.add(mlHeading);
+    editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 150));
+    editor.toggleCollapse(mlHeading);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final mlTree = SectionTree.compute(n.blocks);
+    final mlIdx = n.blocks.indexOf(mlHeading);
+    final splitChild = mlIdx >= 0 && mlIdx + 1 < n.blocks.length
+        ? n.blocks[mlIdx + 1]
+        : null;
+    check(
+      mlHeading['text'] == 'Multi-line Heading' &&
+          splitChild != null &&
+          splitChild['text'] == 'Hidden detail line' &&
+          mlTree.hiddenIds.contains(splitChild['id']),
+      'Collapsing a multi-line heading splits and hides text below the heading',
+    );
+    // Clean up temporary test blocks
+    n.blocks.remove(splitChild);
+    n.blocks.remove(mlHeading);
+    editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      find.byKey(const ValueKey('sidebar-tag-#ideas')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('sidebar-tag-#личное')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('editor-tag-#ideas')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('editor-tag-#личное')).evaluate().isNotEmpty &&
+          uiController.getTopLeft(find.byKey(const ValueKey('editor-tag-input'))).dx <
+              uiController.getTopLeft(find.byKey(const ValueKey('editor-tag-#ideas'))).dx,
+      'Sidebar and editor render multi-color oval tags with tag input anchored on the left',
+    );
+    await uiController.tap(find.byTooltip('Close formatting'));
+    await uiController.pump(const Duration(milliseconds: 300));
+    // Draw with actual pointer gestures inside the dialog.
+    final drawing = n.blocks.firstWhere((b) => b['type'] == 'drawing');
+    final draw = editor.draw(drawing);
+    await uiController.pump(const Duration(milliseconds: 200));
+    final canvas = find.descendant(
+      of: find.byType(InkSheet),
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is InkPainter,
+      ),
+    );
+    await uiController.drag(canvas, const Offset(100, 50));
+    await uiController.tap(find.text('Done').last);
+    await draw;
+    check(
+      (drawing['strokes'] as List).length == 2,
+      'Drawing dialog records pointer strokes',
+    );
+    final recorder = ui.PictureRecorder();
+    final imageCanvas = Canvas(recorder);
+    imageCanvas.drawRect(
+      const Rect.fromLTWH(0, 0, 160, 100),
+      Paint()..color = const Color(0xff9fceeb),
+    );
+    imageCanvas.drawCircle(
+      const Offset(115, 28),
+      16,
+      Paint()..color = const Color(0xffffd60a),
+    );
+    final image = await recorder.endRecording().toImage(160, 100);
+    final imageBytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    final imageBlock = <String, dynamic>{
+      'id': uid(),
+      'type': 'file',
+      'name': 'attachment-test.png',
+      'data': base64Encode(imageBytes!.buffer.asUint8List()),
+    };
+    n.blocks.add(imageBlock);
+    editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 200));
+    final imageWidget = find.descendant(
+      of: find.byKey(ValueKey(imageBlock['id'])),
+      matching: find.byType(Image),
+    );
+    await uiController.ensureVisible(imageWidget);
+    await uiController.pump(const Duration(milliseconds: 150));
+    await uiController.tap(imageWidget);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byType(InteractiveViewer).evaluate().isNotEmpty,
+      'An image attachment opens the native zoomable preview',
+    );
+    await uiController.tap(find.byIcon(Icons.close).last);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byType(InteractiveViewer).evaluate().isEmpty,
+      'Image preview closes back to the editor',
+    );
+    await lib.flush();
+    await uiController.pump(const Duration(milliseconds: 350));
+    await screenshot('$path/../editor.png');
+    // --- Stage 1: Windows UI shell, resizable panes, accents, toolbar, fullscreen, multi-window ---
+    check(
+      find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty,
+      'Resizable split-pane dividers render in desktop layout',
+    );
+    final initialSidebarW = lib.sidebarWidth;
+    await uiController.drag(
+      find.byKey(const ValueKey('sidebar-divider')),
+      const Offset(42, 0),
+    );
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      lib.sidebarWidth > initialSidebarW + 20,
+      'Dragging sidebar divider resizes the navigation pane',
+    );
+    await lib.flush();
+    final layoutRead = Library();
+    await layoutRead.open(directory: path);
+    check(
+      (layoutRead.sidebarWidth - lib.sidebarWidth).abs() < 1.5,
+      'Resized panel width persists across reopening',
+    );
+    layoutRead.dispose();
+    await lib.resetLayout();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      lib.sidebarWidth == Library.defaultSidebarWidth &&
+          lib.listWidth == Library.defaultListWidth,
+      'Reset layout restores default panel widths',
+    );
+    await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      !lib.showFolders,
+      'Sidebar toggle hides the folder navigation pane',
+    );
+    await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      lib.showFolders,
+      'Sidebar toggle restores the folder navigation pane',
+    );
+    await lib.preference('accent', 'blue');
+    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.pump(const Duration(milliseconds: 300));
+    final accentCheck = Library();
+    await accentCheck.open(directory: path);
+    check(
+      accentCheck.accent == 'blue' &&
+          FolioTheme.resolveAccent(accentCheck.accent).id == 'blue',
+      'Custom accent color persists in settings',
+    );
+    accentCheck.dispose();
+    await screenshot('$path/../accent-cobalt.png');
+    await lib.preference('accent', 'amber');
+    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.pump(const Duration(milliseconds: 300));
+    await uiController.tap(find.byTooltip('Customize toolbar'));
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.text('Customize Toolbar').evaluate().isNotEmpty,
+      'Customize toolbar dialog opens from the editor toolbar',
+    );
+    await screenshot('$path/../customize-toolbar.png');
+    await uiController.tap(find.text('Cancel').last);
+    await uiController.pump(const Duration(milliseconds: 200));
+    await lib.setToolbarItems([...Library.defaultToolbarIds, 'popout']);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      lib.toolbarItems.contains('popout'),
+      'Customized toolbar order and visibility persist',
+    );
+    await lib.setToolbarItems(Library.defaultToolbarIds);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final winInfo = await Native.getWindowInfo();
+    check(
+      winInfo != null &&
+          (winInfo['dpi'] as num) >= 96 &&
+          (winInfo['monitorCount'] as num) >= 1,
+      'Windows host reports DPI and multi-monitor metadata',
+    );
+    await Native.saveWindowState();
+    check(
+      File('$path/window-state.json').existsSync(),
+      'Window position and dimensions persist to window-state.json',
+    );
+    final fsOn = await Native.toggleFullscreen(enabled: true);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final fsInfoOn = await Native.getWindowInfo();
+    check(
+      fsOn && fsInfoOn?['fullscreen'] == true,
+      'Fullscreen mode activates cleanly via native host',
+    );
+    final fsOff = await Native.toggleFullscreen(enabled: false);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final fsInfoOff = await Native.getWindowInfo();
+    check(
+      !fsOff && fsInfoOff?['fullscreen'] == false,
+      'Fullscreen mode exits and restores previous bounds',
+    );
+    final openCount = await Native.openNoteWindow(n.id, title: n.title);
+    await uiController.pump(const Duration(milliseconds: 600));
+    final openCountDup = await Native.openNoteWindow(n.id, title: n.title);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      openCount == 2 && openCountDup == 2,
+      'Opening a note launches a secondary native window without duplicates',
+    );
+    final closedSecondary = await Native.closeNoteWindow(n.id);
+    await uiController.pump(const Duration(milliseconds: 400));
+    final afterCloseInfo = await Native.getWindowInfo();
+    check(
+      closedSecondary && afterCloseInfo?['windowCount'] == 1,
+      'Secondary note window closes cleanly while keeping main window alive',
+    );
+    // --- Stage 2 UI checks: system folders, multi-select bar, full date groups ---
+    check(
+      find.text('Quick Notes').evaluate().isNotEmpty &&
+          find.text('Recently Opened').evaluate().isNotEmpty &&
+          find.text('Imported Notes').evaluate().isNotEmpty &&
+          find.text('Math Notes').evaluate().isNotEmpty &&
+          find.text('Call Recordings').evaluate().isEmpty,
+      'Sidebar displays all required system folders and hides empty Call Recordings',
+    );
+    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
+      'Multi-select mode shows the bulk operations bar when notes are selected',
+    );
+    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    final nowDt = DateTime.now();
+    final old30 = lib.create()
+      ..title = 'Two weeks ago'
+      ..updated = nowDt.subtract(const Duration(days: 15)).millisecondsSinceEpoch;
+    final oldYear = lib.create()
+      ..title = 'Last year archive'
+      ..updated = DateTime(nowDt.year - 1, 6, 10).millisecondsSinceEpoch;
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.text('Previous 30 Days').evaluate().isNotEmpty &&
+          find.text('${nowDt.year - 1}').evaluate().isNotEmpty,
+      'Note list renders full date groups including Previous 30 Days and Years',
+    );
+    await screenshot('$path/../stage2-groups.png');
+    await lib.purge(old30);
+    await lib.purge(oldYear);
+    await uiController.pump(const Duration(milliseconds: 150));
+    // --- Stage 4: Lists, checklists, and interactive tables ---
+    final numBlocks = <Map<String, dynamic>>[
+      {'id': 'n1', 'type': 'text', 'text': 'One', 'list': 'number', 'indent': 0},
+      {'id': 'n2', 'type': 'text', 'text': 'Sub A', 'list': 'number', 'indent': 1},
+      {'id': 'n3', 'type': 'text', 'text': 'Sub B', 'list': 'number', 'indent': 1},
+      {'id': 'n4', 'type': 'text', 'text': 'Two', 'list': 'number', 'indent': 0},
+      {'id': 'brk', 'type': 'text', 'text': 'Break'},
+      {'id': 'n5', 'type': 'text', 'text': 'Fresh 1', 'list': 'number', 'indent': 0},
+    ];
+    check(
+      ListUtils.numberFor(numBlocks, 0) == 1 &&
+          ListUtils.numberFor(numBlocks, 1) == 1 &&
+          ListUtils.numberFor(numBlocks, 2) == 2 &&
+          ListUtils.numberFor(numBlocks, 3) == 2 &&
+          ListUtils.numberFor(numBlocks, 5) == 1 &&
+          ListUtils.bulletGlyph(0) == '•' &&
+          ListUtils.bulletGlyph(1) == '◦' &&
+          ListUtils.bulletGlyph(2) == '▪',
+      'Multi-level list numbering and bullet glyphs compute independently per level',
+    );
+    final movedIdx = ListUtils.moveBlock(numBlocks, 2, -1);
+    check(
+      movedIdx == 1 && numBlocks[1]['id'] == 'n3',
+      'ListUtils.moveBlock reorders items cleanly within bounds',
+    );
+    final chkBlocks = <Map<String, dynamic>>[
+      {'id': 'c1', 'type': 'check', 'text': 'Task A', 'done': true, 'indent': 0},
+      {'id': 'c2', 'type': 'check', 'text': 'Sub A1', 'done': false, 'indent': 1},
+      {'id': 'c3', 'type': 'check', 'text': 'Task B', 'done': false, 'indent': 0},
+    ];
+    final sortedChanged = ChecklistUtils.sortContiguousRun(chkBlocks, 0);
+    check(
+      sortedChanged &&
+          chkBlocks[0]['id'] == 'c3' &&
+          chkBlocks[1]['id'] == 'c1' &&
+          chkBlocks[2]['id'] == 'c2',
+      'Checklist auto-sort moves completed parent with nested subtasks to bottom',
+    );
+    chkBlocks[1]['done'] = false;
+    ChecklistUtils.sortContiguousRun(chkBlocks, 1);
+    ChecklistUtils.setAll(chkBlocks, true);
+    final allCheckedOk = chkBlocks.every((b) => b['done'] == true);
+    ChecklistUtils.setAll(chkBlocks, false);
+    check(
+      allCheckedOk && chkBlocks.every((b) => b['done'] == false),
+      'Checklist setAll checks and unchecks every task in the note',
+    );
+    final pureTbl = <String, dynamic>{
+      'id': 'pt',
+      'type': 'table',
+      'cells': [
+        ['H1', 'H2'],
+        ['A1', 'A2'],
+      ],
+    };
+    TableUtils.applyStyleToSelection(
+      pureTbl,
+      const [(0, 0), (0, 1)],
+      toggleBold: true,
+      align: 'center',
+    );
+    TableUtils.insertRow(pureTbl, 1);
+    TableUtils.insertColumn(pureTbl, 1);
+    TableUtils.moveRow(pureTbl, 0, 2);
+    TableUtils.moveColumn(pureTbl, 2, 0);
+    final movedStyle = TableUtils.cellStyle(pureTbl, 2, 0);
+    final parsedTsv = TableUtils.parseTsv('X\tY\tZ\r\n1\t2\t3\r\n');
+    TableUtils.pasteTsv(pureTbl, 'P1\tP2\tP3\tP4\nQ1\tQ2\tQ3\tQ4', startRow: 1, startCol: 0);
+    final exportedTsv = TableUtils.exportTsv(
+      TableUtils.cellsOf(pureTbl),
+      r1: 1,
+      r2: 2,
+      c1: 0,
+      c2: 1,
+    );
+    final exportedHtml = TableUtils.exportHtml(TableUtils.cellsOf(pureTbl));
+    final fromPipe = TableUtils.textToCells('Name | Role\nAlice | Lead\nBob | QA');
+    final backToText = TableUtils.cellsToText(fromPipe);
+    check(
+      movedStyle['bold'] == true &&
+          movedStyle['align'] == 'center' &&
+          parsedTsv.length == 2 &&
+          parsedTsv.first.length == 3 &&
+          (pureTbl['cells'] as List).length == 3 &&
+          (pureTbl['cells'][0] as List).length == 4 &&
+          exportedTsv == 'P1\tP2\nQ1\tQ2' &&
+          exportedHtml.contains('<table>') &&
+          fromPipe.length == 3 &&
+          fromPipe[1][0] == 'Alice' &&
+          backToText.contains('Alice\tLead'),
+      'TableUtils row/column operations, style tracking, Excel TSV paste/export, and text conversion work',
+    );
+    // Real Windows UI checks for Stage 4 on a clean showcase note
+    final stage4Note = lib.create();
+    stage4Note.title = 'Stage 4 Lists & Tables';
+    stage4Note.blocks = [
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'Project Checklist & Schedule',
+        'marks': [
+          {'a': 0, 'b': 28, 's': 'heading'},
+        ],
+      },
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'Outline scope\nReview milestones\nPrepare release',
+        'marks': <dynamic>[],
+      },
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'Buy adapters\nVerify cable\nPack laptop',
+        'marks': <dynamic>[],
+      },
+      {
+        'id': uid(),
+        'type': 'text',
+        'text': 'Item | Qty | Price\nNotebook | 2 | 450\nPen | 5 | 120',
+        'marks': <dynamic>[],
+      },
+    ];
+    lib.changed(stage4Note);
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 200));
+    await uiController.tap(find.text(stage4Note.title).first);
+    await uiController.pump(const Duration(milliseconds: 420));
+    final s4Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    check(
+      s4Editor.note.id == stage4Note.id,
+      'Selecting Stage 4 showcase note opens it in the editor',
+    );
+    // 1) Multi-line text -> dash list, nested level, type switch, reorder, soft break
+    final listSrc = stage4Note.blocks[1];
+    s4Editor.active = s4Editor.controller(listSrc);
+    s4Editor.activeId = listSrc['id'] as String;
+    s4Editor.listStyle('dash');
+    await uiController.pump(const Duration(milliseconds: 150));
+    final dashItems = stage4Note.blocks.where((b) => b['list'] == 'dash').toList();
+    check(
+      dashItems.length == 3 && dashItems[1]['text'] == 'Review milestones',
+      'Multi-line text converts into dash list items',
+    );
+    s4Editor.active = s4Editor.controller(dashItems[1]);
+    s4Editor.activeId = dashItems[1]['id'] as String;
+    s4Editor.indent(1);
+    s4Editor.moveActiveBlock(1);
+    await uiController.pump(const Duration(milliseconds: 120));
+    final idxMoved = stage4Note.blocks.indexWhere((b) => b['id'] == dashItems[1]['id']);
+    check(
+      dashItems[1]['indent'] == 1 && idxMoved == 3,
+      'List item indents and moves down cleanly',
+    );
+    s4Editor.moveActiveBlock(-1);
+    s4Editor.listStyle('number');
+    s4Editor.insertSoftBreak(dashItems[1]);
+    s4Editor.continueList(dashItems[1], dashItems[1]['text'] as String);
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      dashItems[1]['list'] == 'number' &&
+          (dashItems[1]['text'] as String).contains('\n'),
+      'List type switching and Shift+Enter soft line break work inside a list item',
+    );
+    // 2) Multi-line text -> checklist, nested task, persisted auto-sort, check/uncheck all
+    final chkSrc = stage4Note.blocks.firstWhere(
+      (b) => (b['text'] as String? ?? '').startsWith('Buy adapters'),
+    );
+    s4Editor.active = s4Editor.controller(chkSrc);
+    s4Editor.activeId = chkSrc['id'] as String;
+    s4Editor.convertTextToChecklist();
+    await uiController.pump(const Duration(milliseconds: 150));
+    final s4Checks = stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    check(
+      s4Checks.length == 3,
+      'Multi-line text converts into an interactive checklist',
+    );
+    s4Editor.active = s4Editor.controller(s4Checks[1]);
+    s4Editor.activeId = s4Checks[1]['id'] as String;
+    s4Editor.indent(1);
+    await lib.preference('autoSortChecklists', 'true');
+    await lib.flush();
+    final sortPrefRead = Library();
+    await sortPrefRead.open(directory: path);
+    check(
+      sortPrefRead.autoSortChecklists == true,
+      'Auto-sort checklists preference persists in SQLite settings',
+    );
+    sortPrefRead.dispose();
+    s4Editor.toggleCheckItem(s4Checks[0], true);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final checksAfterSort =
+        stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    check(
+      checksAfterSort.first['text'] == 'Pack laptop' &&
+          checksAfterSort[1]['text'] == 'Buy adapters' &&
+          checksAfterSort[2]['text'] == 'Verify cable',
+      'Checking a task moves it and its nested subtask to the bottom when auto-sort is enabled',
+    );
+    s4Editor.toggleCheckItem(s4Checks[0], false);
+    await uiController.pump(const Duration(milliseconds: 120));
+    final checksAfterUncheck =
+        stage4Note.blocks.where((b) => b['type'] == 'check').toList();
+    check(
+      checksAfterUncheck.first['text'] == 'Pack laptop' &&
+          checksAfterUncheck.every((b) => b['done'] != true),
+      'Unchecking a task restores active status cleanly',
+    );
+    s4Editor.setAllChecklists(true);
+    final allDone = stage4Note.blocks
+        .where((b) => b['type'] == 'check')
+        .every((b) => b['done'] == true);
+    s4Editor.setAllChecklists(false);
+    // Keep one task checked for the visual screenshot
+    s4Editor.toggleCheckItem(s4Checks[2], true);
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      allDone &&
+          stage4Note.blocks
+                  .where((b) => b['type'] == 'check' && b['done'] == true)
+                  .length ==
+              1,
+      'Check all and uncheck all toggle every checklist item in the editor',
+    );
+    // 3) Text -> Table, selection handles, formatting, Tab auto-row, Excel TSV paste, Table -> Text
+    final tblSrc = stage4Note.blocks.firstWhere(
+      (b) => (b['text'] as String? ?? '').startsWith('Item | Qty'),
+    );
+    s4Editor.active = s4Editor.controller(tblSrc);
+    s4Editor.activeId = tblSrc['id'] as String;
+    s4Editor.convertTextToTable();
+    await uiController.pump(const Duration(milliseconds: 200));
+    final s4TblBlock = stage4Note.blocks.firstWhere((b) => b['type'] == 'table');
+    final s4TblState = uiController.state<TableBlockWidgetState>(
+      find.byType(TableBlockWidget).first,
+    );
+    check(
+      (s4TblBlock['cells'] as List).length == 3 &&
+          (s4TblBlock['cells'][0] as List).length == 3 &&
+          s4TblBlock['cells'][1][0] == 'Notebook',
+      'Delimited text converts into a structured table block',
+    );
+    await uiController.ensureVisible(
+      find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
+    await uiController.tap(find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.ensureVisible(find.byTooltip('Bold cell').first);
+    await uiController.pump(const Duration(milliseconds: 80));
+    await uiController.tap(find.byTooltip('Bold cell').first);
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      s4TblState.selectedCoords().length == 3 &&
+          TableUtils.cellStyle(s4TblBlock, 0, 0)['bold'] == true &&
+          TableUtils.cellStyle(s4TblBlock, 0, 2)['bold'] == true,
+      'Row handle selects the entire row and formats all selected cells',
+    );
+    await uiController.tap(find.byKey(ValueKey('tbl-all-${s4TblBlock['id']}')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      s4TblState.selectedCoords().length == 9,
+      'Corner handle selects the entire table',
+    );
+    // Tab from the very last cell appends a new row automatically
+    s4TblState.tabStep(fromRow: 2, fromCol: 2);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      (s4TblBlock['cells'] as List).length == 4 &&
+          s4TblState.anchorRow == 3 &&
+          s4TblState.anchorCol == 0,
+      'Tab from the last table cell automatically appends and focuses a new row',
+    );
+    // Paste Excel TSV into the new row (auto-expands columns if needed)
+    await Native.writeClipboardRich('Marker\t3\t210');
+    await s4TblState.pasteFromExcel();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      s4TblBlock['cells'][3][0] == 'Marker' &&
+          s4TblBlock['cells'][3][2] == '210',
+      'Excel TSV clipboard data pastes across table cells',
+    );
+    await uiController.tap(find.byKey(ValueKey('tbl-col-${s4TblBlock['id']}-1')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    await screenshot('$path/../stage4-lists-tables.png');
+    s4Editor.convertTableToText(s4TblBlock);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      stage4Note.blocks.every((b) => b['type'] != 'table') &&
+          stage4Note.blocks.any(
+            (b) => (b['text'] as String? ?? '').contains('Notebook\t2\t450'),
+          ),
+      'Table converts cleanly back into tab-separated text',
+    );
+    await lib.preference('autoSortChecklists', 'false');
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 420));
+    await lib.purge(stage4Note);
+    await uiController.pump(const Duration(milliseconds: 200));
+    // --- Stage 5: Tags (autocomplete, AND/OR, rename, merge, bulk delete, plain text), Smart Folders & Gallery ---
+    final hyphenTags = TagUtils.extract('Notes for #work-2026 and #my_project #проект-1');
+    final suggestedTags = TagUtils.suggestions(
+      ['#work-2026', '#workshop', '#my_project', '#ideas'],
+      'wo',
+      exclude: const {'#workshop'},
+    );
+    check(
+      hyphenTags.containsAll(['#work-2026', '#my_project', '#проект-1']) &&
+          suggestedTags.length == 1 &&
+          suggestedTags.first == '#work-2026',
+      'TagUtils parses hyphens/underscores/Cyrillic and computes autocomplete suggestions',
+    );
+    final tNote1 = lib.create()
+      ..title = 'Alpha Beta Note'
+      ..tags = '#alpha-tag #beta_1'
+      ..blocks = [
+        {
+          'id': uid(),
+          'type': 'text',
+          'text': 'Body mentions #alpha-tag inline',
+          'marks': <dynamic>[],
+        },
+        {
+          'id': uid(),
+          'type': 'check',
+          'text': 'Pending item',
+          'done': false,
+          'marks': <dynamic>[],
+        },
+      ];
+    final tNote2 = lib.create()
+      ..title = 'Beta Gamma Note'
+      ..tags = '#beta_1 #gamma-2'
+      ..blocks = [
+        {
+          'id': uid(),
+          'type': 'text',
+          'text': 'Planning #gamma-2 details',
+          'marks': <dynamic>[],
+        },
+      ];
+    final tNote3 = lib.create(SystemFolders.quickNotes, 'quick')
+      ..title = 'Quick PDF Sketch'
+      ..tags = '#gamma-2'
+      ..blocks = [
+        {
+          'id': uid(),
+          'type': 'file',
+          'name': 'report.pdf',
+          'data': base64Encode(utf8.encode('%PDF-1.4\n%%EOF')),
+        },
+        {
+          'id': uid(),
+          'type': 'check',
+          'text': 'Done task',
+          'done': true,
+          'marks': <dynamic>[],
+        },
+      ];
+    lib.changed(tNote1);
+    lib.changed(tNote2);
+    lib.changed(tNote3);
+    await lib.flush();
+    final andRes = lib.visible(
+      'tags',
+      '',
+      selectedTags: {'#alpha-tag', '#beta_1'},
+      tagMatch: 'all',
+    );
+    final orRes = lib.visible(
+      'tags',
+      '',
+      selectedTags: {'#alpha-tag', '#gamma-2'},
+      tagMatch: 'any',
+    );
+    check(
+      andRes.length == 1 &&
+          andRes.single.id == tNote1.id &&
+          orRes.length == 3,
+      'Multi-tag filtering supports both AND (all selected) and OR (any selected) modes',
+    );
+    // SmartFolderRule: AND/OR, negation, attachment type, checklist states, relative/range dates
+    final complexAndRule = SmartFolderRule(
+      match: SmartMatchMode.all,
+      conditions: [
+        const SmartCondition(type: SmartConditionType.tag, value: '#alpha-tag'),
+        const SmartCondition(type: SmartConditionType.hasChecklist),
+        const SmartCondition(type: SmartConditionType.checklistIncomplete),
+        const SmartCondition(
+          type: SmartConditionType.updated,
+          date: SmartDateFilter(mode: 'today'),
+        ),
+        const SmartCondition(type: SmartConditionType.pinned, negate: true),
+      ],
+    );
+    final complexOrRule = SmartFolderRule(
+      match: SmartMatchMode.any,
+      conditions: [
+        const SmartCondition(
+          type: SmartConditionType.attachmentType,
+          value: 'pdf',
+        ),
+        const SmartCondition(type: SmartConditionType.quickNote),
+      ],
+    );
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final rangeRule = SmartFolderRule(
+      match: SmartMatchMode.all,
+      conditions: [
+        SmartCondition(
+          type: SmartConditionType.created,
+          date: SmartDateFilter(
+            mode: 'range',
+            fromMs: nowMs - const Duration(hours: 1).inMilliseconds,
+            toMs: nowMs + const Duration(hours: 1).inMilliseconds,
+          ),
+        ),
+        const SmartCondition(type: SmartConditionType.checklistCompleted),
+      ],
+    );
+    check(
+      complexAndRule.matches(tNote1) &&
+          !complexAndRule.matches(tNote2) &&
+          complexOrRule.matches(tNote3) &&
+          !complexOrRule.matches(tNote2) &&
+          rangeRule.matches(tNote3) &&
+          !rangeRule.matches(tNote1),
+      'SmartFolderRule evaluates AND/OR, negation, attachment types, checklist states, and date ranges',
+    );
+    // Smart folder persistence, edit, and tag rename sync
+    final advSmart = await lib.createSmartFolder('Active Alpha', complexAndRule);
+    await lib.flush();
+    final sfRead = Library();
+    await sfRead.open(directory: path);
+    final sfReloaded = sfRead.folders.firstWhere((f) => f.id == advSmart.id);
+    check(
+      sfRead.visible(sfReloaded.id, '').any((x) => x.id == tNote1.id),
+      'Advanced JSON smart folder rule persists across reopening SQLite',
+    );
+    sfRead.dispose();
+    await lib.renameTag('#alpha-tag', '#alpha-v2');
+    check(
+      tNote1.tagSet.contains('#alpha-v2') &&
+          !lib.tags().contains('#alpha-tag') &&
+          (tNote1.blocks.first['text'] as String).contains('#alpha-v2') &&
+          lib.visible(advSmart.id, '').any((x) => x.id == tNote1.id),
+      'Renaming a tag updates note tags, inline text, smart folder rules, and hides the old tag',
+    );
+    await lib.mergeTags('#alpha-v2', '#beta_1');
+    check(
+      !lib.tags().contains('#alpha-v2') &&
+          tNote1.tagSet.contains('#beta_1') &&
+          tNote1.tags.split(' ').where((t) => t == '#beta_1').length == 1,
+      'Merging tags deduplicates and removes the merged source tag',
+    );
+    await lib.convertTagToPlainText('#gamma-2', onlyNote: tNote2);
+    check(
+      !tNote2.tagSet.contains('#gamma-2') &&
+          (tNote2.blocks.first['text'] as String).contains('Planning gamma-2 details'),
+      'Converting a tag to plain text strips # while keeping the word in text',
+    );
+    await lib.deleteTags(['#beta_1', '#gamma-2']);
+    check(
+      !lib.tags().contains('#beta_1') &&
+          !lib.tags().contains('#gamma-2') &&
+          tNote1.tagSet.isEmpty,
+      'Bulk tag deletion removes selected tags from all notes and auto-hides unused tags',
+    );
+    await lib.updateSmartFolder(
+      advSmart,
+      name: 'Quick & PDFs',
+      rule: complexOrRule,
+    );
+    check(
+      advSmart.name == 'Quick & PDFs' &&
+          lib.visible(advSmart.id, '').any((x) => x.id == tNote3.id),
+      'Smart folder criteria and name can be edited dynamically',
+    );
+    await lib.removeFolder(advSmart);
+    check(
+      !lib.notes.firstWhere((x) => x.id == tNote3.id).purged &&
+          lib.notes.firstWhere((x) => x.id == tNote3.id).deleted == null,
+      'Deleting an advanced smart folder preserves all original notes',
+    );
+    // Convert regular folder into smart folder without losing notes
+    final regFolder = Folder(id: uid(), name: 'Sprint Plan');
+    lib.folders.add(regFolder);
+    await lib.folderSave(regFolder);
+    tNote2.folder = regFolder.id;
+    lib.changed(tNote2);
+    await lib.flush();
+    await lib.convertFolderToSmart(regFolder);
+    check(
+      regFolder.rule != null &&
+          tNote2.folder == SystemFolders.notes &&
+          tNote2.tagSet.contains('#sprint_plan') &&
+          lib.visible(regFolder.id, '').any((x) => x.id == tNote2.id),
+      'Converting a regular folder into a smart folder tags notes, moves them safely, and matches them',
+    );
+    await lib.removeFolder(regFolder);
+    await lib.deleteTag('#sprint_plan');
+    await uiController.pump(const Duration(milliseconds: 200));
+    // UI checks: inline #tag autocomplete, sidebar multi-tag AND/OR, Smart Folder Dialog, Gallery View
+    final s5Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final acBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Check #id',
+      'marks': <dynamic>[],
+    };
+    n.blocks.add(acBlk);
+    s5Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
+    final acCtrl = s5Editor.controller(acBlk);
+    s5Editor.active = acCtrl;
+    s5Editor.activeId = acBlk['id'] as String;
+    acCtrl.value = const TextEditingValue(
+      text: 'Check #id',
+      selection: TextSelection.collapsed(offset: 9),
+    );
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      find.byKey(const ValueKey('inline-tag-suggest-#ideas')).evaluate().isNotEmpty,
+      'Typing # prefix in editor shows inline tag autocomplete suggestions',
+    );
+    await uiController.tap(find.byKey(const ValueKey('inline-tag-suggest-#ideas')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      acCtrl.text == 'Check #ideas ',
+      'Tapping an inline tag suggestion completes the tag in the editor',
+    );
+    n.blocks.remove(acBlk);
+    s5Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
+    // Auto-list shortcuts: "1. " -> numbered list, "- " -> checklist (single-line and multi-line)
+    final numAutoBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': '1. ',
+      'marks': <dynamic>[],
+    };
+    n.blocks.add(numAutoBlk);
+    s5Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final numAutoCtrl = s5Editor.controller(numAutoBlk);
+    numAutoCtrl.value = const TextEditingValue(
+      text: '1. ',
+      selection: TextSelection.collapsed(offset: 3),
+    );
+    final numTriggered = s5Editor.handleAutoListShortcut(numAutoBlk, numAutoCtrl);
+    await uiController.pump(const Duration(milliseconds: 100));
+    check(
+      numTriggered && numAutoBlk['list'] == 'number' && numAutoBlk['text'] == '',
+      'Typing "1. " automatically activates a numbered list',
+    );
+    final chkAutoBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Intro\n- ',
+      'marks': <dynamic>[],
+    };
+    n.blocks.add(chkAutoBlk);
+    s5Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final chkAutoCtrl = s5Editor.controller(chkAutoBlk);
+    chkAutoCtrl.value = const TextEditingValue(
+      text: 'Intro\n- ',
+      selection: TextSelection.collapsed(offset: 8),
+    );
+    final chkTriggered = s5Editor.handleAutoListShortcut(chkAutoBlk, chkAutoCtrl);
+    await uiController.pump(const Duration(milliseconds: 120));
+    final spawnedCheck = n.blocks.last;
+    check(
+      chkTriggered &&
+          chkAutoBlk['text'] == 'Intro' &&
+          spawnedCheck['type'] == 'check' &&
+          spawnedCheck['done'] == false &&
+          spawnedCheck['text'] == '',
+      'Typing "- " on a new line automatically activates an interactive checklist',
+    );
+    n.blocks.remove(spawnedCheck);
+    n.blocks.remove(chkAutoBlk);
+    n.blocks.remove(numAutoBlk);
+    s5Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
+    // Sidebar multi-tag AND/OR filter UI
+    await uiController.tap(find.byKey(const ValueKey('sidebar-tag-#ideas')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    await uiController.tap(find.byKey(const ValueKey('sidebar-tag-#личное')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      find.byKey(const ValueKey('tag-match-all')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('tag-match-any')).evaluate().isNotEmpty,
+      'Selecting multiple sidebar tags exposes AND/OR filter toggle',
+    );
+    await uiController.tap(find.byKey(const ValueKey('tag-match-any')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      lib.tagMatchMode == 'any',
+      'Tag match toggle switches between AND and OR filter modes',
+    );
+    await uiController.tap(find.byKey(const ValueKey('tag-match-all')));
+    await uiController.tap(find.byKey(const ValueKey('tag-filter-clear')));
+    await uiController.pump(const Duration(milliseconds: 150));
+    // Smart Folder Rule Builder Dialog visual & functional check
+    final sfDialogFuture = showSmartFolderDialog(
+      context: uiController.element(find.byType(app.Home)),
+      lib: lib,
+      initialName: 'Work Priority',
+      initialRule: SmartFolderRule(
+        match: SmartMatchMode.all,
+        conditions: [
+          const SmartCondition(type: SmartConditionType.tag, value: '#ideas'),
+          const SmartCondition(type: SmartConditionType.hasChecklist),
+        ],
+      ),
+    );
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.byKey(const ValueKey('smart-folder-dialog')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('sf-add-condition')).evaluate().isNotEmpty,
+      'Smart Folder builder dialog renders AND/OR criteria editor',
+    );
+    await screenshot('$path/../stage5-smart-folder.png');
+    await uiController.tap(find.text('Cancel').last);
+    await sfDialogFuture;
+    await uiController.pump(const Duration(milliseconds: 150));
+    // Gallery view toggle, responsive cards, multi-select, drill-in editor, and back to list
+    await uiController.tap(find.byKey(const ValueKey('view-mode-gallery')));
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      lib.viewMode == 'gallery' &&
+          find.byKey(const ValueKey('gallery-grid')).evaluate().isNotEmpty &&
+          find.byKey(ValueKey('gallery-card-${n.id}')).evaluate().isNotEmpty,
+      'Gallery view switches cleanly and renders adaptive note cards',
+    );
+    await screenshot('$path/../stage5-gallery.png');
+    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.tap(find.byKey(ValueKey('gallery-card-${tNote1.id}')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
+      'Multi-select works directly on gallery cards',
+    );
+    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.tap(find.byKey(ValueKey('gallery-card-${n.id}')));
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.byType(NoteEditor).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('gallery-back-btn')).evaluate().isNotEmpty,
+      'Tapping a gallery card opens the note editor with a Back to Gallery button',
+    );
+    await uiController.tap(find.byKey(const ValueKey('gallery-back-btn')));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byKey(const ValueKey('gallery-grid')).evaluate().isNotEmpty,
+      'Back to Gallery returns to the adaptive card grid',
+    );
+    await uiController.tap(find.byKey(const ValueKey('view-mode-list')));
+    await uiController.pump(const Duration(milliseconds: 200));
+    await lib.purge(tNote1);
+    await lib.purge(tNote2);
+    await lib.purge(tNote3);
+    await uiController.pump(const Duration(milliseconds: 200));
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 420));
+    // --- Stage 6: External/internal links, >> autocomplete, sections, history, preview cards & Quick Note ---
+    final foundUrls = LinkUtils.findUrls(
+      'Docs: https://flutter.dev/desktop, mail mailto:hi@folio.app, IDE vscode://file/c:/notes.md.',
+    );
+    final parsedFolio = LinkUtils.parseFolioUri(
+      'folio://quick-note?url=https%3A%2F%2Fexample.com&title=Example&text=Quoted',
+    );
+    check(
+      foundUrls.length == 3 &&
+          foundUrls[0].url == 'https://flutter.dev/desktop' &&
+          foundUrls[1].url == 'mailto:hi@folio.app' &&
+          foundUrls[2].url == 'vscode://file/c:/notes.md' &&
+          parsedFolio?.action == 'quick-note' &&
+          parsedFolio?.url == 'https://example.com' &&
+          LinkUtils.browserBookmarklet().startsWith('javascript:'),
+      'LinkUtils detects web/mailto/app URIs, parses folio:// URIs, and builds browser bookmarklet',
+    );
+    final navHist = NavigationHistory();
+    navHist.visit('a');
+    navHist.visit('b', sectionBlockId: 's1');
+    final bck = navHist.back();
+    final fwd = navHist.forward();
+    check(
+      bck?.noteId == 'a' && fwd?.noteId == 'b' && fwd?.sectionBlockId == 's1',
+      'NavigationHistory tracks Back and Forward note/section visits',
+    );
+    final secBlockId = uid();
+    final linkTargetNote = lib.create()
+      ..title = 'Architecture Notes'
+      ..blocks = [
+        {
+          'id': secBlockId,
+          'type': 'text',
+          'text': 'Storage Layer',
+          'marks': [
+            {'a': 0, 'b': 13, 's': 'heading'},
+          ],
+        },
+        {
+          'id': uid(),
+          'type': 'text',
+          'text': 'SQLite WAL with FTS5 support.',
+          'marks': <dynamic>[],
+        },
+      ];
+    final autoLinkText = 'Architecture Notes';
+    final secLinkText = 'Architecture Notes › Storage Layer';
+    final customLinkText = 'Open storage doc';
+    final hostLinkBlkId = uid();
+    final hostCardBlkId = uid();
+    final linkHostNote = lib.create()
+      ..title = 'Stage 6 Links Hub'
+      ..blocks = [
+        {
+          'id': hostLinkBlkId,
+          'type': 'text',
+          'text':
+              'Docs https://flutter.dev/desktop | $autoLinkText | $secLinkText | $customLinkText',
+          'marks': [
+            {
+              'a': 35,
+              'b': 35 + autoLinkText.length,
+              's': LinkUtils.encodeNoteLink(linkTargetNote.id, autoTitle: true),
+            },
+            {
+              'a': 38 + autoLinkText.length,
+              'b': 38 + autoLinkText.length + secLinkText.length,
+              's': LinkUtils.encodeNoteLink(
+                linkTargetNote.id,
+                sectionBlockId: secBlockId,
+                autoTitle: true,
+              ),
+            },
+            {
+              'a': 41 + autoLinkText.length + secLinkText.length,
+              'b': 41 +
+                  autoLinkText.length +
+                  secLinkText.length +
+                  customLinkText.length,
+              's': LinkUtils.encodeNoteLink(linkTargetNote.id, autoTitle: false),
+            },
+          ],
+        },
+        {
+          'id': hostCardBlkId,
+          'type': 'link',
+          'url': 'https://flutter.dev/desktop',
+          'host': 'flutter.dev',
+          'title': 'Flutter for Desktop',
+          'description':
+              'Build native Windows applications with hardware-accelerated UI.',
+        },
+      ];
+    lib.changed(linkTargetNote);
+    lib.changed(linkHostNote);
+    // Rename target note and verify auto-title links update while custom text stays intact
+    linkTargetNote.title = 'System Architecture';
+    lib.changed(linkTargetNote);
+    final syncedCount = lib.syncInternalLinks();
+    final hostTextAfterSync = linkHostNote.blocks.first['text'] as String;
+    check(
+      syncedCount == 1 &&
+          hostTextAfterSync.contains('System Architecture') &&
+          hostTextAfterSync.contains('System Architecture › Storage Layer') &&
+          hostTextAfterSync.contains('Open storage doc') &&
+          !hostTextAfterSync.contains('Architecture Notes'),
+      'Renaming a target note automatically updates auto-titled note/section links while keeping custom text',
+    );
+    await lib.flush();
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 200));
+    await uiController.tap(find.text('Stage 6 Links Hub').first);
+    await uiController.pump(const Duration(milliseconds: 420));
+    final s6Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    // Verify `>>` autocomplete inserts a real internal note link
+    final triggerBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'See >>System',
+      'marks': <dynamic>[],
+    };
+    linkHostNote.blocks.add(triggerBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
+    final triggerCtrl = s6Editor.controller(triggerBlk);
+    s6Editor.active = triggerCtrl;
+    s6Editor.activeId = triggerBlk['id'] as String;
+    triggerCtrl.value = const TextEditingValue(
+      text: 'See >>System',
+      selection: TextSelection.collapsed(offset: 12),
+    );
+    await uiController.pump(const Duration(milliseconds: 150));
+    final suggestFinder = find.byKey(
+      ValueKey('link-suggest-${linkTargetNote.id}'),
+    );
+    check(
+      suggestFinder.evaluate().isNotEmpty,
+      'Typing >> triggers internal note link autocomplete',
+    );
+    await uiController.tap(suggestFinder);
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      triggerCtrl.text == 'See System Architecture ' &&
+          (triggerBlk['marks'] as List).any(
+            (m) => (m['s'] as String).startsWith('note:${linkTargetNote.id}'),
+          ),
+      'Selecting a >> suggestion inserts an auto-updating internal note link',
+    );
+    // Verify Website Preview Card, Compact Link mode & Link Dialog display-mode selector
+    s6Editor.addInternalLinkBlock(
+      linkTargetNote.id,
+      displayMode: 'compact',
+    );
+    await uiController.pump(const Duration(milliseconds: 120));
+    final compactBlk = linkHostNote.blocks.firstWhere(
+      (b) => b['type'] == 'link' && b['display'] == 'compact',
+    );
+    check(
+      find.byKey(ValueKey('link-card-$hostCardBlkId')).evaluate().isNotEmpty &&
+          find.byKey(ValueKey('link-compact-${compactBlk['id']}')).evaluate().isNotEmpty,
+      'Link blocks render strictly in chosen display mode (Card vs Compact)',
+    );
+    await screenshot('$path/../stage6-links.png');
+    final linkDlgFuture = showLinkDialog(
+      context: uiController.element(find.byType(app.Home)),
+      lib: lib,
+      currentNoteId: linkHostNote.id,
+      initialText: 'Folio Docs',
+      initialUrl: 'https://example.com',
+    );
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byKey(const ValueKey('link-dialog')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('link-url-input')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('link-display-mode')).evaluate().isNotEmpty,
+      'Link editor dialog (Ctrl+K) asks to choose display mode (Text / Compact / Card)',
+    );
+    await uiController.tap(find.text('Cancel').last);
+    await linkDlgFuture;
+    await uiController.pump(const Duration(milliseconds: 120));
+    // Verify Enter in note title jumps focus cleanly to main body text
+    s6Editor.titleFocus.requestFocus();
+    await uiController.pump(const Duration(milliseconds: 80));
+    final enterResult = s6Editor.titleFocus.onKeyEvent!(
+      s6Editor.titleFocus,
+      const KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.enter,
+        logicalKey: LogicalKeyboardKey.enter,
+        timeStamp: Duration.zero,
+      ),
+    );
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      enterResult == KeyEventResult.handled &&
+          !s6Editor.titleFocus.hasFocus &&
+          s6Editor.focus(hostLinkBlkId).hasFocus,
+      'Pressing Enter in the note title jumps focus into the main note text',
+    );
+    // Verify pasting an image directly from Windows clipboard into editor
+    final clipImgOk = await Native.writeClipboardImage(
+      base64Encode(imageBytes.buffer.asUint8List()),
+    );
+    final filesBeforePaste = linkHostNote.blocks
+        .where((b) => b['type'] == 'file')
+        .length;
+    final pastedImgOk = await s6Editor.pasteClipboardImage();
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      clipImgOk &&
+          pastedImgOk &&
+          linkHostNote.blocks.where((b) => b['type'] == 'file').length ==
+              filesBeforePaste + 1,
+      'Images paste directly from Windows clipboard into the note',
+    );
+    // Verify left sidebar tags are flush-left aligned & New Folder dialog offers Make Smart Folder
+    final sidebarTagX = uiController
+        .getTopLeft(find.byKey(const ValueKey('sidebar-tag-#ideas')))
+        .dx;
+    check(
+      sidebarTagX < 36,
+      'Tags in the left sidebar are aligned to the left edge',
+    );
+    await uiController.tap(find.byTooltip('New folder').first);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byKey(const ValueKey('new-folder-dialog')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('new-folder-make-smart')).evaluate().isNotEmpty,
+      'New folder dialog lets you immediately create a Smart Folder',
+    );
+    await uiController.tap(find.text('Cancel').last);
+    await uiController.pump(const Duration(milliseconds: 120));
+    // Verify quote double-Enter exits quote mode, while 2x Ctrl+Enter creates a blank line inside the quote
+    final quoteTestBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Quoted line 1',
+      'quote': true,
+      'marks': <dynamic>[],
+    };
+    linkHostNote.blocks.add(quoteTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final qCtrl = s6Editor.controller(quoteTestBlk);
+    qCtrl.selection = const TextSelection.collapsed(offset: 13);
+    s6Editor.handleQuoteEnter(quoteTestBlk, qCtrl, ctrl: true);
+    s6Editor.handleQuoteEnter(quoteTestBlk, qCtrl, ctrl: true);
+    qCtrl.value = TextEditingValue(
+      text: '${qCtrl.text}Quoted line 2',
+      selection: TextSelection.collapsed(offset: qCtrl.text.length + 13),
+    );
+    await uiController.pump(const Duration(milliseconds: 80));
+    check(
+      quoteTestBlk['quote'] == true &&
+          quoteTestBlk['text'] == 'Quoted line 1\n\nQuoted line 2',
+      'Two Ctrl+Enter presses create a blank line inside a quote block',
+    );
+    // Simulate first Enter -> trailing newline, then second Enter -> exits quote into a plain paragraph below
+    qCtrl.value = TextEditingValue(
+      text: '${qCtrl.text}\n',
+      selection: TextSelection.collapsed(offset: qCtrl.text.length + 1),
+    );
+    final exitedQuote = s6Editor.handleQuoteEnter(
+      quoteTestBlk,
+      qCtrl,
+      ctrl: false,
+    );
+    await uiController.pump(const Duration(milliseconds: 120));
+    final afterQuoteBlk = linkHostNote.blocks.last;
+    check(
+      exitedQuote &&
+          quoteTestBlk['quote'] == true &&
+          quoteTestBlk['text'] == 'Quoted line 1\n\nQuoted line 2' &&
+          afterQuoteBlk['id'] != quoteTestBlk['id'] &&
+          afterQuoteBlk['quote'] != true &&
+          afterQuoteBlk['text'] == '',
+      'Double Enter exits quote mode into a fresh normal text paragraph below',
+    );
+    linkHostNote.blocks.remove(afterQuoteBlk);
+    linkHostNote.blocks.remove(quoteTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    // Place cursor on inline link -> action chip appears -> navigate -> Back -> Forward
+    final hostCtrl = s6Editor.controller(linkHostNote.blocks.first);
+    s6Editor.active = hostCtrl;
+    s6Editor.activeId = hostLinkBlkId;
+    hostCtrl.selection = const TextSelection.collapsed(offset: 40);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final internalChip = find.byKey(
+      ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'),
+    );
+    await uiController.ensureVisible(internalChip);
+    await uiController.pump(const Duration(milliseconds: 100));
+    await uiController.tap(internalChip);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+          linkTargetNote.id,
+      'Clicking an internal link navigates to the target note',
+    );
+    await uiController.tap(find.byKey(const ValueKey('nav-back')));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+          linkHostNote.id,
+      'Back button navigates to the previous note in history',
+    );
+    await uiController.tap(find.byKey(const ValueKey('nav-forward')));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+          linkTargetNote.id,
+      'Forward button returns to the linked note in history',
+    );
+    // Deleted target handling: trash target note -> host shows broken-link badge safely
+    lib.trash(linkTargetNote);
+    await uiController.tap(find.byKey(const ValueKey('nav-back')));
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.textContaining('deleted').evaluate().isNotEmpty,
+      'Links to deleted target notes display a clear broken-link indicator',
+    );
+    // Native Windows Quick Note floating window, TopMost, Hide, Hot Corner & Browser Capture
+    final qnCount = await Native.openQuickNote();
+    await uiController.pump(const Duration(milliseconds: 600));
+    final qnInfoOpen = await Native.getQuickNoteInfo();
+    final topMostOff = await Native.setQuickNoteTopMost(false);
+    final topMostOn = await Native.setQuickNoteTopMost(true);
+    final hiddenOk = await Native.hideQuickNote();
+    await uiController.pump(const Duration(milliseconds: 200));
+    final qnInfoHidden = await Native.getQuickNoteInfo();
+    await Native.configureQuickNote(hotCorner: 'bottomRight', hotkey: 'Ctrl+Alt+Q');
+    final qnInfoCfg = await Native.getQuickNoteInfo();
+    await Native.configureQuickNote(hotCorner: 'off', hotkey: 'Ctrl+Alt+Q');
+    final browserCtx = await Native.captureBrowserContext();
+    final qnClosed = await Native.closeQuickNote();
+    await uiController.pump(const Duration(milliseconds: 300));
+    final qnAfterClose = await Native.getWindowInfo();
+    check(
+      qnCount == 2 &&
+          qnInfoOpen?['visible'] == true &&
+          !topMostOff &&
+          topMostOn &&
+          hiddenOk &&
+          qnInfoHidden?['visible'] == false &&
+          qnInfoCfg?['hotCorner'] == 'bottomRight' &&
+          browserCtx.containsKey('sourceWindow') &&
+          qnClosed &&
+          qnAfterClose?['windowCount'] == 1,
+      'Windows Quick Note launches, toggles Always-on-Top, hides cleanly, configures hot corner, captures browser context, and closes',
+    );
+    await lib.purge(linkHostNote);
+    await lib.purge(linkTargetNote);
+    for (final qn in lib.notes
+        .where((x) => !x.purged && x.folder == SystemFolders.quickNotes)
+        .toList()) {
+      await lib.purge(qn);
+    }
+    await uiController.pump(const Duration(milliseconds: 200));
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 420));
+    await lib.preference('theme', 'dark');
+    await lib.preference('language', 'ru');
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      find.byTooltip('Новая заметка').evaluate().isNotEmpty,
+      'Russian interface is active',
+    );
+    await screenshot('$path/../russian-dark.png');
+    await Native.call('testWindowSize', {'width': 490, 'height': 900});
+    await uiController.pump(const Duration(milliseconds: 250));
+    await screenshot('$path/../phone.png');
+    check(
+      find.byType(NoteEditor).evaluate().isNotEmpty,
+      'Narrow layout retains the selected note',
+    );
+    await uiController.tap(find.byTooltip('Рисовать'));
+    await uiController.pump(const Duration(milliseconds: 150));
+    await screenshot('$path/../phone-drawing.png');
+    await uiController.tap(find.text('Готово').last);
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      find.byType(InkSheet).evaluate().isEmpty,
+      'Drawing can be saved and closed at phone width',
+    );
+    await uiController.tap(find.byTooltip('Заметки'));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      find.text('Все заметки').evaluate().isNotEmpty &&
+          find.byType(NoteEditor).evaluate().isEmpty,
+      'Phone back navigation returns from editor to the notes list',
+    );
+    await screenshot('$path/../phone-list.png');
+    await uiController.longPress(find.text(n.title));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      find.text('Открепить').evaluate().isNotEmpty,
+      'Long press opens the note context menu',
+    );
+    await uiController.tap(find.text('Открепить'));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      !n.pinned && find.text('Сегодня').evaluate().isNotEmpty,
+      'Context menu unpins and regroups the note by date',
+    );
+    await uiController.tap(find.text('Папки'));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      find.text('На устройстве').evaluate().isNotEmpty,
+      'Phone back navigation opens the grouped folders screen',
+    );
+    await screenshot('$path/../phone-folders.png');
+    await uiController.tap(find.text('Заметки'));
+    await uiController.pump(const Duration(milliseconds: 400));
+    await uiController.tap(find.text(n.title));
+    await uiController.pump(const Duration(milliseconds: 400));
+    await uiController.tap(find.text('Aa'));
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      find.text('Форматирование').evaluate().isNotEmpty,
+      'Phone editor opens the Russian formatting panel',
+    );
+    await screenshot('$path/../phone-formatting.png');
+    await uiController.tap(find.byTooltip('Закрыть форматирование'));
+    await uiController.pump(const Duration(milliseconds: 300));
+    await Native.call('testWindowSize', {'width': 975, 'height': 850});
+    await uiController.pump(const Duration(milliseconds: 250));
+    await screenshot('$path/../tablet.png');
+    await Native.call('testWindowSize', {'width': 450, 'height': 650});
+    await uiController.pump(const Duration(milliseconds: 250));
+    await screenshot('$path/../compact.png');
+    check(errors.isEmpty, 'No Flutter rendering or layout exceptions');
+  } catch (e, stack) {
+    failures.add('$e\n$stack');
+  }
+  await lib.flush();
+  await File('$path/../results.json').writeAsString(
+    const JsonEncoder.withIndent(
+      '  ',
+    ).convert({'passed': reports, 'failed': failures, 'flutterErrors': errors}),
+  );
+  await Native.call('quit');
+}
+
+Future<void> screenshot(String path) async {
+  await WidgetsBinding.instance.endOfFrame;
+  final boundary =
+      app.captureKey.currentContext!.findRenderObject()
+          as RenderRepaintBoundary;
+  final image = await boundary.toImage(pixelRatio: 1.5);
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  await File(path).writeAsBytes(bytes!.buffer.asUint8List());
+}

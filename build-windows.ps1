@@ -1,0 +1,35 @@
+param([switch]$SkipCompile, [string]$OutDir='')
+$ErrorActionPreference='Stop'
+Set-Location $PSScriptRoot
+$sdk=Join-Path $PSScriptRoot 'toolchain\flutter'
+if(!(Test-Path $sdk)){if($env:FLUTTER_ROOT){$sdk=$env:FLUTTER_ROOT}else{throw 'Set FLUTTER_ROOT to a Flutter 3.44 SDK.'}}
+$engine=Join-Path $sdk 'bin\cache\artifacts\engine'
+$out=if($OutDir){[IO.Path]::GetFullPath($OutDir)}else{Join-Path $PSScriptRoot 'build\windows\x64\runner\Release'}
+$assets=Join-Path $out 'data\flutter_assets'
+New-Item -ItemType Directory -Force "$assets\fonts" | Out-Null
+if(!$SkipCompile){
+  '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' --verbosity=error lib/main.dart *> build\compile.log
+  if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw 'Flutter frontend failed. See build/compile.log.'}
+  if(Select-String -Path build\compile.log -Pattern 'Error:'){Get-Content build\compile.log | Select-String 'Error:' -Context 0,3;throw 'Flutter compilation failed.'}
+  & "$engine\windows-x64-release\gen_snapshot.exe" --deterministic --snapshot_kind=app-aot-elf "--elf=$out\data\app.so" build\app.dill
+  if($LASTEXITCODE -ne 0){throw 'Flutter AOT compilation failed.'}
+}
+dotnet build windows\Folio.csproj -c Release -o $out --ignore-failed-sources -p:NuGetAudit=false
+if($LASTEXITCODE -ne 0){throw 'Windows host compilation failed.'}
+function Copy-IfChanged([string]$Source, [string]$Destination) {
+  $target = if (Test-Path $Destination -PathType Container) { Join-Path $Destination (Split-Path $Source -Leaf) } else { $Destination }
+  if (Test-Path $target) {
+    $srcItem = Get-Item $Source
+    $dstItem = Get-Item $target
+    if ($srcItem.Length -eq $dstItem.Length -and (Get-FileHash $Source -Algorithm SHA256).Hash -eq (Get-FileHash $target -Algorithm SHA256).Hash) {
+      return
+    }
+  }
+  Copy-Item $Source $Destination -Force
+}
+Copy-IfChanged "$engine\windows-x64-release\flutter_windows.dll" $out
+Copy-IfChanged "$engine\windows-x64\icudtl.dat" "$out\data"
+Copy-IfChanged "$sdk\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf" "$assets\fonts"
+[IO.File]::WriteAllText("$assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
+[IO.File]::WriteAllBytes("$assets\AssetManifest.bin", [byte[]](13,0))
+Write-Output "Built native Flutter application: $out\Folio.exe"
