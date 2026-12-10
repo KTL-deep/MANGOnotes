@@ -57,18 +57,6 @@ const List<ShortcutSpec> kShortcutSpecs = [
     defaultCombo: 'Ctrl+\\',
   ),
   ShortcutSpec(
-    id: 'listView',
-    en: 'List view',
-    ru: 'Вид списка',
-    defaultCombo: 'Ctrl+1',
-  ),
-  ShortcutSpec(
-    id: 'galleryView',
-    en: 'Gallery view',
-    ru: 'Вид галереи',
-    defaultCombo: 'Ctrl+2',
-  ),
-  ShortcutSpec(
     id: 'toggleFullscreen',
     en: 'Fullscreen',
     ru: 'Полноэкранный режим',

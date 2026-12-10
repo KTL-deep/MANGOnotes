@@ -643,6 +643,11 @@ class NoteEditor extends StatefulWidget {
 
 class NoteEditorState extends State<NoteEditor> {
   bool showFormatting = false;
+  void setFormattingVisible(bool visible) {
+    if (showFormatting != visible) {
+      setState(() => showFormatting = visible);
+    }
+  }
   bool showCreatedDate = false;
   int _restoreVersion = 0;
   final List<String> _history = [];
@@ -1385,6 +1390,26 @@ class NoteEditorState extends State<NoteEditor> {
           }
         }
 
+        // Backspace / Delete on empty blocks removes the empty line cleanly and
+        // focuses the adjacent editable block. Backspace at offset 0 of a plain
+        // text block merges it into the preceding plain text block.
+        if (event.logicalKey == LogicalKeyboardKey.backspace &&
+            !ctrl &&
+            !alt &&
+            !shift) {
+          if (handleEmptyOrBoundaryDelete(b, backward: true)) {
+            return KeyEventResult.handled;
+          }
+        }
+        if (event.logicalKey == LogicalKeyboardKey.delete &&
+            !ctrl &&
+            !alt &&
+            !shift) {
+          if (handleEmptyOrBoundaryDelete(b, backward: false)) {
+            return KeyEventResult.handled;
+          }
+        }
+
         final isListOrCheck = b['type'] == 'check' || b['list'] != null;
         if (!isListOrCheck) return KeyEventResult.ignored;
 
@@ -1411,6 +1436,152 @@ class NoteEditorState extends State<NoteEditor> {
         }
       }),
   );
+
+  /// Handles Backspace (`backward: true`) and Delete (`backward: false`) on
+  /// empty blocks (removing the ghost empty line) and merging plain paragraphs
+  /// when pressing Backspace at offset 0.
+  bool handleEmptyOrBoundaryDelete(
+    Map<String, dynamic> b, {
+    required bool backward,
+  }) {
+    if (b['type'] != 'text' && b['type'] != 'check') return false;
+    final idx = note.blocks.indexOf(b);
+    if (idx < 0) return false;
+    final c = controller(b);
+    final sel = c.selection;
+
+    // 1. Empty block deletion when there are other blocks in the note.
+    if (c.text.isEmpty) {
+      if (note.blocks.length <= 1) {
+        if (b['type'] == 'check' || b['list'] != null || b['quote'] == true) {
+          setState(() {
+            b['type'] = 'text';
+            b.remove('done');
+            b.remove('list');
+            b.remove('indent');
+            b.remove('quote');
+          });
+          recordChange();
+          return true;
+        }
+        return false;
+      }
+      final removedId = b['id'] as String;
+      setState(() {
+        note.blocks.removeAt(idx);
+      });
+      controllers.remove(removedId)?.dispose();
+      focuses.remove(removedId)?.dispose();
+      recordChange();
+
+      // Choose target block to focus next.
+      Map<String, dynamic>? target;
+      bool placeAtEnd = backward;
+      if (backward) {
+        for (int i = idx - 1; i >= 0; i--) {
+          final cand = note.blocks[i];
+          if (cand['type'] == 'text' || cand['type'] == 'check') {
+            target = cand;
+            break;
+          }
+        }
+        if (target == null) {
+          for (int i = idx; i < note.blocks.length; i++) {
+            final cand = note.blocks[i];
+            if (cand['type'] == 'text' || cand['type'] == 'check') {
+              target = cand;
+              placeAtEnd = false;
+              break;
+            }
+          }
+        }
+      } else {
+        for (int i = idx; i < note.blocks.length; i++) {
+          final cand = note.blocks[i];
+          if (cand['type'] == 'text' || cand['type'] == 'check') {
+            target = cand;
+            break;
+          }
+        }
+        if (target == null) {
+          for (int i = idx - 1; i >= 0; i--) {
+            final cand = note.blocks[i];
+            if (cand['type'] == 'text' || cand['type'] == 'check') {
+              target = cand;
+              placeAtEnd = true;
+              break;
+            }
+          }
+        }
+      }
+      if (target != null) {
+        final tgt = target;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final tc = controller(tgt);
+          tc.selection = TextSelection.collapsed(
+            offset: placeAtEnd ? tc.text.length : 0,
+          );
+          active = tc;
+          activeId = tgt['id'] as String;
+          focus(tgt['id'] as String).requestFocus();
+        });
+      }
+      return true;
+    }
+
+    // 2. Backspace at offset 0 of a plain text block -> merge with previous plain text block.
+    if (backward &&
+        b['type'] == 'text' &&
+        b['list'] == null &&
+        b['quote'] != true &&
+        sel.isValid &&
+        sel.isCollapsed &&
+        sel.baseOffset == 0 &&
+        idx > 0) {
+      final prev = note.blocks[idx - 1];
+      if (prev['type'] == 'text' &&
+          prev['list'] == null &&
+          prev['quote'] != true &&
+          SectionTree.levelOf(prev) == 99 &&
+          SectionTree.levelOf(b) == 99) {
+        final pc = controller(prev);
+        final joinOffset = pc.text.length;
+        final mergedText = pc.text + c.text;
+        final mergedMarks = <Map<String, dynamic>>[
+          ...pc.marks,
+          for (final m in c.marks)
+            {
+              'a': ((m['a'] as num).toInt()) + joinOffset,
+              'b': ((m['b'] as num).toInt()) + joinOffset,
+              's': m['s'],
+            },
+        ];
+        final removedId = b['id'] as String;
+        prev['text'] = mergedText;
+        prev['marks'] = mergedMarks;
+        pc.marks = mergedMarks;
+        pc.value = TextEditingValue(
+          text: mergedText,
+          selection: TextSelection.collapsed(offset: joinOffset),
+        );
+        setState(() {
+          note.blocks.removeAt(idx);
+        });
+        controllers.remove(removedId)?.dispose();
+        focuses.remove(removedId)?.dispose();
+        recordChange();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          active = pc;
+          activeId = prev['id'] as String;
+          focus(prev['id'] as String).requestFocus();
+        });
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Handles Enter inside a quote block:
   /// - `ctrl: true`: always inserts `\n` inside the quote (two presses create a blank line inside the quote).
@@ -2224,14 +2395,15 @@ class NoteEditorState extends State<NoteEditor> {
                 IconButton(
                   tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
                   onPressed: clearActiveFormatting,
-                  icon: const Icon(Icons.format_clear, size: 19),
+                  icon: const Icon(AppIcons.clearFormat, size: 19),
                 ),
                 IconButton(
                   tooltip: lib.t('Close formatting', 'Закрыть форматирование'),
                   onPressed: () => setState(() => showFormatting = false),
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(AppIcons.close),
                   style: IconButton.styleFrom(
                     backgroundColor: cs.surfaceContainer,
+                    shape: const CircleBorder(),
                   ),
                 ),
               ],
@@ -2243,7 +2415,6 @@ class NoteEditorState extends State<NoteEditor> {
               child: Row(
                 children: [
                   for (final option in [
-                    ('title', lib.t('Title', 'Название'), 23.0),
                     ('heading', lib.t('Heading', 'Заголовок'), 20.0),
                     ('subheading', lib.t('Subheading', 'Подзаголовок'), 17.5),
                     ('body', lib.t('Body', 'Основной'), 15.5),
@@ -2283,22 +2454,22 @@ class NoteEditorState extends State<NoteEditor> {
               children: [
                 for (final pair in [
                   (
-                    Icons.format_bold,
+                    AppIcons.bold,
                     'bold',
                     lib.t('Bold (Ctrl+B)', 'Жирный (Ctrl+B)'),
                   ),
                   (
-                    Icons.format_italic,
+                    AppIcons.italic,
                     'italic',
                     lib.t('Italic (Ctrl+I)', 'Курсив (Ctrl+I)'),
                   ),
                   (
-                    Icons.format_underlined,
+                    AppIcons.underline,
                     'underline',
                     lib.t('Underline (Ctrl+U)', 'Подчёркивание (Ctrl+U)'),
                   ),
                   (
-                    Icons.format_strikethrough,
+                    AppIcons.strike,
                     'strike',
                     lib.t(
                       'Strikethrough (Ctrl+Shift+X)',
@@ -2317,6 +2488,9 @@ class NoteEditorState extends State<NoteEditor> {
                       foregroundColor: selected(pair.$2)
                           ? cs.onPrimary
                           : cs.onSurface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       minimumSize: const Size(42, 36),
                     ),
                   ),
@@ -2324,10 +2498,13 @@ class NoteEditorState extends State<NoteEditor> {
                   key: const ValueKey('btn-quote'),
                   tooltip: lib.t("Block quote (Ctrl+')", "Цитата (Ctrl+')"),
                   onPressed: toggleQuote,
-                  icon: const Icon(Icons.format_quote, size: 20),
+                  icon: const Icon(AppIcons.quote, size: 20),
                   style: IconButton.styleFrom(
                     backgroundColor: isQuote ? cs.primary : cs.surfaceContainer,
                     foregroundColor: isQuote ? cs.onPrimary : cs.onSurface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     minimumSize: const Size(42, 36),
                   ),
                 ),
@@ -2338,10 +2515,13 @@ class NoteEditorState extends State<NoteEditor> {
                     'Разделительная линия (Ctrl+L)',
                   ),
                   onPressed: () => add('divider'),
-                  icon: const Icon(Icons.horizontal_rule, size: 20),
+                  icon: const Icon(AppIcons.divider, size: 20),
                   style: IconButton.styleFrom(
                     backgroundColor: cs.surfaceContainer,
                     foregroundColor: cs.onSurface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     minimumSize: const Size(42, 36),
                   ),
                 ),
@@ -2961,7 +3141,7 @@ class NoteEditorState extends State<NoteEditor> {
     switch (id) {
       case 'table':
         return tool(
-          Icons.table_chart_outlined,
+          AppIcons.table,
           lib.t('Add table', 'Добавить таблицу'),
           () => add('table'),
         );
@@ -2991,19 +3171,19 @@ class NoteEditorState extends State<NoteEditor> {
         );
       case 'checklist':
         return tool(
-          Icons.check_circle_outline,
+          AppIcons.checklist,
           lib.t('Add checklist item', 'Добавить задачу'),
           () => add('check'),
         );
       case 'attach':
         return tool(
-          Icons.attach_file,
+          AppIcons.attachments,
           lib.t('Attach a file', 'Прикрепить файл'),
           attach,
         );
       case 'draw':
         return tool(
-          Icons.draw_outlined,
+          AppIcons.draw,
           lib.t('Draw', 'Рисовать'),
           () => add('drawing'),
         );
@@ -3011,14 +3191,14 @@ class NoteEditorState extends State<NoteEditor> {
         return IconButton(
           tooltip: lib.t('Undo', 'Отменить'),
           onPressed: _history.length > 1 ? undo : null,
-          icon: const Icon(Icons.undo, size: 20),
+          icon: const Icon(AppIcons.undo, size: 20),
           style: IconButton.styleFrom(foregroundColor: cs.primary),
         );
       case 'redo':
         return IconButton(
           tooltip: lib.t('Redo', 'Повторить'),
           onPressed: _future.isNotEmpty ? redo : null,
-          icon: const Icon(Icons.redo, size: 20),
+          icon: const Icon(AppIcons.redo, size: 20),
           style: IconButton.styleFrom(foregroundColor: cs.primary),
         );
       case 'pin':
@@ -3360,11 +3540,6 @@ class NoteEditorState extends State<NoteEditor> {
           control: true,
           shift: true,
         ): () => format('strike'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyT,
-          control: true,
-          shift: true,
-        ): () => format('title'),
         const SingleActivator(
           LogicalKeyboardKey.keyH,
           control: true,
@@ -4174,7 +4349,9 @@ class NoteEditorState extends State<NoteEditor> {
           decoration: InputDecoration(
             hintText: b['type'] == 'check'
                 ? lib.t('To do', 'Задача')
-                : lib.t('Start writing…', 'Начните писать…'),
+                : (note.blocks.length == 1
+                      ? lib.t('Start writing…', 'Начните писать…')
+                      : null),
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,

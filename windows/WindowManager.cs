@@ -109,7 +109,7 @@ internal sealed class WindowManager : ApplicationContext
         if (quickNoteWindow != null && !quickNoteWindow.IsDisposed)
         {
             quickNoteWindow.TopMost = quickNoteAlwaysOnTop;
-            RestoreAndFocus(quickNoteWindow);
+            quickNoteWindow.AnimateQuickNoteShow();
             quickNoteWindow.SendHostEvent(JsonSerializer.Serialize(new
             {
                 @event = "quickNoteActivate",
@@ -129,7 +129,7 @@ internal sealed class WindowManager : ApplicationContext
         win.TopMost = quickNoteAlwaysOnTop;
         quickNoteWindow = win;
         TrackWindow(win);
-        win.Show();
+        win.AnimateQuickNoteShow();
         if (captureClipboard)
         {
             win.SendHostEvent(JsonSerializer.Serialize(new
@@ -146,8 +146,7 @@ internal sealed class WindowManager : ApplicationContext
     {
         if (quickNoteWindow != null && !quickNoteWindow.IsDisposed)
         {
-            quickNoteWindow.PersistGeometry(force: true);
-            quickNoteWindow.Hide();
+            quickNoteWindow.AnimateQuickNoteHide();
             return true;
         }
         return false;

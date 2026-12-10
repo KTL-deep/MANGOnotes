@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../library.dart';
+import 'icons.dart';
 
 class ToolbarActionMeta {
   final String id;
@@ -25,72 +26,72 @@ class ToolbarCatalog {
   static const List<ToolbarActionMeta> items = [
     ToolbarActionMeta(
       id: 'table',
-      icon: Icons.table_chart_outlined,
+      icon: AppIcons.table,
       en: 'Add table',
       ru: 'Добавить таблицу',
       shortcut: 'Ctrl+Alt+T',
     ),
     ToolbarActionMeta(
       id: 'format',
-      icon: Icons.text_fields,
+      icon: AppIcons.format,
       en: 'Formatting',
       ru: 'Форматирование',
     ),
     ToolbarActionMeta(
       id: 'checklist',
-      icon: Icons.check_circle_outline,
+      icon: AppIcons.checklist,
       en: 'Add checklist item',
       ru: 'Добавить задачу',
       shortcut: 'Ctrl+Shift+L',
     ),
     ToolbarActionMeta(
       id: 'attach',
-      icon: Icons.attach_file,
+      icon: AppIcons.attachments,
       en: 'Attach a file',
       ru: 'Прикрепить файл',
       shortcut: 'Ctrl+Shift+A',
     ),
     ToolbarActionMeta(
       id: 'draw',
-      icon: Icons.draw_outlined,
+      icon: AppIcons.draw,
       en: 'Draw',
       ru: 'Рисовать',
     ),
     ToolbarActionMeta(
       id: 'undo',
-      icon: Icons.undo,
+      icon: AppIcons.undo,
       en: 'Undo',
       ru: 'Отменить',
       shortcut: 'Ctrl+Z',
     ),
     ToolbarActionMeta(
       id: 'redo',
-      icon: Icons.redo,
+      icon: AppIcons.redo,
       en: 'Redo',
       ru: 'Повторить',
       shortcut: 'Ctrl+Y',
     ),
     ToolbarActionMeta(
       id: 'pin',
-      icon: Icons.push_pin_outlined,
+      icon: AppIcons.pinned,
       en: 'Pin note',
       ru: 'Закрепить',
     ),
     ToolbarActionMeta(
       id: 'move',
-      icon: Icons.drive_file_move_outline,
+      icon: AppIcons.move,
       en: 'Move to folder',
       ru: 'Переместить в папку',
     ),
     ToolbarActionMeta(
       id: 'lock',
-      icon: Icons.lock_outline,
+      icon: AppIcons.lock,
       en: 'Note protection',
       ru: 'Защита заметки',
     ),
     ToolbarActionMeta(
       id: 'duplicate',
-      icon: Icons.copy_outlined,
+      icon: AppIcons.duplicate,
       en: 'Duplicate',
       ru: 'Дублировать',
       shortcut: 'Ctrl+D',

@@ -18,6 +18,8 @@ import '../lib/editor/link_utils.dart';
 import '../lib/editor/list_table_utils.dart';
 import '../lib/editor/rich_text_utils.dart';
 import '../lib/editor/table_block.dart';
+import '../lib/io/markdown_importer.dart';
+import '../lib/io/note_exporter.dart';
 import '../lib/platform.dart';
 import '../lib/ui/link_dialog.dart';
 import '../lib/ui/smart_folder_dialog.dart';
@@ -1532,16 +1534,38 @@ void main(List<String> args) async {
           find.text('Call Recordings').evaluate().isEmpty,
       'Sidebar displays all required system folders and hides empty Call Recordings',
     );
-    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
-    await uiController.pump(const Duration(milliseconds: 150));
+    // Stage 6.2 checks: neutral non-yellow Settings/Dialog surfaces even with Amber accent,
+    // decluttered top bars, and multi-select moved inside the 3-dots list menu.
+    final amberLight = FolioTheme.build(dark: false, accentId: 'amber');
+    final amberDark = FolioTheme.build(dark: true, accentId: 'amber');
+    check(
+      amberLight.dialogTheme.backgroundColor == const Color(0xffffffff) &&
+          amberLight.colorScheme.surfaceContainerHigh == const Color(0xffffffff) &&
+          amberLight.colorScheme.surfaceTint == Colors.transparent &&
+          amberDark.dialogTheme.backgroundColor == const Color(0xff18181b) &&
+          amberDark.colorScheme.surfaceTint == Colors.transparent,
+      'Settings and dialog surfaces stay neutral white/dark with zero yellow tint under Amber accent',
+    );
+    check(
+      find.byKey(const ValueKey('toggle-select-mode')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('workspace-more-menu')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('list-more-menu')).evaluate().isNotEmpty,
+      'Top bars are decluttered and multi-select is moved into the 3-dots menu',
+    );
+    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
+    await uiController.pump(const Duration(milliseconds: 250));
+    await uiController.tap(find.byKey(const ValueKey('menu-toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 200));
     await uiController.tap(find.text(n.title).first);
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
       'Multi-select mode shows the bulk operations bar when notes are selected',
     );
-    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
-    await uiController.pump(const Duration(milliseconds: 150));
+    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
+    await uiController.pump(const Duration(milliseconds: 250));
+    await uiController.tap(find.byKey(const ValueKey('menu-toggle-select-mode')));
+    await uiController.pump(const Duration(milliseconds: 200));
     final nowDt = DateTime.now();
     final old30 = lib.create()
       ..title = 'Two weeks ago'
@@ -2280,47 +2304,226 @@ void main(List<String> args) async {
     await uiController.tap(find.text('Cancel').last);
     await sfDialogFuture;
     await uiController.pump(const Duration(milliseconds: 150));
-    // Gallery view toggle, responsive cards, multi-select, drill-in editor, and back to list
-    await uiController.tap(find.byKey(const ValueKey('view-mode-gallery')));
-    await uiController.pump(const Duration(milliseconds: 250));
+    // Stage 6.1 checks: Gallery removed, redundant 'Notes' folder tab removed, 'Title' format style removed
     check(
-      lib.viewMode == 'gallery' &&
-          find.byKey(const ValueKey('gallery-grid')).evaluate().isNotEmpty &&
-          find.byKey(ValueKey('gallery-card-${n.id}')).evaluate().isNotEmpty,
-      'Gallery view switches cleanly and renders adaptive note cards',
+      find.byKey(const ValueKey('view-mode-gallery')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('view-mode-list')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('folder-drop-notes')).evaluate().isEmpty,
+      'Gallery switcher and redundant Notes folder tab are removed from the workspace chrome',
     );
-    await screenshot('$path/../stage5-gallery.png');
-    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
-    await uiController.pump(const Duration(milliseconds: 120));
-    await uiController.tap(find.byKey(ValueKey('gallery-card-${tNote1.id}')));
-    await uiController.pump(const Duration(milliseconds: 120));
-    check(
-      find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
-      'Multi-select works directly on gallery cards',
-    );
-    await uiController.tap(find.byKey(const ValueKey('toggle-select-mode')));
-    await uiController.pump(const Duration(milliseconds: 120));
-    await uiController.tap(find.byKey(ValueKey('gallery-card-${n.id}')));
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(
-      find.byType(NoteEditor).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('gallery-back-btn')).evaluate().isNotEmpty,
-      'Tapping a gallery card opens the note editor with a Back to Gallery button',
-    );
-    await uiController.tap(find.byKey(const ValueKey('gallery-back-btn')));
-    await uiController.pump(const Duration(milliseconds: 200));
-    check(
-      find.byKey(const ValueKey('gallery-grid')).evaluate().isNotEmpty,
-      'Back to Gallery returns to the adaptive card grid',
-    );
-    await uiController.tap(find.byKey(const ValueKey('view-mode-list')));
-    await uiController.pump(const Duration(milliseconds: 200));
     await lib.purge(tNote1);
     await lib.purge(tNote2);
     await lib.purge(tNote3);
     await uiController.pump(const Duration(milliseconds: 200));
     await uiController.tap(find.text(n.title).first);
     await uiController.pump(const Duration(milliseconds: 420));
+    final s61Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    s61Editor.setFormattingVisible(true);
+    await uiController.pump(const Duration(milliseconds: 260));
+    check(
+      find.widgetWithText(TextButton, 'Title').evaluate().isEmpty &&
+          find.widgetWithText(TextButton, 'Heading').evaluate().isNotEmpty &&
+          find.widgetWithText(TextButton, 'Subheading').evaluate().isNotEmpty,
+      'Title style is removed from formatting panel while Heading and Subheading remain',
+    );
+    s61Editor.setFormattingVisible(false);
+    await uiController.pump(const Duration(milliseconds: 260));
+
+    // --- Stage 6.3 checks: Markdown importer, 5-format exporter (incl. Cyrillic PDF),
+    // folder double-click rename, per-folder grouping, two-step swipe tiles,
+    // Attachments catalog, empty-line Backspace/Delete, startup last note, WebDAV test ---
+    final mdSample = '''---
+title: Импорт Markdown
+tags: [работа, #план]
+---
+
+## Раздел задач
+---
+- [ ] Первая задача
+- [x] Готовая задача
+* Маркированный пункт
+1. Нумерованный пункт
+> Важная цитата
+
+| Колонка A | Колонка B |
+| --- | --- |
+| Значение 1 | Значение 2 |
+
+Текст с **жирным**, *курсивом*, ~~зачёркнутым~~, `кодом` и [ссылкой](https://example.com).
+''';
+    final mdParsed = MarkdownImporter.parse(mdSample, fallbackTitle: 'fallback');
+    check(
+      mdParsed.title == 'Импорт Markdown' &&
+          mdParsed.tags.contains('#работа') &&
+          mdParsed.blocks.any((b) => b['type'] == 'divider') &&
+          mdParsed.blocks.any((b) => b['type'] == 'check' && b['done'] == true) &&
+          mdParsed.blocks.any((b) => b['type'] == 'table') &&
+          mdParsed.blocks.any((b) => b['quote'] == true) &&
+          mdParsed.blocks.any((b) => b['list'] == 'bullet') &&
+          mdParsed.blocks.any((b) => b['list'] == 'number') &&
+          mdParsed.blocks.any(
+            (b) => (b['marks'] as List? ?? []).any(
+              (m) => m['s'] == 'url:https://example.com',
+            ),
+          ),
+      'MarkdownImporter converts --- dividers, headings, checklists, lists, quotes, tables, inline styles, and frontmatter',
+    );
+
+    final exportNote = Note(
+      id: 'exp-test',
+      title: 'Экспорт Заметки',
+      tags: '#тест',
+      blocks: mdParsed.blocks,
+    );
+    final expMd = NoteExporter.toMarkdown(exportNote);
+    final expTxt = NoteExporter.toPlainText(exportNote);
+    final expHtml = NoteExporter.toHtml(exportNote);
+    final expPdf = await NoteExporter.toPdfBytes(exportNote);
+    final pdfHeader = ascii.decode(expPdf.take(8).toList(), allowInvalid: true);
+    final pdfTail = ascii.decode(
+      expPdf.skip(expPdf.length - 12).toList(),
+      allowInvalid: true,
+    );
+    check(
+      expMd.contains('---') &&
+          expMd.contains('- [x] Готовая задача') &&
+          expTxt.contains('Экспорт Заметки') &&
+          expHtml.contains('<!DOCTYPE html>') &&
+          expHtml.contains('<table>') &&
+          expHtml.contains('Экспорт Заметки') &&
+          pdfHeader.startsWith('%PDF-1.4') &&
+          pdfTail.contains('%%EOF') &&
+          expPdf.length > 1000,
+      'NoteExporter generates Markdown, Plain Text, standalone HTML, and valid multi-element Cyrillic PDF 1.4',
+    );
+
+    // Empty line Backspace / Delete removal check
+    final emptyBlock = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': '',
+      'marks': <dynamic>[],
+    };
+    final prevCount = n.blocks.length;
+    n.blocks.add(emptyBlock);
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 160));
+    final deletedEmpty = s61Editor.handleEmptyOrBoundaryDelete(
+      emptyBlock,
+      backward: true,
+    );
+    await uiController.pump(const Duration(milliseconds: 160));
+    check(
+      deletedEmpty && n.blocks.length == prevCount,
+      'Pressing Backspace on an empty text block deletes the empty line cleanly',
+    );
+
+    // Per-folder grouping (date / tags / none) + Double-click folder heading rename
+    final grpFolder = Folder(id: uid(), name: 'Stage63 Folder');
+    lib.folders.add(grpFolder);
+    await lib.folderSave(grpFolder);
+    final gNote1 = lib.create(grpFolder.id)
+      ..title = 'Tagged Note'
+      ..tags = '#work';
+    final gNote2 = lib.create(grpFolder.id)..title = 'Plain Note';
+    lib.changed(gNote1);
+    lib.changed(gNote2);
+    await lib.setGroupForView(grpFolder.id, 'tags');
+    await uiController.pump(const Duration(milliseconds: 160));
+    await uiController.tap(find.text('Stage63 Folder').first);
+    await uiController.pump(const Duration(milliseconds: 220));
+    check(
+      lib.effectiveGroup(grpFolder.id) == 'tags' &&
+          find.text('#work').evaluate().isNotEmpty &&
+          find.text('Untagged').evaluate().isNotEmpty,
+      'Folder grouping by tags displays tag sections and Untagged group',
+    );
+    await lib.setGroupForView(grpFolder.id, 'none');
+    await uiController.pump(const Duration(milliseconds: 180));
+    check(
+      lib.effectiveGroup(grpFolder.id) == 'none' &&
+          find.text('Untagged').evaluate().isEmpty,
+      'No grouping mode renders a flat note list without section headers',
+    );
+
+    // Double-click folder title to rename inline
+    final headingFinder = find.byKey(const ValueKey('folder-heading-title'));
+    await uiController.tap(headingFinder);
+    await uiController.pump(const Duration(milliseconds: 60));
+    await uiController.tap(headingFinder);
+    await uiController.pump(const Duration(milliseconds: 180));
+    final headingInput = find.byKey(const ValueKey('folder-heading-input'));
+    final inlineRenameStarted = headingInput.evaluate().isNotEmpty;
+    if (inlineRenameStarted) {
+      final tf = uiController.widget<TextField>(headingInput);
+      tf.controller!.text = 'Renamed Inline';
+      tf.onSubmitted!('Renamed Inline');
+      await uiController.pump(const Duration(milliseconds: 220));
+    }
+    check(
+      inlineRenameStarted && grpFolder.name == 'Renamed Inline',
+      'Double-clicking the open folder title renames the folder inline',
+    );
+
+    // Two-step swipe tile: first swipe left opens Move/Share/Delete tray without deleting;
+    // second swipe left deletes the note. First swipe right opens Pin tray; second swipe right pins.
+    final swipeFinder = find.byKey(ValueKey('swipe-${gNote2.id}'));
+    await uiController.drag(swipeFinder, const Offset(110, 0));
+    await uiController.pump(const Duration(milliseconds: 360));
+    final pinTrayShown = find.byKey(ValueKey('swipe-pin-${gNote2.id}')).evaluate().isNotEmpty && !gNote2.pinned;
+    await uiController.drag(swipeFinder, const Offset(110, 0));
+    await uiController.pump(const Duration(milliseconds: 360));
+    final secondSwipePinned = gNote2.pinned;
+    await uiController.drag(swipeFinder, const Offset(-140, 0));
+    await uiController.pump(const Duration(milliseconds: 360));
+    final actionTrayShown =
+        find.byKey(ValueKey('swipe-move-${gNote2.id}')).evaluate().isNotEmpty &&
+        find.byKey(ValueKey('swipe-share-${gNote2.id}')).evaluate().isNotEmpty &&
+        find.byKey(ValueKey('swipe-delete-${gNote2.id}')).evaluate().isNotEmpty &&
+        gNote2.deleted == null;
+    await uiController.drag(swipeFinder, const Offset(-140, 0));
+    await uiController.pump(const Duration(milliseconds: 360));
+    check(
+      pinTrayShown && secondSwipePinned && actionTrayShown && gNote2.deleted != null,
+      'Two-step swipe reveals Pin / Move+Share+Delete trays on first swipe and executes on second swipe',
+    );
+
+    // Attachments tab renders the dedicated Attachments Catalog with source note badges
+    await uiController.tap(find.text('Attachments').first);
+    await uiController.pump(const Duration(milliseconds: 280));
+    final catalogItems = lib.attachmentCatalog();
+    check(
+      find.byKey(const ValueKey('attachments-catalog-view')).evaluate().isNotEmpty &&
+          catalogItems.isNotEmpty &&
+          find.byKey(ValueKey('att-source-${catalogItems.first.id}')).evaluate().isNotEmpty,
+      'Attachments tab renders concrete attachments with clickable source-note badges',
+    );
+    await screenshot('$path/../stage63-attachments.png');
+    await uiController.tap(find.byKey(ValueKey('att-source-${catalogItems.first.id}')));
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      find.byType(NoteEditor).evaluate().isNotEmpty,
+      'Clicking an attachment source badge navigates directly to its parent note',
+    );
+
+    // Startup last note preference & WebDAV test connection validation
+    await lib.preference('openLastNoteOnStartup', 'true');
+    final badDav = await lib.testWebDavConnection('http://insecure.local', 'u', 'p');
+    check(
+      lib.openLastNoteOnStartup &&
+          lib.resolveLastOpenedNote() != null &&
+          !badDav.ok &&
+          badDav.statusCode == 0,
+      'Open-last-note startup option persists and WebDAV test validates HTTPS URL cleanly',
+    );
+    await lib.preference('openLastNoteOnStartup', 'false');
+    await lib.purge(gNote1);
+    await lib.purge(gNote2);
+    await lib.removeFolder(grpFolder);
+    await uiController.tap(find.text('All Notes').first);
+    await uiController.pump(const Duration(milliseconds: 220));
+    await uiController.tap(find.text(n.title).first);
+    await uiController.pump(const Duration(milliseconds: 320));
     // --- Stage 6: External/internal links, >> autocomplete, sections, history, preview cards & Quick Note ---
     final foundUrls = LinkUtils.findUrls(
       'Docs: https://flutter.dev/desktop, mail mailto:hi@folio.app, IDE vscode://file/c:/notes.md.',
@@ -2745,7 +2948,7 @@ void main(List<String> args) async {
       'Phone back navigation opens the grouped folders screen',
     );
     await screenshot('$path/../phone-folders.png');
-    await uiController.tap(find.text('Заметки'));
+    await uiController.tap(find.text('Все заметки'));
     await uiController.pump(const Duration(milliseconds: 400));
     await uiController.tap(find.text(n.title));
     await uiController.pump(const Duration(milliseconds: 400));

@@ -33,6 +33,7 @@ class Folder {
   int order;
   String? sortBy;
   bool? sortAsc;
+  String? groupBy; // 'date' | 'tags' | 'none'
   int updated;
   bool removed;
 
@@ -44,6 +45,7 @@ class Folder {
     this.order = 0,
     this.sortBy,
     this.sortAsc,
+    this.groupBy,
     int? updated,
     this.removed = false,
   }) : updated = updated ?? DateTime.now().millisecondsSinceEpoch;
@@ -56,6 +58,7 @@ class Folder {
     order: (j['order'] as num?)?.toInt() ?? 0,
     sortBy: j['sortBy'] as String?,
     sortAsc: j['sortAsc'] as bool?,
+    groupBy: j['groupBy'] as String?,
     updated: j['updated'],
     removed: j['removed'] ?? false,
   );
@@ -68,6 +71,7 @@ class Folder {
     'order': order,
     if (sortBy != null) 'sortBy': sortBy,
     if (sortAsc != null) 'sortAsc': sortAsc,
+    if (groupBy != null) 'groupBy': groupBy,
     'updated': updated,
     'removed': removed,
   };

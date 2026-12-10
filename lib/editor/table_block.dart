@@ -508,8 +508,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                       c + 1: FixedColumnWidth(widths[c]),
                   },
                   border: TableBorder.all(
-                    color: cs.outlineVariant,
-                    borderRadius: BorderRadius.circular(6),
+                    color: cs.outlineVariant.withValues(alpha: .75),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   children: [
                     // Column selection handle header row + per-column width drag handle
@@ -954,7 +954,11 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                 : FontWeight.normal,
             fontStyle: style['italic'] == true ? FontStyle.italic : null,
           ),
-          decoration: const InputDecoration(border: InputBorder.none),
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+          ),
           onChanged: (v) {
             if (v.contains('\t')) {
               // Automatically parse pasted TSV / Excel matrix!

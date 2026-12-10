@@ -1,6 +1,23 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 
+/// Unified corner radius scale following `.agents/skills/mango-rounded-ui/SKILL.md`.
+class AppRadii {
+  static const double xs = 10.0;
+  static const double sm = 12.0;
+  static const double md = 14.0;
+  static const double lg = 18.0;
+  static const double xl = 24.0;
+  static const double pill = 999.0;
+
+  static final BorderRadius brXs = BorderRadius.circular(xs);
+  static final BorderRadius brSm = BorderRadius.circular(sm);
+  static final BorderRadius brMd = BorderRadius.circular(md);
+  static final BorderRadius brLg = BorderRadius.circular(lg);
+  static final BorderRadius brXl = BorderRadius.circular(xl);
+  static final BorderRadius brPill = BorderRadius.circular(pill);
+}
+
 class AccentOption {
   final String id;
   final String en;
@@ -84,23 +101,45 @@ class FolioTheme {
 
   static ThemeData build({required bool dark, required String accentId}) {
     final accent = resolveAccent(accentId);
+    final surface = dark ? const Color(0xff18181b) : const Color(0xffffffff);
+    final surfaceLowest = dark
+        ? const Color(0xff111113)
+        : const Color(0xffffffff);
+    final surfaceLow = dark
+        ? const Color(0xff141417)
+        : const Color(0xfff5f5f7);
+    final surfaceMid = dark
+        ? const Color(0xff242428)
+        : const Color(0xffececf0);
+    final surfaceHigh = dark
+        ? const Color(0xff1e1e22)
+        : const Color(0xffffffff);
+    final surfaceHighest = dark
+        ? const Color(0xff2c2c32)
+        : const Color(0xffe4e4ea);
+
+    // Override ALL surfaceContainer tiers and disable surfaceTint so accent
+    // seeds (like Amber) never tint dialogs, settings panels, or menus yellow.
     final cs = ColorScheme.fromSeed(
       seedColor: accent.seed,
       brightness: dark ? Brightness.dark : Brightness.light,
     ).copyWith(
       primary: dark ? accent.darkPrimary : accent.lightPrimary,
       onPrimary: dark ? accent.darkOnPrimary : Colors.white,
-      surface: dark ? const Color(0xff1c1c1e) : Colors.white,
-      surfaceContainerLowest: dark ? const Color(0xff121214) : Colors.white,
-      surfaceContainerLow:
-          dark ? const Color(0xff141416) : const Color(0xfff4f4f6),
-      surfaceContainer:
-          dark ? const Color(0xff2a2a2d) : const Color(0xffe8e8ed),
-      outlineVariant:
-          dark ? const Color(0xff38383c) : const Color(0xffd6d6dc),
-      onSurface: dark ? const Color(0xfff5f5f7) : const Color(0xff1c1c1e),
-      onSurfaceVariant:
-          dark ? const Color(0xff9a9aa0) : const Color(0xff6e6e73),
+      surface: surface,
+      surfaceContainerLowest: surfaceLowest,
+      surfaceContainerLow: surfaceLow,
+      surfaceContainer: surfaceMid,
+      surfaceContainerHigh: surfaceHigh,
+      surfaceContainerHighest: surfaceHighest,
+      surfaceTint: Colors.transparent,
+      outlineVariant: dark
+          ? const Color(0xff34343a)
+          : const Color(0xffdcdce2),
+      onSurface: dark ? const Color(0xfff5f5f7) : const Color(0xff18181b),
+      onSurfaceVariant: dark
+          ? const Color(0xff9a9aa2)
+          : const Color(0xff6b6b72),
     );
 
     return ThemeData(
@@ -111,40 +150,107 @@ class FolioTheme {
       scaffoldBackgroundColor: cs.surface,
       dividerColor: cs.outlineVariant,
       tooltipTheme: TooltipThemeData(
-        waitDuration: const Duration(milliseconds: 450),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        waitDuration: const Duration(milliseconds: 420),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         textStyle: TextStyle(fontSize: 12, color: cs.onInverseSurface),
         decoration: BoxDecoration(
           color: cs.inverseSurface,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: AppRadii.brXs,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+          shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+          side: BorderSide(color: cs.outlineVariant.withValues(alpha: .8)),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          shape: RoundedRectangleBorder(borderRadius: AppRadii.brSm),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+          ),
+          side: WidgetStatePropertyAll(
+            BorderSide(color: cs.outlineVariant.withValues(alpha: .7)),
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: cs.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: dark ? 10 : 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadii.brXl,
+          side: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: dark ? .5 : .45),
+          ),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: cs.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadii.xl)),
+        ),
+      ),
+      cardTheme: CardThemeData(
+        color: cs.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadii.brLg,
+          side: BorderSide(color: cs.outlineVariant.withValues(alpha: .45)),
+        ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         isDense: true,
+        filled: false,
         focusedBorder: OutlineInputBorder(
-          borderSide: BorderSide(color: cs.primary, width: 1.4),
-          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: cs.primary, width: 1.5),
+          borderRadius: AppRadii.brMd,
         ),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: cs.outlineVariant.withValues(alpha: .8)),
+          borderRadius: AppRadii.brMd,
+        ),
+        border: OutlineInputBorder(borderRadius: AppRadii.brMd),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        elevation: 6,
+        color: cs.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadii.brLg,
+          side: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: dark ? .55 : .45),
+          ),
+        ),
+        elevation: 8,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(borderRadius: AppRadii.brPill),
+        side: BorderSide(color: cs.outlineVariant.withValues(alpha: .6)),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
           foregroundColor: cs.onSurfaceVariant,
-          minimumSize: const Size(32, 32),
+          minimumSize: const Size(34, 34),
           padding: const EdgeInsets.all(7),
+          shape: RoundedRectangleBorder(borderRadius: AppRadii.brXs),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
       ),

@@ -7,6 +7,7 @@ import '../editor/link_utils.dart';
 import '../library.dart';
 import '../models.dart';
 import '../platform.dart';
+import 'icons.dart';
 import 'theme.dart';
 
 /// Compact floating Quick Note window for Windows (`--quick-note`).
@@ -269,7 +270,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.bolt, size: 18, color: cs.primary),
+                          Icon(AppIcons.quickNote, size: 18, color: cs.primary),
                           const SizedBox(width: 5),
                           Text(
                             lib.t('Quick Note', 'Быстрая заметка'),
@@ -290,7 +291,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                               note = lib.openOrCreateQuickNote(forceNew: true);
                               _editorRev++;
                             }),
-                            icon: const Icon(Icons.note_add_outlined, size: 18),
+                            icon: const Icon(Icons.note_add_rounded, size: 18),
                           ),
                           IconButton(
                             key: const ValueKey('qn-capture-btn'),
@@ -300,7 +301,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                             ),
                             visualDensity: VisualDensity.compact,
                             onPressed: _captureFromBrowserOrClipboard,
-                            icon: const Icon(Icons.add_link, size: 19),
+                            icon: const Icon(Icons.add_link_rounded, size: 19),
                           ),
                           IconButton(
                             key: const ValueKey('qn-paste-file-btn'),
@@ -311,7 +312,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                             visualDensity: VisualDensity.compact,
                             onPressed: _pasteClipboardAttachment,
                             icon: const Icon(
-                              Icons.add_photo_alternate_outlined,
+                              Icons.add_photo_alternate_rounded,
                               size: 18,
                             ),
                           ),
@@ -328,9 +329,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                             visualDensity: VisualDensity.compact,
                             onPressed: _toggleTopMost,
                             icon: Icon(
-                              topMost
-                                  ? Icons.push_pin
-                                  : Icons.push_pin_outlined,
+                              AppIcons.pinned,
                               size: 17,
                               color: topMost ? cs.primary : cs.onSurfaceVariant,
                             ),
@@ -343,14 +342,14 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                             ),
                             visualDensity: VisualDensity.compact,
                             onPressed: _openInMainEditor,
-                            icon: const Icon(Icons.open_in_full, size: 17),
+                            icon: const Icon(Icons.open_in_full_rounded, size: 17),
                           ),
                           IconButton(
                             key: const ValueKey('qn-hide-btn'),
                             tooltip: lib.t('Hide (Esc)', 'Скрыть (Esc)'),
                             visualDensity: VisualDensity.compact,
                             onPressed: _hideQuickNote,
-                            icon: const Icon(Icons.close, size: 18),
+                            icon: const Icon(AppIcons.close, size: 18),
                           ),
                         ],
                       ),

@@ -18,6 +18,11 @@ android/.gradle/
 android/local.properties
 android/**/build/
 
+# Signing secrets (never commit release keys)
+*.jks
+*.keystore
+android/key.properties
+
 # Local runtime & user data files
 *.sqlite
 *.sqlite-wal

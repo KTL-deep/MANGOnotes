@@ -23,6 +23,46 @@ class SortConfig {
   });
 }
 
+class WebDavCheckResult {
+  final bool ok;
+  final int statusCode;
+  final int latencyMs;
+  final bool fileExists;
+  final bool supportsEtag;
+  final String message;
+
+  const WebDavCheckResult({
+    required this.ok,
+    required this.statusCode,
+    required this.latencyMs,
+    required this.fileExists,
+    required this.supportsEtag,
+    required this.message,
+  });
+}
+
+class AttachmentCatalogItem {
+  final String id;
+  final Note note;
+  final Map<String, dynamic> block;
+  final String kind; // 'image' | 'pdf' | 'file' | 'drawing' | 'link'
+  final String title;
+  final String subtitle;
+  final int sizeBytes;
+  final int updatedAt;
+
+  const AttachmentCatalogItem({
+    required this.id,
+    required this.note,
+    required this.block,
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    required this.sizeBytes,
+    required this.updatedAt,
+  });
+}
+
 class Library extends ChangeNotifier {
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
@@ -63,13 +103,16 @@ class Library extends ChangeNotifier {
       status = '';
   bool sortAsc = false;
   final Map<String, ({String by, bool asc})> viewSorts = {};
+  final Map<String, String> viewGroups = {}; // viewId -> 'date' | 'tags' | 'none'
+  String defaultGroupBy = 'date';
+  bool openLastNoteOnStartup = false;
+  String? lastOpenedNoteId;
   double sidebarWidth = defaultSidebarWidth;
   double listWidth = defaultListWidth;
   bool showFolders = true;
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
-  String viewMode = 'list'; // 'list' | 'gallery'
   String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
   bool quickNoteAlwaysOnTop = true;
   bool quickNoteResumeLast = true;
@@ -265,7 +308,7 @@ class Library extends ChangeNotifier {
       )).map((s) => Note.from(jsonDecode(s))),
     );
     for (final n in notes) {
-      await _hydrateAttachments(n);
+      await _hydrateAttachments(n, maxInlineBytes: 65536);
     }
     // Load persisted recently-opened timestamps.
     final recentRows = await db.query(
@@ -302,6 +345,12 @@ class Library extends ChangeNotifier {
     sort = await db.getSetting('sort') ?? 'updated';
     sortAsc = (await db.getSetting('sortAsc') ?? 'false') == 'true';
     _loadViewSorts(await db.getSetting('viewSorts'));
+    _loadViewGroups(await db.getSetting('viewGroups'));
+    final dg = await db.getSetting('defaultGroupBy');
+    defaultGroupBy = const ['date', 'tags', 'none'].contains(dg) ? dg! : 'date';
+    openLastNoteOnStartup =
+        (await db.getSetting('openLastNoteOnStartup') ?? 'false') == 'true';
+    lastOpenedNoteId = await db.getSetting('lastOpenedNoteId');
     sidebarWidth =
         (double.tryParse(await db.getSetting('sidebarWidth') ?? '') ??
                 defaultSidebarWidth)
@@ -316,8 +365,6 @@ class Library extends ChangeNotifier {
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
     autoSortChecklists =
         (await db.getSetting('autoSortChecklists') ?? 'false') == 'true';
-    final vm = await db.getSetting('viewMode');
-    viewMode = vm == 'gallery' ? 'gallery' : 'list';
     final tm = await db.getSetting('tagMatchMode');
     tagMatchMode = tm == 'any' ? 'any' : 'all';
     quickNoteAlwaysOnTop =
@@ -351,12 +398,23 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _hydrateAttachments(Note n, {bool requireBytes = false}) async {
+  Future<void> _hydrateAttachments(
+    Note n, {
+    bool requireBytes = false,
+    int? maxInlineBytes,
+  }) async {
     if (n.locked || n.purged) return;
     for (final b in n.blocks) {
       if (b['type'] == 'file' &&
           (b['data'] == null || (b['data'] as String).isEmpty) &&
           b['relPath'] is String) {
+        final knownSize = (b['size'] as num?)?.toInt();
+        if (!requireBytes &&
+            maxInlineBytes != null &&
+            knownSize != null &&
+            knownSize > maxInlineBytes) {
+          continue;
+        }
         final data = await attachments.readBase64(b['relPath'] as String);
         if (data != null) {
           b['data'] = data;
@@ -366,6 +424,110 @@ class Library extends ChangeNotifier {
         throw StateError(t('Attachment content is missing.', 'Файл вложения отсутствует.'));
       }
     }
+  }
+
+  /// Lazily loads any managed binary attachments for a note on demand (e.g. on open/export).
+  Future<void> ensureNoteAttachmentsLoaded(
+    Note n, {
+    bool requireBytes = false,
+  }) async {
+    bool hydratedAny = false;
+    if (!n.locked && !n.purged) {
+      for (final b in n.blocks) {
+        if (b['type'] == 'file' &&
+            (b['data'] == null || (b['data'] as String).isEmpty) &&
+            b['relPath'] is String) {
+          final data = await attachments.readBase64(b['relPath'] as String);
+          if (data != null) {
+            b['data'] = data;
+            hydratedAny = true;
+          }
+        }
+        if (requireBytes && b['type'] == 'file' && b['data'] is! String) {
+          throw StateError(
+            t('Attachment content is missing.', 'Файл вложения отсутствует.'),
+          );
+        }
+      }
+    }
+    if (hydratedAny) notifyListeners();
+  }
+
+  /// Returns every concrete attachment (images, files, PDFs, drawings, link cards)
+  /// across all active unprotected notes, paired with its source note metadata.
+  List<AttachmentCatalogItem> attachmentCatalog({
+    String category = 'all',
+    String query = '',
+  }) {
+    final q = query.trim().toLowerCase();
+    final items = <AttachmentCatalogItem>[];
+    for (final n in notes) {
+      if (n.purged || n.deleted != null || n.locked) continue;
+      for (final b in n.blocks) {
+        final type = b['type'] as String? ?? '';
+        String? kind;
+        String title = '';
+        String subtitle = '';
+        int sizeBytes = (b['size'] as num?)?.toInt() ?? 0;
+        if (type == 'file') {
+          final name = (b['name'] as String?) ?? 'Attachment';
+          title = name;
+          final lower = name.toLowerCase();
+          if (RegExp(r'\.(png|jpe?g|gif|webp|bmp)$').hasMatch(lower)) {
+            kind = 'image';
+          } else if (lower.endsWith('.pdf')) {
+            kind = 'pdf';
+          } else {
+            kind = 'file';
+          }
+          if (sizeBytes == 0 && b['data'] is String) {
+            sizeBytes = ((b['data'] as String).length * 3) ~/ 4;
+          }
+          subtitle = sizeBytes >= 1024 * 1024
+              ? '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+              : '${(sizeBytes / 1024).ceil()} KB';
+        } else if (type == 'drawing' && (b['strokes'] as List? ?? []).isNotEmpty) {
+          kind = 'drawing';
+          title = t('Sketch', 'Рисунок');
+          final count = (b['strokes'] as List).length;
+          subtitle = t('$count strokes', '$count штрихов');
+        } else if (type == 'link' && ((b['url'] as String?) ?? '').isNotEmpty) {
+          kind = 'link';
+          final tStr = (b['title'] as String?)?.trim() ?? '';
+          final url = (b['url'] as String?) ?? '';
+          title = tStr.isNotEmpty ? tStr : url;
+          subtitle = (b['host'] as String?)?.trim().isNotEmpty == true
+              ? b['host'] as String
+              : url;
+        }
+        if (kind == null) continue;
+        if (category != 'all') {
+          if (category == 'docs') {
+            if (kind != 'pdf' && kind != 'file') continue;
+          } else if (kind != category) {
+            continue;
+          }
+        }
+        if (q.isNotEmpty) {
+          final hay = '$title $subtitle ${n.effectiveTitle}'.toLowerCase();
+          if (!hay.contains(q)) continue;
+        }
+        items.add(
+          AttachmentCatalogItem(
+            id: '${n.id}:${b['id']}',
+            note: n,
+            block: b,
+            kind: kind,
+            title: title,
+            subtitle: subtitle,
+            sizeBytes: sizeBytes,
+            updatedAt: n.updated,
+          ),
+        );
+      }
+    }
+    items.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return items;
   }
 
   /// Writes binary attachment payloads to managed storage and strips raw base64
@@ -653,12 +815,28 @@ class Library extends ChangeNotifier {
     if (note.purged || note.deleted != null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     note.openedAt = now;
+    lastOpenedNoteId = note.id;
     _enqueue(() async {
       await db.execute(
         'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
         '(${NoteDatabase.quote(note.id)}, $now)',
       );
+      await db.setting('lastOpenedNoteId', note.id);
     }, affectSaveState: false);
+  }
+
+  /// Resolves the last opened active note (used for startup restore & Android left-swipe).
+  Note? resolveLastOpenedNote() {
+    if (lastOpenedNoteId != null) {
+      final exact = notes
+          .where((n) => n.id == lastOpenedNoteId && !n.purged && n.deleted == null)
+          .firstOrNull;
+      if (exact != null) return exact;
+    }
+    final active = notes.where((n) => !n.purged && n.deleted == null).toList();
+    if (active.isEmpty) return null;
+    active.sort((a, b) => (b.openedAt ?? b.updated).compareTo(a.openedAt ?? a.updated));
+    return active.first;
   }
 
   void _loadCustomDictionary(String? raw) {
@@ -723,6 +901,20 @@ class Library extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _loadViewGroups(String? raw) {
+    viewGroups.clear();
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final map = Map<String, dynamic>.from(jsonDecode(raw));
+      for (final entry in map.entries) {
+        final g = entry.value as String?;
+        if (g != null && const ['date', 'tags', 'none'].contains(g)) {
+          viewGroups[entry.key] = g;
+        }
+      }
+    } catch (_) {}
+  }
+
   /// Reloads notes, folders, and UI settings saved by another Folio window.
   Future<void> reloadFromDisk({String? activeNoteId}) async {
     try {
@@ -771,6 +963,7 @@ class Library extends ChangeNotifier {
       sort = await db.getSetting('sort') ?? sort;
       sortAsc = (await db.getSetting('sortAsc') ?? '$sortAsc') == 'true';
       _loadViewSorts(await db.getSetting('viewSorts'));
+      _loadViewGroups(await db.getSetting('viewGroups'));
       _loadToolbarSetting(await db.getSetting('toolbarItems'));
       notifyListeners();
     } catch (_) {
@@ -1438,6 +1631,41 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Returns active grouping mode for [viewId]: `'date'`, `'tags'`, or `'none'`.
+  String effectiveGroup(String viewId) {
+    final folder = folders
+        .where((f) => f.id == viewId && !f.removed)
+        .firstOrNull;
+    if (folder != null &&
+        folder.groupBy != null &&
+        const ['date', 'tags', 'none'].contains(folder.groupBy)) {
+      return folder.groupBy!;
+    }
+    final custom = viewGroups[viewId];
+    if (custom != null && const ['date', 'tags', 'none'].contains(custom)) {
+      return custom;
+    }
+    return defaultGroupBy;
+  }
+
+  Future<void> setGroupForView(String viewId, String groupBy) async {
+    final normalized = const ['date', 'tags', 'none'].contains(groupBy)
+        ? groupBy
+        : 'date';
+    final folder = folders
+        .where((f) => f.id == viewId && !f.removed)
+        .firstOrNull;
+    if (folder != null) {
+      folder.groupBy = normalized;
+      await folderSave(folder);
+      return;
+    }
+    viewGroups[viewId] = normalized;
+    await db.setting('viewGroups', jsonEncode(viewGroups));
+    await Native.notifyChanged();
+    notifyListeners();
+  }
+
   Future<void> preference(String key, String value) async {
     switch (key) {
       case 'language':
@@ -1468,8 +1696,12 @@ class Library extends ChangeNotifier {
         autoCorrect = value != 'false';
       case 'autoSortChecklists':
         autoSortChecklists = value == 'true';
-      case 'viewMode':
-        viewMode = value == 'gallery' ? 'gallery' : 'list';
+      case 'defaultGroupBy':
+        defaultGroupBy = const ['date', 'tags', 'none'].contains(value)
+            ? value
+            : 'date';
+      case 'openLastNoteOnStartup':
+        openLastNoteOnStartup = value == 'true';
       case 'tagMatchMode':
         tagMatchMode = value == 'any' ? 'any' : 'all';
       case 'quickNoteAlwaysOnTop':
@@ -1688,6 +1920,113 @@ class Library extends ChangeNotifier {
     );
   }
 
+  /// Tests WebDAV HTTPS endpoint connectivity, credentials, file existence,
+  /// and ETag support without modifying any local or remote data.
+  Future<WebDavCheckResult> testWebDavConnection(
+    String endpoint,
+    String user,
+    String password,
+  ) async {
+    final trimmed = endpoint.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.scheme != 'https' || !uri.hasAuthority) {
+      return WebDavCheckResult(
+        ok: false,
+        statusCode: 0,
+        latencyMs: 0,
+        fileExists: false,
+        supportsEtag: false,
+        message: t(
+          'Enter a valid HTTPS WebDAV file URL.',
+          'Введите корректный HTTPS-адрес файла WebDAV.',
+        ),
+      );
+    }
+    final sw = Stopwatch()..start();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
+      final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
+      req.headers.set('Authorization', auth);
+      var res = await req.close().timeout(const Duration(seconds: 12));
+      await res.drain();
+      if (res.statusCode == 405 || res.statusCode == 501) {
+        final opt = await client
+            .openUrl('OPTIONS', uri)
+            .timeout(const Duration(seconds: 12));
+        opt.headers.set('Authorization', auth);
+        res = await opt.close().timeout(const Duration(seconds: 12));
+        await res.drain();
+      }
+      sw.stop();
+      final code = res.statusCode;
+      final etag = res.headers.value('etag');
+      if (code >= 200 && code < 300) {
+        return WebDavCheckResult(
+          ok: true,
+          statusCode: code,
+          latencyMs: sw.elapsedMilliseconds,
+          fileExists: true,
+          supportsEtag: etag != null && etag.isNotEmpty,
+          message: t(
+            'Connected (${sw.elapsedMilliseconds} ms) · Remote backup found${etag == null ? ' (no ETag)' : ''}.',
+            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл найден${etag == null ? ' (без ETag)' : ''}.',
+          ),
+        );
+      }
+      if (code == 404) {
+        return WebDavCheckResult(
+          ok: true,
+          statusCode: code,
+          latencyMs: sw.elapsedMilliseconds,
+          fileExists: false,
+          supportsEtag: false,
+          message: t(
+            'Connected (${sw.elapsedMilliseconds} ms) · File will be created on first sync.',
+            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл создастся при первой синхронизации.',
+          ),
+        );
+      }
+      if (code == 401 || code == 403) {
+        return WebDavCheckResult(
+          ok: false,
+          statusCode: code,
+          latencyMs: sw.elapsedMilliseconds,
+          fileExists: false,
+          supportsEtag: false,
+          message: t(
+            'Authentication failed (HTTP $code). Check username and app password.',
+            'Ошибка авторизации (HTTP $code). Проверьте логин и пароль приложения.',
+          ),
+        );
+      }
+      return WebDavCheckResult(
+        ok: false,
+        statusCode: code,
+        latencyMs: sw.elapsedMilliseconds,
+        fileExists: false,
+        supportsEtag: false,
+        message: t(
+          'Server responded with HTTP $code.',
+          'Сервер вернул код HTTP $code.',
+        ),
+      );
+    } catch (e) {
+      sw.stop();
+      return WebDavCheckResult(
+        ok: false,
+        statusCode: 0,
+        latencyMs: sw.elapsedMilliseconds,
+        fileExists: false,
+        supportsEtag: false,
+        message: t('Connection failed: $e', 'Не удалось подключиться: $e'),
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   bool syncing = false;
   Future<void> sync(String endpoint, String user, String password) async {
     if (syncing) return;
@@ -1701,12 +2040,17 @@ class Library extends ChangeNotifier {
       ..connectionTimeout = const Duration(seconds: 20);
     try {
       await flush();
+      for (final n in notes.where((x) => !x.locked && !x.purged)) {
+        await _hydrateAttachments(n);
+      }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       final get = await client.getUrl(uri).timeout(const Duration(seconds: 25));
       get.headers.set('Authorization', auth);
       final response = await get.close().timeout(const Duration(seconds: 25));
       String? etag;
+      bool remoteExisted = false;
       if (response.statusCode == 200) {
+        remoteExisted = true;
         etag = response.headers.value('etag');
         final text = await utf8.decoder
             .bind(response)
@@ -1722,9 +2066,11 @@ class Library extends ChangeNotifier {
       final put = await client.putUrl(uri);
       put.headers.set('Authorization', auth);
       put.headers.contentType = ContentType.json;
-      if (etag != null) {
+      if (etag != null && etag.isNotEmpty) {
         put.headers.set('If-Match', etag);
-      } else {
+      } else if (!remoteExisted) {
+        // Only assert non-existence when GET returned 404; avoids false HTTP 412
+        // on WebDAV servers that return 200 without an ETag header.
         put.headers.set('If-None-Match', '*');
       }
       put.write(jsonEncode(bundle()));

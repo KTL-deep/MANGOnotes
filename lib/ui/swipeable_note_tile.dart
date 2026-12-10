@@ -1,0 +1,325 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+import 'icons.dart';
+import 'motion.dart';
+
+/// Two-step spring-physics swipeable note tile:
+/// - Swipe left: reveals and latches a 3-action tray (Move, Share/Export, Delete).
+///   A second swipe left while open (or deep drag) immediately triggers Delete.
+/// - Swipe right: reveals and latches the Pin/Unpin button.
+///   A second swipe right while open (or deep drag) immediately toggles Pin.
+class SwipeableNoteTile extends StatefulWidget {
+  final String noteId;
+  final bool enabled;
+  final bool isPinned;
+  final String pinLabel;
+  final String moveLabel;
+  final String shareLabel;
+  final String deleteLabel;
+  final ValueNotifier<String?> activeOpenId;
+  final VoidCallback onPin;
+  final VoidCallback onMove;
+  final VoidCallback onShare;
+  final VoidCallback onDelete;
+  final Widget child;
+
+  const SwipeableNoteTile({
+    super.key,
+    required this.noteId,
+    required this.enabled,
+    required this.isPinned,
+    required this.pinLabel,
+    required this.moveLabel,
+    required this.shareLabel,
+    required this.deleteLabel,
+    required this.activeOpenId,
+    required this.onPin,
+    required this.onMove,
+    required this.onShare,
+    required this.onDelete,
+    required this.child,
+  });
+
+  @override
+  State<SwipeableNoteTile> createState() => _SwipeableNoteTileState();
+}
+
+class _SwipeableNoteTileState extends State<SwipeableNoteTile>
+    with SingleTickerProviderStateMixin {
+  static const double _pinTrayWidth = 78.0;
+  static const double _rightTrayWidth = 204.0; // 3 buttons x 68px
+  static const double _deepTriggerOffset = 72.0;
+
+  late final AnimationController _controller;
+  double _offset = 0.0;
+  double _dragStartOffset = 0.0;
+  bool _crossedDeep = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        if (mounted) {
+          setState(() => _offset = _controller.value);
+        }
+      });
+    widget.activeOpenId.addListener(_onActiveChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant SwipeableNoteTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeOpenId != widget.activeOpenId) {
+      oldWidget.activeOpenId.removeListener(_onActiveChanged);
+      widget.activeOpenId.addListener(_onActiveChanged);
+    }
+    if (!widget.enabled && _offset != 0.0) {
+      _animateTo(0.0);
+    }
+  }
+
+  void _onActiveChanged() {
+    if (widget.activeOpenId.value != widget.noteId && _offset != 0.0) {
+      _animateTo(0.0);
+    }
+  }
+
+  void _animateTo(double target, {double velocity = 0.0}) {
+    final reduced = mounted && MediaQuery.disableAnimationsOf(context);
+    if (reduced) {
+      _controller.stop();
+      setState(() => _offset = target);
+      return;
+    }
+    final sim = SpringSimulation(
+      AppMotion.defaultSpatial,
+      _offset,
+      target,
+      velocity,
+    );
+    _controller.animateWith(sim);
+  }
+
+  void _close() {
+    if (widget.activeOpenId.value == widget.noteId) {
+      widget.activeOpenId.value = null;
+    }
+    _animateTo(0.0);
+  }
+
+  void _onDragStart(DragStartDetails details) {
+    if (!widget.enabled) return;
+    _controller.stop();
+    _dragStartOffset = _offset;
+    _crossedDeep = false;
+    if (widget.activeOpenId.value != null &&
+        widget.activeOpenId.value != widget.noteId) {
+      widget.activeOpenId.value = null;
+    }
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (!widget.enabled) return;
+    final next = (_offset + details.delta.dx).clamp(
+      -(_rightTrayWidth + _deepTriggerOffset + 36),
+      _pinTrayWidth + _deepTriggerOffset + 36,
+    );
+    final nowDeep =
+        next <= -(_rightTrayWidth + _deepTriggerOffset) ||
+        next >= (_pinTrayWidth + _deepTriggerOffset);
+    if (nowDeep && !_crossedDeep) {
+      _crossedDeep = true;
+      HapticFeedback.mediumImpact();
+    } else if (!nowDeep && _crossedDeep) {
+      _crossedDeep = false;
+    }
+    setState(() => _offset = next);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!widget.enabled) return;
+    final vx = details.primaryVelocity ?? 0.0;
+
+    // 1. Was already latched LEFT (actions open) and user swiped LEFT a second time -> Delete!
+    final wasLatchedLeft = _dragStartOffset <= -(_rightTrayWidth * 0.65);
+    if (wasLatchedLeft &&
+        (_offset < _dragStartOffset - 32 || vx < -320)) {
+      HapticFeedback.mediumImpact();
+      _close();
+      widget.onDelete();
+      return;
+    }
+
+    // 2. Was already latched RIGHT (pin open) and user swiped RIGHT a second time -> Pin/Unpin!
+    final wasLatchedRight = _dragStartOffset >= (_pinTrayWidth * 0.65);
+    if (wasLatchedRight &&
+        (_offset > _dragStartOffset + 32 || vx > 320)) {
+      HapticFeedback.mediumImpact();
+      _close();
+      widget.onPin();
+      return;
+    }
+
+    // 3. Deep single-swipe thresholds
+    if (_offset <= -(_rightTrayWidth + _deepTriggerOffset)) {
+      HapticFeedback.mediumImpact();
+      _close();
+      widget.onDelete();
+      return;
+    }
+    if (_offset >= (_pinTrayWidth + _deepTriggerOffset)) {
+      HapticFeedback.mediumImpact();
+      _close();
+      widget.onPin();
+      return;
+    }
+
+    // 4. First swipe latches the tray open; returning swipe snaps closed.
+    if (_offset < -36 || (vx < -280 && _offset < 0)) {
+      widget.activeOpenId.value = widget.noteId;
+      HapticFeedback.selectionClick();
+      _animateTo(-_rightTrayWidth, velocity: vx.clamp(-600, 600));
+    } else if (_offset > 30 || (vx > 280 && _offset > 0)) {
+      widget.activeOpenId.value = widget.noteId;
+      HapticFeedback.selectionClick();
+      _animateTo(_pinTrayWidth, velocity: vx.clamp(-600, 600));
+    } else {
+      _close();
+    }
+  }
+
+  Widget _actionButton({
+    required Key key,
+    required Color color,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: Material(
+        color: color,
+        child: InkWell(
+          key: key,
+          onTap: () {
+            _close();
+            onTap();
+          },
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: 20),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.activeOpenId.removeListener(_onActiveChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: _onDragStart,
+      onHorizontalDragUpdate: _onDragUpdate,
+      onHorizontalDragEnd: _onDragEnd,
+      onHorizontalDragCancel: () => _animateTo(0.0),
+      child: ClipRect(
+        child: Stack(
+          children: [
+            if (_offset > 0.5)
+              Positioned.fill(
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: _offset.clamp(_pinTrayWidth, 180.0),
+                      child: Row(
+                        children: [
+                          _actionButton(
+                            key: ValueKey('swipe-pin-${widget.noteId}'),
+                            color: const Color(0xfff59e0b),
+                            icon: AppIcons.pinned,
+                            label: widget.pinLabel,
+                            onTap: widget.onPin,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Expanded(child: SizedBox.shrink()),
+                  ],
+                ),
+              ),
+            if (_offset < -0.5)
+              Positioned.fill(
+                child: Row(
+                  children: [
+                    const Expanded(child: SizedBox.shrink()),
+                    SizedBox(
+                      width: (-_offset).clamp(_rightTrayWidth, 320.0),
+                      child: Row(
+                        children: [
+                          _actionButton(
+                            key: ValueKey('swipe-move-${widget.noteId}'),
+                            color: const Color(0xff2563eb),
+                            icon: AppIcons.move,
+                            label: widget.moveLabel,
+                            onTap: widget.onMove,
+                          ),
+                          _actionButton(
+                            key: ValueKey('swipe-share-${widget.noteId}'),
+                            color: const Color(0xff0d9488),
+                            icon: AppIcons.share,
+                            label: widget.shareLabel,
+                            onTap: widget.onShare,
+                          ),
+                          _actionButton(
+                            key: ValueKey('swipe-delete-${widget.noteId}'),
+                            color: const Color(0xffef4444),
+                            icon: AppIcons.trash,
+                            label: widget.deleteLabel,
+                            onTap: widget.onDelete,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Transform.translate(
+              offset: Offset(_offset, 0),
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _offset != 0.0 ? _close : null,
+                child: AbsorbPointer(
+                  absorbing: _offset != 0.0,
+                  child: widget.child,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

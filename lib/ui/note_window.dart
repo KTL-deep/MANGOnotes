@@ -162,12 +162,12 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                           n == null
                               ? lib.t('Note removed', 'Заметка удалена')
                               : n.folder == 'notes'
-                                  ? lib.t('Notes', 'Заметки')
+                                  ? lib.t('All Notes', 'Все заметки')
                                   : lib.folders
                                           .where((f) => f.id == n.folder && !f.removed)
                                           .firstOrNull
                                           ?.name ??
-                                      lib.t('Notes', 'Заметки'),
+                                      lib.t('All Notes', 'Все заметки'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -187,44 +187,84 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                             ),
                           ),
                         ),
-                      if (n != null && n.deleted == null) ...[
-                        IconButton(
-                          tooltip: lib.t(
-                            n.pinned ? 'Unpin' : 'Pin note',
-                            n.pinned ? 'Открепить' : 'Закрепить',
-                          ),
-                          onPressed: () {
-                            n.pinned = !n.pinned;
-                            lib.changed(n);
+                      if (n != null && n.deleted == null)
+                        PopupMenuButton<String>(
+                          tooltip: lib.t('More actions', 'Ещё'),
+                          icon: const Icon(AppIcons.more, size: 20),
+                          onSelected: (v) async {
+                            switch (v) {
+                              case 'pin':
+                                n.pinned = !n.pinned;
+                                lib.changed(n);
+                              case 'toolbar':
+                                await showCustomizeToolbarDialog(context, lib);
+                              case 'fullscreen':
+                                await _toggleFullscreen();
+                            }
                           },
-                          icon: Icon(
-                            n.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                            size: 18,
-                            color: n.pinned ? cs.primary : null,
-                          ),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 'pin',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    AppIcons.pinned,
+                                    size: 18,
+                                    color: n.pinned
+                                        ? cs.primary
+                                        : cs.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    lib.t(
+                                      n.pinned ? 'Unpin' : 'Pin note',
+                                      n.pinned ? 'Открепить' : 'Закрепить',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'toolbar',
+                              child: Row(
+                                children: [
+                                  const FolioIcon(FolioGlyph.sliders, size: 17),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    lib.t(
+                                      'Customize toolbar',
+                                      'Настроить панель инструментов',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'fullscreen',
+                              child: Row(
+                                children: [
+                                  FolioIcon(
+                                    isFullscreen
+                                        ? FolioGlyph.exitFullscreen
+                                        : FolioGlyph.fullscreen,
+                                    size: 17,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    lib.t(
+                                      isFullscreen
+                                          ? 'Exit fullscreen (F11)'
+                                          : 'Fullscreen (F11)',
+                                      isFullscreen
+                                          ? 'Выйти из полного экрана (F11)'
+                                          : 'Полноэкранный режим (F11)',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        IconButton(
-                          tooltip: lib.t(
-                            'Customize toolbar',
-                            'Настроить панель инструментов',
-                          ),
-                          onPressed: () => showCustomizeToolbarDialog(context, lib),
-                          icon: const FolioIcon(FolioGlyph.sliders, size: 17),
-                        ),
-                      ],
-                      IconButton(
-                        tooltip: lib.t(
-                          isFullscreen ? 'Exit fullscreen (F11)' : 'Fullscreen (F11)',
-                          isFullscreen ? 'Выйти из полноэкранного режима (F11)' : 'Полноэкранный режим (F11)',
-                        ),
-                        onPressed: _toggleFullscreen,
-                        icon: FolioIcon(
-                          isFullscreen
-                              ? FolioGlyph.exitFullscreen
-                              : FolioGlyph.fullscreen,
-                          size: 17,
-                        ),
-                      ),
                     ],
                   ),
                 ),
