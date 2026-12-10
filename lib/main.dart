@@ -21,6 +21,7 @@ import 'ui/icons.dart';
 import 'ui/motion.dart';
 import 'ui/note_window.dart';
 import 'ui/quick_note_window.dart';
+import 'ui/share_link_sheet.dart';
 import 'ui/smart_folder_dialog.dart';
 import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
@@ -271,6 +272,9 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> with WidgetsBindingObserver {
+  static const double _phoneBreakpoint = 600.0;
+  static const double _wideBreakpoint = 900.0;
+
   Library get lib => widget.lib;
   String view = 'all', query = '';
   Note? selected;
@@ -281,6 +285,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool selectMode = false;
   String? _lastClickedNoteId;
   int mobilePage = 0;
+  int _mobileSwipeDir = 1; // +1 forward (left swipe), -1 back (right swipe)
+  bool _quickNoteBanner = false;
   bool isFullscreen = false;
   String? _editorKeyId;
   GlobalKey<NoteEditorState> editor = GlobalKey<NoteEditorState>();
@@ -362,11 +368,260 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (mounted && rawUri != null) {
                 await _handleFolioUri(rawUri);
               }
+            case 'androidShare':
+              final text = (data['text'] as String?) ?? '';
+              final subject = (data['subject'] as String?) ?? '';
+              if (mounted && text.trim().isNotEmpty) {
+                await _handleAndroidShare(text, subject);
+              }
+            case 'androidQuickNote':
+              if (mounted) {
+                _openAndroidQuickNote();
+              }
           }
         } catch (_) {}
       }
       return '';
     });
+    if (Platform.isAndroid) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final pending = await Native.consumePendingAndroidIntent();
+        if (!mounted || pending == null) return;
+        final ev = pending['event'] as String?;
+        if (ev == 'androidShare') {
+          await _handleAndroidShare(
+            (pending['text'] as String?) ?? '',
+            (pending['subject'] as String?) ?? '',
+          );
+        } else if (ev == 'androidQuickNote') {
+          _openAndroidQuickNote();
+        }
+      });
+    }
+  }
+
+  void _openAndroidQuickNote({bool forceNew = false}) {
+    final qn = lib.openOrCreateQuickNote(forceNew: forceNew);
+    lib.markOpened(qn);
+    setState(() {
+      view = SystemFolders.quickNotes;
+      selected = qn;
+      _mobileSwipeDir = 1;
+      mobilePage = 2;
+      _quickNoteBanner = true;
+    });
+  }
+
+  /// Handles shared URLs/text from Android browsers (Auto Link Title style):
+  /// creates a new note with site title + description + link, or inserts into
+  /// an existing note chosen by the user.
+  Future<void> _handleAndroidShare(String sharedText, String subject) async {
+    final choice = await showShareLinkSheet(
+      context: context,
+      lib: lib,
+      sharedText: sharedText,
+      sharedSubject: subject,
+    );
+    if (choice == null || !mounted) return;
+    final cleanUrl = choice.url.trim();
+    final titleText = choice.title.trim();
+    final descText = choice.description.trim();
+
+    if (choice.targetExistingNote != null) {
+      final target = choice.targetExistingNote!;
+      await lib.ensureNoteAttachmentsLoaded(target);
+      if (cleanUrl.isNotEmpty) {
+        final label = titleText.isNotEmpty ? titleText : cleanUrl;
+        target.blocks.add({
+          'id': uid(),
+          'type': 'link',
+          'display': 'compact',
+          'url': cleanUrl,
+          'host': LinkUtils.hostOf(cleanUrl),
+          'title': label,
+          'description': descText,
+        });
+      } else if (descText.isNotEmpty) {
+        target.blocks.add({
+          'id': uid(),
+          'type': 'text',
+          'text': descText,
+          'marks': <dynamic>[],
+        });
+      }
+      lib.changed(target);
+      _selectNoteSingle(
+        target,
+        phone: MediaQuery.sizeOf(context).width < _phoneBreakpoint,
+      );
+      return;
+    }
+
+    // Create a brand new note: Title = site title, body = description + link.
+    final created = lib.create(SystemFolders.notes);
+    created.title = titleText.isNotEmpty
+        ? titleText
+        : (cleanUrl.isNotEmpty ? LinkUtils.hostOf(cleanUrl) : '');
+    created.blocks = [];
+    if (descText.isNotEmpty) {
+      created.blocks.add({
+        'id': uid(),
+        'type': 'text',
+        'text': descText,
+        'marks': <dynamic>[],
+      });
+    }
+    if (cleanUrl.isNotEmpty) {
+      created.blocks.add({
+        'id': uid(),
+        'type': 'link',
+        'display': 'card',
+        'url': cleanUrl,
+        'host': LinkUtils.hostOf(cleanUrl),
+        'title': created.title.isNotEmpty ? created.title : cleanUrl,
+        'description': descText,
+      });
+    }
+    if (created.blocks.isEmpty) {
+      created.blocks.add({
+        'id': uid(),
+        'type': 'text',
+        'text': choice.rawText,
+        'marks': <dynamic>[],
+      });
+    }
+    lib.changed(created);
+    setState(() {
+      view = SystemFolders.all;
+      selected = created;
+      _mobileSwipeDir = 1;
+      mobilePage = 2;
+    });
+  }
+
+  Future<void> _showFolderBottomSheet(Folder folder) async {
+    final cs = Theme.of(context).colorScheme;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: cs.outlineVariant,
+                  borderRadius: AppRadii.brPill,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    folder.rule != null
+                        ? AppIcons.smartFolder
+                        : AppIcons.folder,
+                    color: cs.primary,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      folder.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              key: const ValueKey('folder-sheet-rename'),
+              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+              leading: const Icon(AppIcons.rename),
+              title: Text(lib.t('Rename', 'Переименовать')),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            if (folder.rule != null)
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+                leading: const Icon(AppIcons.smartFolder),
+                title: Text(
+                  lib.t('Edit Smart Folder…', 'Настроить критерии…'),
+                ),
+                onTap: () => Navigator.pop(ctx, 'edit_smart'),
+              ),
+            if (folder.rule == null) ...[
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+                leading: const Icon(AppIcons.newFolder),
+                title: Text(lib.t('Add subfolder', 'Добавить подпапку')),
+                onTap: () => Navigator.pop(ctx, 'nested'),
+              ),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+                leading: const Icon(AppIcons.smartFolder),
+                title: Text(
+                  lib.t(
+                    'Convert to Smart Folder…',
+                    'Преобразовать в умную папку…',
+                  ),
+                ),
+                onTap: () => Navigator.pop(ctx, 'convert_smart'),
+              ),
+            ],
+            ListTile(
+              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+              leading: const Icon(Icons.arrow_upward_rounded),
+              title: Text(lib.t('Move up', 'Переместить выше')),
+              onTap: () => Navigator.pop(ctx, 'move_up'),
+            ),
+            ListTile(
+              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+              leading: const Icon(Icons.arrow_downward_rounded),
+              title: Text(lib.t('Move down', 'Переместить ниже')),
+              onTap: () => Navigator.pop(ctx, 'move_down'),
+            ),
+            if (folder.parent != null && folder.rule == null)
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+                leading: const Icon(Icons.drive_file_move_rtl_rounded),
+                title: Text(
+                  lib.t('Move to top level', 'На верхний уровень'),
+                ),
+                onTap: () => Navigator.pop(ctx, 'move_root'),
+              ),
+            const Divider(),
+            ListTile(
+              key: const ValueKey('folder-sheet-delete'),
+              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+              leading: Icon(AppIcons.trash, color: cs.error),
+              title: Text(
+                lib.t('Remove folder', 'Удалить папку'),
+                style: TextStyle(color: cs.error),
+              ),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action != null && mounted) {
+      await guard(() => folderAction(action, folder));
+    }
   }
 
   Future<void> _handleFolioUri(String rawUri) async {
@@ -434,8 +689,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> toggleSidebar() async {
     final next = !lib.showFolders;
     await lib.preference('showFolders', next.toString());
-    if (mounted && MediaQuery.sizeOf(context).width < 1000) {
+    if (mounted && MediaQuery.sizeOf(context).width < _wideBreakpoint) {
       setState(() {
+        _mobileSwipeDir = mobilePage == 0 ? 1 : -1;
         mobilePage = mobilePage == 0 ? 1 : 0;
       });
     }
@@ -1379,8 +1635,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final wide = MediaQuery.sizeOf(context).width >= 1000;
-    final medium = MediaQuery.sizeOf(context).width >= 700;
+    final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
+    final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
     return Shortcuts(
       shortcuts: _buildShortcuts(),
       child: Actions(
@@ -1800,12 +2056,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ],
                           )
                         : AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 260),
+                            duration: AppMotion.duration(
+                              context,
+                              const Duration(milliseconds: 240),
+                            ),
                             transitionBuilder: (child, animation) =>
                                 SlideTransition(
                                   position:
                                       Tween<Offset>(
-                                        begin: const Offset(.12, 0),
+                                        begin: Offset(
+                                          _mobileSwipeDir >= 0 ? .14 : -.14,
+                                          0,
+                                        ),
                                         end: Offset.zero,
                                       ).animate(
                                         CurvedAnimation(
@@ -1818,30 +2080,124 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     child: child,
                                   ),
                                 ),
-                            child: GestureDetector(
-                              onHorizontalDragEnd: (details) {
-                                if ((details.primaryVelocity ?? 0) > 400 &&
-                                    mobilePage > 0)
-                                  setState(() => mobilePage--);
-                              },
+                            child: Stack(
                               key: ValueKey(mobilePage),
-                              child: switch (mobilePage) {
-                                0 => sidebar(),
-                                1 =>
-                                  view == SystemFolders.attachments
-                                      ? AttachmentsCatalogView(
-                                          lib: lib,
-                                          onBackToFolders: () =>
-                                              setState(() => mobilePage = 0),
-                                          onOpenSourceNote: (n) {
-                                            choose(SystemFolders.all);
-                                            _selectNoteSingle(n, phone: true);
-                                          },
-                                          onError: error,
-                                        )
-                                      : noteList(),
-                                _ => detail(),
-                              },
+                              children: [
+                                GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragEnd: (details) {
+                                    final vx = details.primaryVelocity ?? 0;
+                                    // Folders (0) -> List (1) via swipe left anywhere
+                                    if (mobilePage == 0 && vx < -320) {
+                                      setState(() {
+                                        _mobileSwipeDir = 1;
+                                        mobilePage = 1;
+                                      });
+                                    } else if (mobilePage == 1) {
+                                      // On empty list area (not intercepted by a card):
+                                      if (vx > 360) {
+                                        setState(() {
+                                          _mobileSwipeDir = -1;
+                                          mobilePage = 0;
+                                        });
+                                      } else if (vx < -360 &&
+                                          _openSwipeNoteId.value == null) {
+                                        final target =
+                                            selected ??
+                                            lib.resolveLastOpenedNote();
+                                        if (target != null) {
+                                          _selectNoteSingle(target, phone: true);
+                                          setState(() {
+                                            _mobileSwipeDir = 1;
+                                            mobilePage = 2;
+                                          });
+                                        }
+                                      }
+                                    }
+                                  },
+                                  child: switch (mobilePage) {
+                                    0 => sidebar(),
+                                    1 =>
+                                      view == SystemFolders.attachments
+                                          ? AttachmentsCatalogView(
+                                              lib: lib,
+                                              onBackToFolders: () =>
+                                                  setState(() {
+                                                    _mobileSwipeDir = -1;
+                                                    mobilePage = 0;
+                                                  }),
+                                              onOpenSourceNote: (n) {
+                                                choose(SystemFolders.all);
+                                                _selectNoteSingle(
+                                                  n,
+                                                  phone: true,
+                                                );
+                                              },
+                                              onError: error,
+                                            )
+                                          : noteList(),
+                                    _ => detail(),
+                                  },
+                                ),
+                                // Left-edge swipe-right strip: Editor (2) -> List (1) -> Folders (0)
+                                // Positioned below the top bar so back buttons and text selection are untouched.
+                                if (mobilePage > 0)
+                                  Positioned(
+                                    left: 0,
+                                    top: 56,
+                                    bottom: 0,
+                                    width: 28,
+                                    child: GestureDetector(
+                                      key: const ValueKey('mobile-edge-back'),
+                                      behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragEnd: (details) {
+                                        if ((details.primaryVelocity ?? 0) >
+                                            220) {
+                                          setState(() {
+                                            _mobileSwipeDir = -1;
+                                            if (mobilePage == 2) {
+                                              _quickNoteBanner = false;
+                                            }
+                                            mobilePage--;
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                // Right-edge swipe-left strip on List (1): jump directly to last opened note (2)
+                                // Never steals mid-card SwipeableNoteTile swipes!
+                                if (mobilePage == 1)
+                                  Positioned(
+                                    right: 0,
+                                    top: 56,
+                                    bottom: 0,
+                                    width: 28,
+                                    child: GestureDetector(
+                                      key: const ValueKey(
+                                        'mobile-edge-forward',
+                                      ),
+                                      behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragEnd: (details) {
+                                        if ((details.primaryVelocity ?? 0) <
+                                            -220) {
+                                          final target =
+                                              selected ??
+                                              lib.resolveLastOpenedNote();
+                                          if (target != null) {
+                                            _selectNoteSingle(
+                                              target,
+                                              phone: true,
+                                            );
+                                            setState(() {
+                                              _mobileSwipeDir = 1;
+                                              mobilePage = 2;
+                                            });
+                                          }
+                                        }
+                                      },
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                   ),
@@ -1857,7 +2213,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final searchFocus = FocusNode();
   Widget sidebar() {
     final cs = Theme.of(context).colorScheme;
-    final phone = MediaQuery.sizeOf(context).width < 700;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final tags =
         lib.notes
             .where((n) => !n.purged && n.deleted == null && !n.locked)
@@ -2199,7 +2555,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Widget folderRow(Folder f, int depth) {
-    final phone = MediaQuery.sizeOf(context).width < 700;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final touchFolders = Platform.isAndroid || phone;
     final children = lib.childFolders(f.id);
     Widget row = DragTarget<Object>(
       key: ValueKey('folder-drop-${f.id}'),
@@ -2252,7 +2609,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (f.id != 'notes' && f.rule == null) {
+    if (f.id != 'notes' && f.rule == null && !touchFolders) {
       final feedback = Material(
         elevation: 6,
         borderRadius: BorderRadius.circular(10),
@@ -2262,7 +2619,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.folder_outlined,
+                AppIcons.folder,
                 size: 18,
                 color: Theme.of(context).colorScheme.primary,
               ),
@@ -2272,20 +2629,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         ),
       );
-      row = phone
-          ? LongPressDraggable<_FolderDrag>(
-              data: _FolderDrag(f.id),
-              delay: const Duration(milliseconds: 300),
-              feedback: feedback,
-              child: row,
-            )
-          : Draggable<_FolderDrag>(
-              data: _FolderDrag(f.id),
-              dragAnchorStrategy: pointerDragAnchorStrategy,
-              feedback: feedback,
-              childWhenDragging: Opacity(opacity: .45, child: row),
-              child: row,
-            );
+      row = Draggable<_FolderDrag>(
+        data: _FolderDrag(f.id),
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: feedback,
+        childWhenDragging: Opacity(opacity: .45, child: row),
+        child: row,
+      );
     }
     return Column(
       children: [
@@ -2306,12 +2656,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     bool smart = false,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final phone = MediaQuery.sizeOf(context).width < 700;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final hideFolderDots = Platform.isAndroid || phone;
     final active = view == id;
     final count = lib.visible(id, '').length;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: GestureDetector(
+        onLongPress: (folder != null && folder.id != 'notes')
+            ? () {
+                HapticFeedback.mediumImpact();
+                _showFolderBottomSheet(folder);
+              }
+            : null,
         onSecondaryTapDown: (folder != null && folder.id != 'notes')
             ? (d) async {
                 final action = await showMenu<String>(
@@ -2453,9 +2810,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 ),
                 if (phone)
-                  Icon(Icons.chevron_right, size: 21, color: cs.outlineVariant),
-                if (folder != null && folder.id != 'notes')
+                  Icon(AppIcons.forward, size: 21, color: cs.outlineVariant),
+                if (folder != null && folder.id != 'notes' && !hideFolderDots)
                   SizedBox(
+                    key: ValueKey('folder-dots-${folder.id}'),
                     width: 23,
                     height: 18,
                     child: PopupMenuButton<String>(
@@ -2663,7 +3021,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget noteList() {
     final cs = Theme.of(context).colorScheme;
-    final phone = MediaQuery.sizeOf(context).width < 700;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final notes = lib.visible(
       view,
       query,
@@ -2744,10 +3102,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(8, 8, 12, 0),
             child: Row(
               children: [
-                if (MediaQuery.sizeOf(context).width < 1000)
+                if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
                   TextButton.icon(
-                    onPressed: () => setState(() => mobilePage = 0),
-                    icon: const Icon(Icons.chevron_left, size: 26),
+                    onPressed: () => setState(() {
+                      _mobileSwipeDir = -1;
+                      mobilePage = 0;
+                    }),
+                    icon: const Icon(AppIcons.back, size: 26),
                     label: Text(
                       lib.t('Folders', 'Папки'),
                       style: const TextStyle(fontSize: 17),
@@ -3289,7 +3650,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget noteCard(Note n, List<Note> currentList) {
     final cs = Theme.of(context).colorScheme;
-    final phone = MediaQuery.sizeOf(context).width < 700;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
     final preview = n.previewText;
@@ -3475,12 +3836,48 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           child: Row(
             children: [
-              if (MediaQuery.sizeOf(context).width < 700)
+              if (MediaQuery.sizeOf(context).width < _phoneBreakpoint)
                 IconButton(
                   tooltip: lib.t('Notes', 'Заметки'),
-                  onPressed: () => setState(() => mobilePage = 1),
+                  onPressed: () => setState(() {
+                    _mobileSwipeDir = -1;
+                    _quickNoteBanner = false;
+                    mobilePage = 1;
+                  }),
                   icon: const Icon(AppIcons.back),
                 ),
+              if (_quickNoteBanner) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: .14),
+                    borderRadius: AppRadii.brPill,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(AppIcons.quickNote, size: 14, color: cs.primary),
+                      const SizedBox(width: 5),
+                      Text(
+                        lib.t('Quick Note', 'Быстрая заметка'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: () => _openAndroidQuickNote(forceNew: true),
+                  child: Text(lib.t('New', 'Новая')),
+                ),
+              ] else
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(

@@ -1,0 +1,13 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+  <shortcut
+      android:shortcutId="quick_note"
+      android:enabled="true"
+      android:icon="@drawable/ic_quick_note_widget"
+      android:shortcutShortLabel="@string/quick_note_short"
+      android:shortcutLongLabel="@string/quick_note_label">
+    <intent
+        android:action="studio.folio.app.ACTION_QUICK_NOTE"
+        android:targetPackage="studio.folio.app"
+        android:targetClass="studio.folio.app.MainActivity" />
+  </shortcut>
+</shortcuts>

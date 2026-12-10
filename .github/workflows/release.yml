@@ -41,16 +41,39 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Configure permanent Android release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+            echo "ANDROID_KEYSTORE_PATH=$(pwd)/android/app/release.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Configured permanent release keystore."
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing. Configure the 4 secrets to enable seamless in-place APK upgrades and Obtainium updates."
+            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+          fi
       - name: Build Android Release APK
         run: flutter build apk --release --target-platform android-arm64
-      - name: Rename APK artifact
+      - name: Verify APK signature & print SHA-256 fingerprint
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          keytool -printcert -jarfile "$APK" | grep -E "Owner:|SHA256:" || true
+      - name: Rename APK artifact (Obtainium-friendly ABI filename)
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-Android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-Android-arm64-v8a.apk
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Android-APK
-          path: dist/MANGOnotes-Android-arm64.apk
+          path: dist/MANGOnotes-Android-arm64-v8a.apk
 
   build-windows:
     name: Build Windows x64 Release
@@ -89,7 +112,7 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
-          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith('v')) { $env:GITHUB_REF_NAME.Substring(1) } else { '0.1.0' }
+          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith('v')) { $env:GITHUB_REF_NAME.Substring(1) } else { '1.2.0' }
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/upload-artifact@v4
@@ -109,12 +132,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Create GitHub Beta / Release
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
           generate_release_notes: true
           files: |
-            artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64.apk
+            artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip

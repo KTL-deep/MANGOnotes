@@ -1,0 +1,29 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/quick_note_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="14dp"
+    android:paddingRight="14dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
+
+  <ImageView
+      android:layout_width="22dp"
+      android:layout_height="22dp"
+      android:src="@drawable/ic_quick_note_widget"
+      android:contentDescription="@string/quick_note_label" />
+
+  <TextView
+      android:layout_width="wrap_content"
+      android:layout_height="wrap_content"
+      android:layout_marginStart="10dp"
+      android:text="@string/quick_note_label"
+      android:textColor="#FF18181B"
+      android:textSize="14sp"
+      android:textStyle="bold"
+      android:maxLines="1"
+      android:ellipsize="end" />
+</LinearLayout>

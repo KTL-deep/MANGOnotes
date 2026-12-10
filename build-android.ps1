@@ -5,7 +5,7 @@ $sdk=Join-Path $PSScriptRoot 'toolchain\flutter'
 if($env:FLUTTER_ROOT){$sdk=$env:FLUTTER_ROOT}
 if(!$AndroidSdk){$AndroidSdk=Join-Path $env:LOCALAPPDATA 'Android\Sdk'}
 if(!(Test-Path "$AndroidSdk\platforms") -or !(Test-Path "$AndroidSdk\build-tools")){
-  throw "Android APK blocked: $AndroidSdk has no Android platforms/build-tools. Install an Android SDK, accept its licenses, then pass -AndroidSdk <path>. See BUILD_NOTES.md."
+  throw "Android APK blocked: $AndroidSdk has no Android platforms/build-tools. Install an Android SDK, accept its licenses, then pass -AndroidSdk <path>. See README.md."
 }
 if(!(Test-Path "$sdk\.git")){
   throw 'Android APK requires a complete Flutter SDK checkout. Set FLUTTER_ROOT to a complete Flutter 3.44.1 SDK; the copied workspace compiler supports the direct Windows build only.'

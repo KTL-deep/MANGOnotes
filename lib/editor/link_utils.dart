@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import '../models.dart';
 import 'rich_text_utils.dart';
 
@@ -428,5 +430,139 @@ class NavigationHistory {
   void clear() {
     _entries.clear();
     _index = -1;
+  }
+}
+
+/// Cross-platform pure-Dart Auto Link Title & OpenGraph metadata fetcher.
+/// Works identically on Android and Windows without native webview dependencies.
+class LinkMetadataFetcher {
+  static Future<Map<String, dynamic>> fetch(String rawUrl) async {
+    final clean = LinkUtils.normalizeExternalUrl(rawUrl);
+    final uri = Uri.tryParse(clean);
+    final fallbackHost = LinkUtils.hostOf(clean);
+    final fallback = <String, dynamic>{
+      'url': clean,
+      'host': fallbackHost,
+      'title': fallbackHost.isNotEmpty ? fallbackHost : clean,
+      'description': '',
+    };
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return fallback;
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
+      req.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 MANGOnotes/1.2',
+      );
+      req.headers.set(
+        HttpHeaders.acceptHeader,
+        'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+      );
+      final res = await req.close().timeout(const Duration(seconds: 4));
+      if (res.statusCode < 200 || res.statusCode >= 400) {
+        await res.drain();
+        return fallback;
+      }
+      // Read up to 128 KB so metadata parsing stays fast even on huge pages.
+      final chunks = <int>[];
+      await for (final part in res.timeout(const Duration(seconds: 4))) {
+        final remaining = 131072 - chunks.length;
+        if (remaining <= 0) break;
+        chunks.addAll(part.length <= remaining ? part : part.sublist(0, remaining));
+        if (chunks.length >= 131072) break;
+      }
+      final html = utf8.decode(chunks, allowMalformed: true);
+      final parsed = parseHtmlMetadata(html, url: clean, host: fallbackHost);
+      return parsed;
+    } catch (_) {
+      return fallback;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Extracts `og:title` / `twitter:title` / `<title>` and description from HTML.
+  static Map<String, dynamic> parseHtmlMetadata(
+    String html, {
+    required String url,
+    String? host,
+  }) {
+    final resolvedHost = (host != null && host.isNotEmpty)
+        ? host
+        : LinkUtils.hostOf(url);
+
+    String? metaContent(List<String> keys) {
+      for (final key in keys) {
+        final escaped = RegExp.escape(key);
+        final r1 = RegExp(
+          '<meta[^>]+(?:property|name)\\s*=\\s*["\']$escaped["\'][^>]+content\\s*=\\s*["\']([^"\']+)["\']',
+          caseSensitive: false,
+        ).firstMatch(html);
+        if (r1 != null && r1.group(1)!.trim().isNotEmpty) {
+          return _decodeEntities(r1.group(1)!.trim());
+        }
+        final r2 = RegExp(
+          '<meta[^>]+content\\s*=\\s*["\']([^"\']+)["\'][^>]+(?:property|name)\\s*=\\s*["\']$escaped["\']',
+          caseSensitive: false,
+        ).firstMatch(html);
+        if (r2 != null && r2.group(1)!.trim().isNotEmpty) {
+          return _decodeEntities(r2.group(1)!.trim());
+        }
+      }
+      return null;
+    }
+
+    String title =
+        metaContent(['og:title', 'twitter:title']) ?? '';
+    if (title.isEmpty) {
+      final tMatch = RegExp(
+        r'<title[^>]*>([\s\S]*?)</title>',
+        caseSensitive: false,
+      ).firstMatch(html);
+      if (tMatch != null) {
+        title = _decodeEntities(
+          tMatch.group(1)!.replaceAll(RegExp(r'\s+'), ' ').trim(),
+        );
+      }
+    }
+    if (title.isEmpty) {
+      title = resolvedHost.isNotEmpty ? resolvedHost : url;
+    }
+    final description =
+        metaContent(['og:description', 'description', 'twitter:description']) ??
+        '';
+    return {
+      'url': url,
+      'host': resolvedHost,
+      'title': title,
+      'description': description,
+    };
+  }
+
+  static String _decodeEntities(String s) {
+    var out = s
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&mdash;', '—')
+        .replaceAll('&ndash;', '–')
+        .replaceAll('&laquo;', '«')
+        .replaceAll('&raquo;', '»');
+    out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      return code == null ? m.group(0)! : String.fromCharCode(code);
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      return code == null ? m.group(0)! : String.fromCharCode(code);
+    });
+    return out;
   }
 }

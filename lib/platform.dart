@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'editor/link_utils.dart';
 
 class Native {
   static int _interactive = 0;
@@ -135,12 +136,19 @@ class Native {
   }
 
   static Future<Map<String, dynamic>> fetchLinkPreview(String url) async {
-    if (!Platform.isWindows) {
-      return {'url': url, 'host': url, 'title': url, 'description': ''};
+    if (Platform.isWindows) {
+      final res = await tryCall('fetchLinkPreview', {'url': url});
+      if (res is Map && (res['title'] as String?)?.trim().isNotEmpty == true) {
+        return Map<String, dynamic>.from(res);
+      }
     }
-    final res = await tryCall('fetchLinkPreview', {'url': url});
-    if (res is Map) return Map<String, dynamic>.from(res);
-    return {'url': url, 'host': url, 'title': url, 'description': ''};
+    return LinkMetadataFetcher.fetch(url);
+  }
+
+  static Future<Map<String, dynamic>?> consumePendingAndroidIntent() async {
+    if (!Platform.isAndroid) return null;
+    final res = await tryCall('consumePendingIntent');
+    return res is Map ? Map<String, dynamic>.from(res) : null;
   }
 
   static Future<int> openQuickNote({

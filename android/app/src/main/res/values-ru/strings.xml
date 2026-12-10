@@ -1,0 +1,5 @@
+<resources>
+  <string name="quick_note_label">Быстрая заметка</string>
+  <string name="quick_note_short">Быстрая заметка</string>
+  <string name="quick_note_widget_label">MANGOnotes · Быстрая заметка</string>
+</resources>

@@ -1390,17 +1390,22 @@ void main(List<String> args) async {
     );
     shortcutCheck.dispose();
     await lib.resetShortcuts();
-    // Verify table width resize updates colWidths cleanly
+    // Verify table width resize updates colWidths cleanly (responsive default + persistent resize)
     final tblState = uiController.state<TableBlockWidgetState>(
       find.byType(TableBlockWidget).first,
     );
+    tblState.resizeTableWidth(60);
+    await uiController.pump(const Duration(milliseconds: 80));
+    final firstAfterResize =
+        ((tblState.widget.block['colWidths'] as List?)?.first as num?) ?? 0;
     tblState.resizeTableWidth(60);
     await uiController.pump(const Duration(milliseconds: 80));
     final resizedWidths = tblState.widget.block['colWidths'] as List?;
     check(
       resizedWidths != null &&
           resizedWidths.isNotEmpty &&
-          (resizedWidths.first as num) > 165,
+          firstAfterResize > 0 &&
+          (resizedWidths.first as num) > firstAfterResize,
       'Table width resize updates persisted column widths',
     );
     tblState.resetTableWidths();
@@ -2948,10 +2953,111 @@ tags: [работа, #план]
       'Phone back navigation opens the grouped folders screen',
     );
     await screenshot('$path/../phone-folders.png');
-    await uiController.tap(find.text('Все заметки'));
+    // Stage 6.4: Folder three-dots button is hidden on phone; long-press opens bottom sheet
+    final phoneTestFolder = lib.folders
+        .where((f) => f.id != 'notes')
+        .firstOrNull;
+    if (phoneTestFolder != null) {
+      check(
+        find
+            .byKey(ValueKey('folder-dots-${phoneTestFolder.id}'))
+            .evaluate()
+            .isEmpty,
+        'Three-dot folder menu button is hidden on mobile/touch layout',
+      );
+      final folderTextFinder = find.text(phoneTestFolder.name);
+      if (folderTextFinder.evaluate().isNotEmpty) {
+        await uiController.ensureVisible(folderTextFinder.first);
+        await uiController.pump(const Duration(milliseconds: 120));
+        await uiController.longPress(folderTextFinder.first);
+        await uiController.pump(const Duration(milliseconds: 350));
+        final hasSheet =
+            find.byKey(const ValueKey('folder-sheet-rename')).evaluate().isNotEmpty &&
+            find.byKey(const ValueKey('folder-sheet-delete')).evaluate().isNotEmpty;
+        check(
+          hasSheet,
+          'Long-pressing a folder on mobile opens the folder settings bottom sheet',
+        );
+        if (hasSheet) {
+          Navigator.of(uiController.element(find.byType(app.Home))).pop();
+          await uiController.pump(const Duration(milliseconds: 300));
+        }
+      }
+    }
+    // Stage 6.4: Bidirectional phone swipes (Folders -> List -> Last Note -> List)
+    await uiController.fling(
+      find.byType(app.Home),
+      const Offset(-260, 0),
+      1200,
+    );
     await uiController.pump(const Duration(milliseconds: 400));
-    await uiController.tap(find.text(n.title));
+    check(
+      find.text('Все заметки').evaluate().isNotEmpty &&
+          find.byType(NoteEditor).evaluate().isEmpty,
+      'Swiping left on Folders opens the notes list',
+    );
+    await uiController.fling(
+      find.byKey(const ValueKey('mobile-edge-forward')),
+      const Offset(-220, 0),
+      1200,
+    );
     await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      find.byType(NoteEditor).evaluate().isNotEmpty,
+      'Swiping left from the right edge of the notes list opens the last opened note',
+    );
+    // Stage 6.4: Android IME Enter in title (onChanged newline fallback) moves focus & trailing text to body
+    final phoneEd = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final origTitle = phoneEd.note.title;
+    final firstTextBlk = phoneEd.note.blocks
+        .where((b) => b['type'] == 'text' || b['type'] == 'check')
+        .firstOrNull;
+    final origFirstText = firstTextBlk?['text'] as String? ?? '';
+    final origFirstMarks = List<Map<String, dynamic>>.from(
+      (firstTextBlk?['marks'] as List? ?? const []).map(
+        (m) => Map<String, dynamic>.from(m as Map),
+      ),
+    );
+    phoneEd.titleFocus.requestFocus();
+    await uiController.pump(const Duration(milliseconds: 80));
+    phoneEd.handleTitleEnterFromInput('$origTitle\nIME body line');
+    await uiController.pump(const Duration(milliseconds: 180));
+    final updatedFirstTextBlk = phoneEd.note.blocks
+        .where((b) => b['type'] == 'text' || b['type'] == 'check')
+        .firstOrNull;
+    final imeMovedBody =
+        phoneEd.note.title == origTitle &&
+        updatedFirstTextBlk != null &&
+        (updatedFirstTextBlk['text'] as String? ?? '').startsWith(
+          'IME body line',
+        );
+    check(
+      imeMovedBody,
+      'Android IME Enter in title cleanly splits trailing text into the body and moves focus',
+    );
+    // Restore original text & marks before formatting screenshot
+    if (firstTextBlk != null) {
+      firstTextBlk['text'] = origFirstText;
+      firstTextBlk['marks'] = origFirstMarks;
+      final fc = phoneEd.controller(firstTextBlk);
+      fc.marks = List<Map<String, dynamic>>.from(origFirstMarks);
+      fc.text = origFirstText;
+    }
+    phoneEd.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
+    // Stage 6.4: LinkMetadataFetcher HTML OpenGraph + entity decoding (Auto Link Title)
+    final parsedMeta = LinkMetadataFetcher.parseHtmlMetadata(
+      '<html><head><title>Fallback</title>'
+      '<meta property="og:title" content="&laquo;MANGOnotes&raquo; &mdash; заметки">'
+      '<meta property="og:description" content="Быстрые &amp; красивые заметки">'
+      '</head><body></body></html>',
+      url: 'https://mangonotes.app/docs',
+    );
+    check(
+      parsedMeta['title'] == '«MANGOnotes» — заметки' &&
+          parsedMeta['description'] == 'Быстрые & красивые заметки',
+      'LinkMetadataFetcher parses OpenGraph title, description, and HTML entities',
+    );
     await uiController.tap(find.text('Aa'));
     await uiController.pump(const Duration(milliseconds: 350));
     check(
@@ -2961,8 +3067,32 @@ tags: [работа, #план]
     await screenshot('$path/../phone-formatting.png');
     await uiController.tap(find.byTooltip('Закрыть форматирование'));
     await uiController.pump(const Duration(milliseconds: 300));
-    await Native.call('testWindowSize', {'width': 975, 'height': 850});
+    // Stage 6.4: Swipe right from left edge of Editor returns to List
+    await uiController.fling(
+      find.byKey(const ValueKey('mobile-edge-back')),
+      const Offset(240, 0),
+      1200,
+    );
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(
+      find.byType(NoteEditor).evaluate().isEmpty &&
+          find.text('Все заметки').evaluate().isNotEmpty,
+      'Swiping right from the left edge of the phone editor returns to the notes list',
+    );
+    final tabletDpr = View.of(
+      uiController.element(find.byType(app.Home)),
+    ).devicePixelRatio;
+    await Native.call('testWindowSize', {
+      'width': (940 * tabletDpr).round(),
+      'height': (720 * tabletDpr).round(),
+    });
     await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty &&
+          find.byType(NoteEditor).evaluate().isNotEmpty,
+      'Tablet width (>= 900dp) uses the full 3-pane desktop layout',
+    );
     await screenshot('$path/../tablet.png');
     await Native.call('testWindowSize', {'width': 450, 'height': 650});
     await uiController.pump(const Duration(milliseconds: 250));

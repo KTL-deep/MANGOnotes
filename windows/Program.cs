@@ -55,7 +55,6 @@ internal sealed class FlutterWindow : Form
     System.Windows.Forms.Timer? qnAnimTimer;
     bool qnAnimating;
     int qnRestingTop;
-    bool win10FallbackCorners;
     readonly Icon? windowIcon;
 
     public string? NoteId => noteId;
@@ -105,7 +104,6 @@ internal sealed class FlutterWindow : Form
         {
             if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
             if (!isFullscreen && !qnAnimating && WindowState == FormWindowState.Normal) savedNormalBounds = Bounds;
-            if (win10FallbackCorners) ApplyWindowCorners(rounded: !isFullscreen);
         };
         Move += (_, _) =>
         {
@@ -114,7 +112,6 @@ internal sealed class FlutterWindow : Form
         DpiChanged += (_, _) =>
         {
             if (child != IntPtr.Zero) Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
-            if (win10FallbackCorners) ApplyWindowCorners(rounded: !isFullscreen);
         };
         Shown += (_, _) =>
         {
@@ -249,32 +246,9 @@ internal sealed class FlutterWindow : Form
     {
         if (!IsHandleCreated) return;
         // DWMWA_WINDOW_CORNER_PREFERENCE = 33: DWMWCP_ROUND (2), DWMWCP_DONOTROUND (1)
-        // Returns S_OK (0) on Windows 11 (Build >= 22000), non-zero on Windows 10.
+        // Applies natively on Windows 11 (Build >= 22000); ignored cleanly on Windows 10.
         int pref = rounded ? 2 : 1;
-        int hr = Engine.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
-        if (hr == 0)
-        {
-            win10FallbackCorners = false;
-            return;
-        }
-        // Windows 10 fallback: clip window frame cleanly with DPI-scaled rounded region.
-        win10FallbackCorners = true;
-        bool shouldRound = rounded && !isFullscreen && WindowState == FormWindowState.Normal;
-        if (!shouldRound || Width <= 0 || Height <= 0)
-        {
-            Engine.SetWindowRgn(Handle, IntPtr.Zero, true);
-            return;
-        }
-        double scale = Math.Max(1.0, DeviceDpi / 96.0);
-        int ellipse = (int)Math.Round(24.0 * scale);
-        IntPtr rgn = Engine.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, ellipse, ellipse);
-        if (rgn != IntPtr.Zero)
-        {
-            if (Engine.SetWindowRgn(Handle, rgn, true) == 0)
-            {
-                Engine.DeleteObject(rgn);
-            }
-        }
+        Engine.DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
     }
 
     void StopQuickNoteAnimation()
@@ -884,8 +858,5 @@ internal static class Engine
     [DllImport("user32.dll")] internal static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-    [DllImport("gdi32.dll")] internal static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
-    [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr hObject);
-    [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
     [DllImport("shell32.dll")] internal static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 }

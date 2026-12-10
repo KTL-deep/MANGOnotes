@@ -44,10 +44,34 @@
 |---|---|---|
 | **Windows x64 (Установщик)** | `MANGOnotes-Windows-x64-Setup.exe` | Стандартная установка с ярлыками и деинсталлятором |
 | **Windows x64 (Portable)** | `MANGOnotes-Windows-x64-portable.zip` | Портативная сборка со встроенным .NET 10 Desktop Runtime |
-| **Android (ARM64)** | `MANGOnotes-Android-arm64.apk` | Нативный APK для смартфонов и планшетов Android 9+ |
+| **Android (ARM64)** | `MANGOnotes-Android-arm64-v8a.apk` | Нативный APK для смартфонов и планшетов Android 9+ |
 
-### Обновления Android через Obtainium
-Релизные APK публикуются в GitHub Releases и совместимы с **Obtainium** (источник — URL этого репозитория GitHub). Поддержка постоянного релизного ключа и готовый конфиг Obtainium включены в ближайший релизный этап ([ROADMAP.md](ROADMAP.md)).
+### Установка и автообновления Android через Obtainium
+
+MANGOnotes полностью поддерживает установку и автоматическое обновление через **[Obtainium](https://obtainium.imranr.dev/)**:
+
+1. Откройте **Obtainium → Добавить приложение**.
+2. Вставьте URL репозитория: `https://github.com/KTL-deep/MANGOnotes`.
+3. Включите фильтрацию по архитектуре (или RegEx `.*arm64-v8a\.apk`).
+4. Нажмите **Добавить** — Obtainium будет автоматически отслеживать новые релизы (`v1.1.0`, `v1.2.0`, …) и устанавливать обновления поверх без удаления приложения.
+
+<details>
+<summary>Готовый JSON для быстрого импорта в Obtainium</summary>
+
+```json
+{
+  "id": "studio.folio.app",
+  "url": "https://github.com/KTL-deep/MANGOnotes",
+  "author": "KTL-deep",
+  "name": "MANGOnotes",
+  "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":false,\"dontSortReleasesList\":false,\"useLatestAssetDateAsReleaseDate\":false,\"releaseTitleAsVersion\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"\",\"matchGroupToUse\":\"\",\"versionDetection\":true,\"apkFilterRegEx\":\".*arm64-v8a\\\\.apk\",\"autoApkFilterByArch\":true}"
+}
+```
+
+</details>
+
+> **Настройка постоянной подписи APK (для обновлений без удаления):**  
+> Сгенерируйте постоянный keystore локально командой `.\android\create-release-keystore.ps1` и добавьте 4 секрета в GitHub Actions (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). После однократной установки подписанного APK все последующие релизы будут ставиться поверх с сохранением всех данных.
 
 ---
 

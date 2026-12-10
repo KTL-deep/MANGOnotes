@@ -717,6 +717,8 @@ class NoteEditorState extends State<NoteEditor> {
   List<String> _tagInputSuggestions = const [];
   List<LinkTarget> _linkSuggestions = const [];
   String? _hoveredHeadingId;
+  final ScrollController _scrollController = ScrollController();
+  double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
   final controllers = <String, MarkController>{};
   final focuses = <String, FocusNode>{};
@@ -779,6 +781,85 @@ class NoteEditorState extends State<NoteEditor> {
         focusSection(widget.highlightSectionBlockId!);
       });
     }
+  }
+
+  /// Scrolls the active block cleanly into view above the formatting panel and
+  /// software keyboard so the active typing line stays visible while typing.
+  void _ensureActiveBlockVisible({bool immediate = false}) {
+    final targetId = activeId;
+    if (targetId == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _blockKeys[targetId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: showFormatting ? 0.85 : 0.72,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+          duration: immediate
+              ? Duration.zero
+              : const Duration(milliseconds: 170),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  /// Handles Enter from both hardware keyboards and Android software IME
+  /// inside the note title field, moving focus smoothly into the note body.
+  void handleTitleEnterFromInput(String rawValue) {
+    final nl = rawValue.indexOf('\n');
+    if (nl < 0) {
+      note.title = rawValue;
+      lib.syncInternalLinks();
+      recordChange();
+      return;
+    }
+    final before = rawValue.substring(0, nl);
+    final after = rawValue.substring(nl + 1);
+    note.title = before;
+    title.value = TextEditingValue(
+      text: before,
+      selection: TextSelection.collapsed(offset: before.length),
+    );
+    if (after.isNotEmpty) {
+      var first = note.blocks
+          .where((b) => b['type'] == 'text' || b['type'] == 'check')
+          .firstOrNull;
+      if (first == null) {
+        first = {
+          'id': uid(),
+          'type': 'text',
+          'text': after,
+          'marks': <dynamic>[],
+        };
+        note.blocks.insert(0, first);
+      } else {
+        final fc = controller(first);
+        final prevText = fc.text;
+        final combined = prevText.isEmpty ? after : '$after\n$prevText';
+        final shiftedMarks = [
+          for (final m in fc.marks)
+            {
+              'a': ((m['a'] as num).toInt()) + after.length + (prevText.isEmpty ? 0 : 1),
+              'b': ((m['b'] as num).toInt()) + after.length + (prevText.isEmpty ? 0 : 1),
+              's': m['s'],
+            },
+        ];
+        first['text'] = combined;
+        first['marks'] = shiftedMarks;
+        fc.marks = shiftedMarks;
+        fc.value = TextEditingValue(
+          text: combined,
+          selection: TextSelection.collapsed(offset: after.length),
+        );
+      }
+    }
+    lib.syncInternalLinks();
+    recordChange();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) focusFirstBlock(atStart: after.isEmpty);
+    });
   }
 
   /// Expands any collapsed ancestor section and focuses/scrolls to [blockId].
@@ -3154,14 +3235,12 @@ class NoteEditorState extends State<NoteEditor> {
               final savedSel = active?.selection;
               _ensureActiveTextBlock();
               setState(() => showFormatting = !showFormatting);
-              // Keep focus, caret, and selection intact on desktop when opening Aa!
-              if (MediaQuery.sizeOf(context).width >= 700) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  _restoreFocusAndSelection(savedId ?? activeId, savedSel);
-                });
-              } else if (showFormatting) {
-                FocusManager.instance.primaryFocus?.unfocus();
-              }
+              // Keep focus, caret, and selection intact on BOTH desktop and mobile
+              // when opening Aa so the user can keep typing right above the panel.
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                _restoreFocusAndSelection(savedId ?? activeId, savedSel);
+                if (showFormatting) _ensureActiveBlockVisible();
+              });
             },
             child: const Text(
               'Aa',
@@ -3721,60 +3800,72 @@ class NoteEditorState extends State<NoteEditor> {
             ],
           ),
           Expanded(
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                phone ? 24 : 38,
-                4,
-                phone ? 24 : 38,
-                36,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Tooltip(
-                      message: lib.t(
-                        showCreatedDate
-                            ? 'Showing created date (click for edited)'
-                            : 'Showing edited date (click for created)',
-                        showCreatedDate
-                            ? 'Дата создания (нажмите для даты изменения)'
-                            : 'Дата изменения (нажмите для даты создания)',
-                      ),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () =>
-                            setState(() => showCreatedDate = !showCreatedDate),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          child: Text(
+            child: Builder(
+              builder: (context) {
+                final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+                if (bottomInset != _lastBottomInset) {
+                  final grew = bottomInset > _lastBottomInset;
+                  _lastBottomInset = bottomInset;
+                  if (grew) _ensureActiveBlockVisible();
+                }
+                return SingleChildScrollView(
+                  controller: _scrollController,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.manual,
+                  padding: EdgeInsets.fromLTRB(
+                    phone ? 22 : 38,
+                    4,
+                    phone ? 22 : 38,
+                    showFormatting ? 160 : 48,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Tooltip(
+                          message: lib.t(
                             showCreatedDate
-                                ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
-                                : _date(note.updated),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
+                                ? 'Showing created date (click for edited)'
+                                : 'Showing edited date (click for created)',
+                            showCreatedDate
+                                ? 'Дата создания (нажмите для даты изменения)'
+                                : 'Дата изменения (нажмите для даты создания)',
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => setState(
+                              () => showCreatedDate = !showCreatedDate,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                showCreatedDate
+                                    ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
+                                    : _date(note.updated),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: title,
-                    focusNode: titleFocus,
-                    autofocus: note.title.isEmpty,
-                    maxLines: null,
-                    selectionControls: CupertinoTextSelectionControls(),
-                    onChanged: (v) {
-                      note.title = v;
-                      lib.syncInternalLinks();
-                      recordChange();
-                    },
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: title,
+                        focusNode: titleFocus,
+                        autofocus: note.title.isEmpty,
+                        maxLines: null,
+                        textInputAction: TextInputAction.next,
+                        onSubmitted: (_) => focusFirstBlock(atStart: true),
+                        selectionControls: Platform.isAndroid
+                            ? null
+                            : CupertinoTextSelectionControls(),
+                        onChanged: handleTitleEnterFromInput,
                     style: TextStyle(
                       fontSize: phone ? 30 : 28,
                       fontWeight: FontWeight.w700,
@@ -4012,6 +4103,8 @@ class NoteEditorState extends State<NoteEditor> {
                   _buildTagsEditor(cs),
                 ],
               ),
+            );
+              },
             ),
           ),
           if (phone) editingToolbar(phone: true),
@@ -4325,13 +4418,32 @@ class NoteEditorState extends State<NoteEditor> {
               autoCorrect: lib.autoCorrect,
               ru: lib.ru,
             );
-            if (_handleHeadingEnter(b, c)) return;
-            if (handleAutoListShortcut(b, c)) return;
+            if (_handleHeadingEnter(b, c)) {
+              _ensureActiveBlockVisible();
+              return;
+            }
+            if (handleAutoListShortcut(b, c)) {
+              _ensureActiveBlockVisible();
+              return;
+            }
             continueList(b, c.text);
+            if (showFormatting || MediaQuery.viewInsetsOf(context).bottom > 0) {
+              _ensureActiveBlockVisible();
+            }
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-          selectionControls: CupertinoTextSelectionControls(),
+          selectionControls: Platform.isAndroid
+              ? null
+              : CupertinoTextSelectionControls(),
+          scrollPadding: EdgeInsets.only(
+            top: 20,
+            bottom: showFormatting
+                ? 240
+                : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
+                      ? 120
+                      : 20),
+          ),
           focusNode: focus(b['id']),
           maxLines: null,
           keyboardType: TextInputType.multiline,
@@ -4626,26 +4738,42 @@ class NoteEditorState extends State<NoteEditor> {
             );
           }
 
+          final fullWidthImage =
+              Platform.isAndroid || MediaQuery.sizeOf(context).width < 600;
           return Align(
             alignment: Alignment.centerLeft,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
               child: Stack(
                 children: [
                   GestureDetector(
                     onTap: openFullImage,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 360),
-                      child: Image(
-                        image: provider,
-                        gaplessPlayback: true,
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, _, _) => const Padding(
-                          padding: EdgeInsets.all(20),
-                          child: Icon(Icons.broken_image_outlined),
-                        ),
-                      ),
-                    ),
+                    child: fullWidthImage
+                        ? SizedBox(
+                            width: double.infinity,
+                            child: Image(
+                              image: provider,
+                              gaplessPlayback: true,
+                              width: double.infinity,
+                              fit: BoxFit.fitWidth,
+                              errorBuilder: (_, _, _) => const Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Icon(Icons.broken_image_outlined),
+                              ),
+                            ),
+                          )
+                        : ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 360),
+                            child: Image(
+                              image: provider,
+                              gaplessPlayback: true,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => const Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Icon(Icons.broken_image_outlined),
+                              ),
+                            ),
+                          ),
                   ),
                   Positioned(
                     right: 8,
@@ -5213,6 +5341,7 @@ class NoteEditorState extends State<NoteEditor> {
   @override
   void dispose() {
     _spellTimer?.cancel();
+    _scrollController.dispose();
     title.dispose();
     titleFocus.dispose();
     tags.dispose();

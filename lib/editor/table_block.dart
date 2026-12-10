@@ -226,16 +226,24 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
   static const double _defaultColWidth = 165.0;
   static const double _minColWidth = 72.0;
   static const double _maxColWidth = 540.0;
+  double? _lastAvailableWidth;
 
-  List<double> _colWidths() {
+  List<double> _colWidths([double? availableWidth]) {
+    final effWidth = availableWidth ?? _lastAvailableWidth;
     final raw = widget.block['colWidths'];
     final widths = <double>[];
-    if (raw is List) {
+    if (raw is List && raw.isNotEmpty) {
       for (final item in raw) {
         if (item is num) {
           widths.add(item.toDouble().clamp(_minColWidth, _maxColWidth));
         }
       }
+    } else if (effWidth != null && effWidth.isFinite && colCount > 0) {
+      // By default, fit the table cleanly to the available screen/editor width.
+      const handlesReserve = 42.0; // 26px row handle + 12px right resize handle + border
+      final targetCol = ((effWidth - handlesReserve) / colCount)
+          .clamp(_minColWidth, _maxColWidth);
+      return List<double>.filled(colCount, targetCol);
     }
     while (widths.length < colCount) {
       widths.add(_defaultColWidth);
@@ -487,26 +495,29 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     final activeStyle = TableUtils.cellStyle(widget.block, anchorRow, anchorCol);
     final multiSelection = maxRow > minRow || maxCol > minCol;
 
-    final widths = _colWidths();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: IntrinsicHeight(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Table(
-                  key: ValueKey(
-                    '$blockId-${widget.restoreVersion}-$_structureVersion',
-                  ),
-                  columnWidths: {
-                    0: const FixedColumnWidth(26),
-                    for (int c = 0; c < colCount; c++)
-                      c + 1: FixedColumnWidth(widths[c]),
-                  },
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _lastAvailableWidth = constraints.maxWidth;
+        final widths = _colWidths(constraints.maxWidth);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: IntrinsicHeight(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Table(
+                      key: ValueKey(
+                        '$blockId-${widget.restoreVersion}-$_structureVersion',
+                      ),
+                      columnWidths: {
+                        0: const FixedColumnWidth(26),
+                        for (int c = 0; c < colCount; c++)
+                          c + 1: FixedColumnWidth(widths[c]),
+                      },
                   border: TableBorder.all(
                     color: cs.outlineVariant.withValues(alpha: .75),
                     borderRadius: BorderRadius.circular(12),
@@ -902,6 +913,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
           ],
         ),
       ],
+    );
+      },
     );
   }
 
