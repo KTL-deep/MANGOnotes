@@ -286,6 +286,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? _lastClickedNoteId;
   int mobilePage = 0;
   int _mobileSwipeDir = 1; // +1 forward (left swipe), -1 back (right swipe)
+  double _mobileDragDx = 0;
   bool _quickNoteBanner = false;
   bool isFullscreen = false;
   String? _editorKeyId;
@@ -2133,22 +2134,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               children: [
                                 GestureDetector(
                                   behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragStart: (_) {
+                                    _mobileDragDx = 0;
+                                  },
+                                  onHorizontalDragUpdate: (d) {
+                                    _mobileDragDx += d.delta.dx;
+                                  },
                                   onHorizontalDragEnd: (details) {
                                     final vx = details.primaryVelocity ?? 0;
+                                    final dx = _mobileDragDx;
+                                    _mobileDragDx = 0;
                                     // Folders (0) -> List (1) via swipe left anywhere
-                                    if (mobilePage == 0 && vx < -320) {
+                                    if (mobilePage == 0 &&
+                                        (vx < -280 || dx < -70)) {
                                       setState(() {
                                         _mobileSwipeDir = 1;
                                         mobilePage = 1;
                                       });
                                     } else if (mobilePage == 1) {
                                       // On empty list area (not intercepted by a card):
-                                      if (vx > 360) {
+                                      if (vx > 280 || dx > 70) {
                                         setState(() {
                                           _mobileSwipeDir = -1;
                                           mobilePage = 0;
                                         });
-                                      } else if (vx < -360 &&
+                                      } else if ((vx < -280 || dx < -70) &&
                                           _openSwipeNoteId.value == null) {
                                         final target =
                                             selected ??
@@ -2161,6 +2171,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                           });
                                         }
                                       }
+                                    } else if (mobilePage == 2 &&
+                                        (vx > 280 || dx > 72)) {
+                                      // Swipe right anywhere across the open note -> return to Notes List
+                                      FocusManager.instance.primaryFocus
+                                          ?.unfocus();
+                                      setState(() {
+                                        _mobileSwipeDir = -1;
+                                        _quickNoteBanner = false;
+                                        mobilePage = 1;
+                                      });
                                     }
                                   },
                                   child: switch (mobilePage) {
@@ -2188,19 +2208,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   },
                                 ),
                                 // Left-edge swipe-right strip: Editor (2) -> List (1) -> Folders (0)
-                                // Positioned below the top bar so back buttons and text selection are untouched.
+                                // Positioned below the top bar so back buttons stay unobstructed.
                                 if (mobilePage > 0)
                                   Positioned(
                                     left: 0,
                                     top: 56,
                                     bottom: 0,
-                                    width: 28,
+                                    width: 40,
                                     child: GestureDetector(
                                       key: const ValueKey('mobile-edge-back'),
                                       behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragStart: (_) {
+                                        _mobileDragDx = 0;
+                                      },
+                                      onHorizontalDragUpdate: (d) {
+                                        _mobileDragDx += d.delta.dx;
+                                      },
                                       onHorizontalDragEnd: (details) {
-                                        if ((details.primaryVelocity ?? 0) >
-                                            220) {
+                                        final vx = details.primaryVelocity ?? 0;
+                                        final dx = _mobileDragDx;
+                                        _mobileDragDx = 0;
+                                        if (vx > 200 || dx > 56) {
+                                          FocusManager.instance.primaryFocus
+                                              ?.unfocus();
                                           setState(() {
                                             _mobileSwipeDir = -1;
                                             if (mobilePage == 2) {
@@ -2219,15 +2249,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     right: 0,
                                     top: 56,
                                     bottom: 0,
-                                    width: 28,
+                                    width: 36,
                                     child: GestureDetector(
                                       key: const ValueKey(
                                         'mobile-edge-forward',
                                       ),
                                       behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragStart: (_) {
+                                        _mobileDragDx = 0;
+                                      },
+                                      onHorizontalDragUpdate: (d) {
+                                        _mobileDragDx += d.delta.dx;
+                                      },
                                       onHorizontalDragEnd: (details) {
-                                        if ((details.primaryVelocity ?? 0) <
-                                            -220) {
+                                        final vx = details.primaryVelocity ?? 0;
+                                        final dx = _mobileDragDx;
+                                        _mobileDragDx = 0;
+                                        if (vx < -200 || dx < -56) {
                                           final target =
                                               selected ??
                                               lib.resolveLastOpenedNote();
@@ -2296,11 +2334,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   const Spacer(),
-                  IconButton(
-                    tooltip: lib.t('Create folder', 'Создать папку'),
-                    onPressed: () => newFolder(),
-                    icon: const Icon(AppIcons.newFolder),
-                  ),
                   IconButton(
                     tooltip: lib.t('Settings', 'Настройки'),
                     onPressed: settings,
@@ -5075,6 +5108,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   if (context.mounted)
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
+                                        duration: const Duration(seconds: 2),
                                         content: Text(
                                           lib.t(
                                             'Library synchronized',
