@@ -2592,6 +2592,55 @@ tags: [работа, #план]
           badDav.statusCode == 0,
       'Open-last-note startup option persists and WebDAV test validates HTTPS URL cleanly',
     );
+    // WebDAV URL auto-completion (Nextcloud login URL, dot login, subfolder, concrete file)
+    check(
+      Library.normalizeWebDavEndpoint(
+            'https://cloud.example/remote.php/dav/files/alice/',
+            'alice',
+          ) ==
+          'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+            'https://cloud.example/remote.php/dav/files/john.doe',
+            'john.doe',
+          ) ==
+              'https://cloud.example/remote.php/dav/files/john.doe/MANGOnotes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+            'https://cloud.example/remote.php/dav/files/',
+            'alice',
+          ) ==
+              'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+            'https://cloud.example/remote.php/dav/files/alice/Notes/',
+            'alice',
+          ) ==
+              'https://cloud.example/remote.php/dav/files/alice/Notes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+            'https://cloud.example/remote.php/dav/files/alice/custom.folio',
+            'alice',
+          ) ==
+              'https://cloud.example/remote.php/dav/files/alice/custom.folio',
+      'WebDAV endpoint normalization auto-appends /MANGOnotes/sync.folio after Nextcloud login',
+    );
+    // Encrypted WebDAV credentials & startup/edit sync preferences persist silently via DPAPI
+    await lib.saveWebDavConfig(
+      url: 'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio',
+      user: 'alice',
+      password: 'app-pass-secret-123',
+      syncOnStartup: true,
+      syncOnEdit: true,
+    );
+    final davReopen = Library();
+    await davReopen.open(directory: path);
+    check(
+      davReopen.hasWebDavConfig &&
+          davReopen.webDavUser == 'alice' &&
+          davReopen.webDavPassword == 'app-pass-secret-123' &&
+          davReopen.webDavSyncOnStartup &&
+          davReopen.webDavSyncOnEdit,
+      'WebDAV config and encrypted app password persist across restarts without prompting',
+    );
+    davReopen.dispose();
+    await lib.clearWebDavConfig();
     await lib.preference('openLastNoteOnStartup', 'false');
     await lib.purge(gNote1);
     await lib.purge(gNote2);

@@ -129,7 +129,22 @@ class Library extends ChangeNotifier {
   int _pendingSaves = 0;
   Future<void> _queue = Future.value();
   Timer? _timer;
+  Timer? _editSyncTimer;
+  String webDavUrl = '';
+  String webDavUser = '';
+  String webDavPassword = '';
+  bool webDavSyncOnStartup = true;
+  bool webDavSyncOnEdit = false;
+  int? lastSyncedAt;
+  String lastSyncError = '';
+  bool _applyingRemoteMerge = false;
+  bool _pendingEditSync = false;
   final unlocked = <String>{};
+
+  bool get hasWebDavConfig =>
+      webDavUrl.trim().isNotEmpty &&
+      webDavUser.trim().isNotEmpty &&
+      webDavPassword.isNotEmpty;
 
   bool get ru => language == 'ru';
   String t(String en, String russian) => ru ? russian : en;
@@ -376,6 +391,18 @@ class Library extends ChangeNotifier {
     _loadShortcuts(await db.getSetting('shortcuts'));
     _loadCustomDictionary(await db.getSetting('customDictionary'));
     _loadToolbarSetting(await db.getSetting('toolbarItems'));
+    webDavUrl = await db.getSetting('webDavUrl') ?? '';
+    webDavUser = await db.getSetting('webDavUser') ?? '';
+    webDavSyncOnStartup =
+        (await db.getSetting('webDavSyncOnStartup') ?? 'true') != 'false';
+    webDavSyncOnEdit =
+        (await db.getSetting('webDavSyncOnEdit') ?? 'false') == 'true';
+    final passCipher = await db.getSetting('webDavPassCipher');
+    if (passCipher != null && passCipher.isNotEmpty) {
+      webDavPassword = await Native.unprotectSecret(passCipher) ?? '';
+    } else {
+      webDavPassword = '';
+    }
 
     // Keep tombstones so synchronization cannot resurrect permanently removed notes.
     for (final n in notes.where((n) => n.deleted != null && !n.purged)) {
@@ -761,9 +788,11 @@ class Library extends ChangeNotifier {
       note: note,
     );
     if (alreadyQueued) {
+      _scheduleEditSync();
       notifyListeners();
       return;
     }
+    _scheduleEditSync();
     _enqueue(() async {
       final pending = _coalescedSaves.remove(note.id);
       if (pending == null) return;
@@ -1166,6 +1195,7 @@ class Library extends ChangeNotifier {
     folder.updated = DateTime.now().millisecondsSinceEpoch;
     await db.put(folder.id, 'folder', folder.json());
     await Native.notifyChanged();
+    _scheduleEditSync();
     notifyListeners();
   }
 
@@ -1527,6 +1557,7 @@ class Library extends ChangeNotifier {
       await _finishAttachmentCleanup();
       await Native.notifyChanged(noteId: n.id);
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+      _scheduleEditSync();
     });
   }
 
@@ -1931,49 +1962,54 @@ class Library extends ChangeNotifier {
         b.remove('relPath');
       }
     }
-    await _enqueue(() async {
-      await _attachmentTransaction((created) async {
+    _applyingRemoteMerge = true;
+    try {
+      await _enqueue(() async {
+        await _attachmentTransaction((created) async {
+          for (final n in incoming) {
+            final old = notes.where((x) => x.id == n.id).firstOrNull;
+            if (old == null || old.updated < n.updated) {
+              final prepared = await _prepareRecordForStorage(
+                n,
+                n.json(),
+                created,
+              );
+              await db.put(n.id, 'note', prepared);
+              // Incoming notes are private until the transaction commits.
+              _applyCommittedFiles(n, prepared);
+              if (n.locked || n.purged) await _removeStoredAttachmentsForNote(n.id);
+            }
+          }
+          for (final f in incomingFolders) {
+            final old = folders.where((x) => x.id == f.id).firstOrNull;
+            if (old == null || old.updated < f.updated) {
+              await db.put(f.id, 'folder', f.json());
+            }
+          }
+        });
         for (final n in incoming) {
-          final old = notes.where((x) => x.id == n.id).firstOrNull;
-          if (old == null || old.updated < n.updated) {
-            final prepared = await _prepareRecordForStorage(
-              n,
-              n.json(),
-              created,
-            );
-            await db.put(n.id, 'note', prepared);
-            // Incoming notes are private until the transaction commits.
-            _applyCommittedFiles(n, prepared);
-            if (n.locked || n.purged) await _removeStoredAttachmentsForNote(n.id);
+          final index = notes.indexWhere((x) => x.id == n.id);
+          if (index < 0) {
+            notes.add(n);
+          } else if (notes[index].updated < n.updated) {
+            notes[index] = n;
+            unlocked.remove(n.id);
           }
         }
         for (final f in incomingFolders) {
-          final old = folders.where((x) => x.id == f.id).firstOrNull;
-          if (old == null || old.updated < f.updated) {
-            await db.put(f.id, 'folder', f.json());
+          final index = folders.indexWhere((x) => x.id == f.id);
+          if (index < 0) {
+            folders.add(f);
+          } else if (folders[index].updated < f.updated) {
+            folders[index] = f;
           }
         }
+        notifyListeners();
+        await _finishAttachmentCleanup();
       });
-      for (final n in incoming) {
-        final index = notes.indexWhere((x) => x.id == n.id);
-        if (index < 0) {
-          notes.add(n);
-        } else if (notes[index].updated < n.updated) {
-          notes[index] = n;
-          unlocked.remove(n.id);
-        }
-      }
-      for (final f in incomingFolders) {
-        final index = folders.indexWhere((x) => x.id == f.id);
-        if (index < 0) {
-          folders.add(f);
-        } else if (folders[index].updated < f.updated) {
-          folders[index] = f;
-        }
-      }
-      notifyListeners();
-      await _finishAttachmentCleanup();
-    });
+    } finally {
+      _applyingRemoteMerge = false;
+    }
   }
 
   Future<void> backup() async {
@@ -1987,6 +2023,143 @@ class Library extends ChangeNotifier {
     );
   }
 
+  /// Normalizes a WebDAV URL into a concrete HTTPS file URL.
+  ///
+  /// - Nextcloud base URL ending at `/remote.php/dav/files/<user>[/]` ->
+  ///   automatically appends `/MANGOnotes/sync.folio`.
+  /// - Nextcloud URL ending at `/remote.php/dav/files[/]` with [user] ->
+  ///   automatically inserts `<user>/MANGOnotes/sync.folio`.
+  /// - Any folder URL (e.g. `.../MyFolder/` or `.../MyFolder`) ->
+  ///   appends `/sync.folio`.
+  /// - Concrete file URLs ending in `.folio` or `.json` are kept intact.
+  static String normalizeWebDavEndpoint(String raw, [String user = '']) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority) return trimmed;
+    final cleanUser = user.trim();
+    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final hasTrailingSlash = uri.path.endsWith('/');
+
+    if (!hasTrailingSlash && segs.isNotEmpty) {
+      final last = segs.last.toLowerCase();
+      if (last.endsWith('.folio') || last.endsWith('.json')) {
+        return uri.toString();
+      }
+    }
+
+    final lowerSegs = segs.map((s) => s.toLowerCase()).toList();
+    final filesIdx = lowerSegs.indexOf('files');
+    if (filesIdx >= 1 && lowerSegs[filesIdx - 1] == 'dav') {
+      if (segs.length == filesIdx + 1) {
+        final nextSegs = [
+          ...segs,
+          if (cleanUser.isNotEmpty) cleanUser,
+          'MANGOnotes',
+          'sync.folio',
+        ];
+        return uri.replace(pathSegments: nextSegs).toString();
+      }
+      if (segs.length == filesIdx + 2) {
+        return uri
+            .replace(pathSegments: [...segs, 'MANGOnotes', 'sync.folio'])
+            .toString();
+      }
+      if (!hasTrailingSlash && segs.last.contains('.')) {
+        return uri.toString();
+      }
+      return uri.replace(pathSegments: [...segs, 'sync.folio']).toString();
+    }
+
+    if (segs.isEmpty) {
+      return uri
+          .replace(pathSegments: const ['MANGOnotes', 'sync.folio'])
+          .toString();
+    }
+    if (!hasTrailingSlash && segs.last.contains('.')) {
+      return uri.toString();
+    }
+    return uri.replace(pathSegments: [...segs, 'sync.folio']).toString();
+  }
+
+  /// Persists WebDAV sync settings securely (encrypting App Password via
+  /// Windows DPAPI / AndroidKeyStore).
+  Future<void> saveWebDavConfig({
+    String? url,
+    String? user,
+    String? password,
+    bool? syncOnStartup,
+    bool? syncOnEdit,
+  }) async {
+    if (url != null) {
+      webDavUrl = url.trim();
+      await db.setting('webDavUrl', webDavUrl);
+    }
+    if (user != null) {
+      webDavUser = user.trim();
+      await db.setting('webDavUser', webDavUser);
+    }
+    if (password != null) {
+      webDavPassword = password;
+      if (password.isEmpty) {
+        await db.setting('webDavPassCipher', '');
+      } else {
+        try {
+          final cipher = await Native.protectSecret(password);
+          await db.setting('webDavPassCipher', cipher);
+        } catch (_) {}
+      }
+    }
+    if (syncOnStartup != null) {
+      webDavSyncOnStartup = syncOnStartup;
+      await db.setting('webDavSyncOnStartup', syncOnStartup.toString());
+    }
+    if (syncOnEdit != null) {
+      webDavSyncOnEdit = syncOnEdit;
+      await db.setting('webDavSyncOnEdit', syncOnEdit.toString());
+      if (!syncOnEdit) {
+        _editSyncTimer?.cancel();
+        _editSyncTimer = null;
+        _pendingEditSync = false;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearWebDavConfig() async {
+    _editSyncTimer?.cancel();
+    _editSyncTimer = null;
+    _pendingEditSync = false;
+    webDavUrl = '';
+    webDavUser = '';
+    webDavPassword = '';
+    webDavSyncOnEdit = false;
+    lastSyncError = '';
+    await db.setting('webDavUrl', '');
+    await db.setting('webDavUser', '');
+    await db.setting('webDavPassCipher', '');
+    await db.setting('webDavSyncOnEdit', 'false');
+    notifyListeners();
+  }
+
+  Future<void> _ensureRemoteParentFolder(
+    HttpClient client,
+    Uri fileUri,
+    String auth,
+  ) async {
+    final segs = fileUri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segs.length <= 1) return;
+    final parentUri = fileUri.replace(
+      pathSegments: segs.sublist(0, segs.length - 1),
+    );
+    final mk = await client
+        .openUrl('MKCOL', parentUri)
+        .timeout(const Duration(seconds: 15));
+    mk.headers.set('Authorization', auth);
+    final res = await mk.close().timeout(const Duration(seconds: 15));
+    await res.drain();
+  }
+
   /// Tests WebDAV HTTPS endpoint connectivity, credentials, file existence,
   /// and ETag support without modifying any local or remote data.
   Future<WebDavCheckResult> testWebDavConnection(
@@ -1994,8 +2167,8 @@ class Library extends ChangeNotifier {
     String user,
     String password,
   ) async {
-    final trimmed = endpoint.trim();
-    final uri = Uri.tryParse(trimmed);
+    final normalized = normalizeWebDavEndpoint(endpoint, user);
+    final uri = Uri.tryParse(normalized);
     if (uri == null || uri.scheme != 'https' || !uri.hasAuthority) {
       return WebDavCheckResult(
         ok: false,
@@ -2004,8 +2177,8 @@ class Library extends ChangeNotifier {
         fileExists: false,
         supportsEtag: false,
         message: t(
-          'Enter a valid HTTPS WebDAV file URL.',
-          'Введите корректный HTTPS-адрес файла WebDAV.',
+          'Enter a valid HTTPS WebDAV URL.',
+          'Введите корректный HTTPS-адрес WebDAV.',
         ),
       );
     }
@@ -2042,7 +2215,7 @@ class Library extends ChangeNotifier {
           ),
         );
       }
-      if (code == 404) {
+      if (code == 404 || code == 409) {
         return WebDavCheckResult(
           ok: true,
           statusCode: code,
@@ -2050,8 +2223,8 @@ class Library extends ChangeNotifier {
           fileExists: false,
           supportsEtag: false,
           message: t(
-            'Connected (${sw.elapsedMilliseconds} ms) · File will be created on first sync.',
-            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл создастся при первой синхронизации.',
+            'Connected (${sw.elapsedMilliseconds} ms) · Folder & sync file will be created on first sync.',
+            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Папка и файл создадутся при первой синхронизации.',
           ),
         );
       }
@@ -2097,7 +2270,8 @@ class Library extends ChangeNotifier {
   bool syncing = false;
   Future<void> sync(String endpoint, String user, String password) async {
     if (syncing) return;
-    final uri = Uri.parse(endpoint);
+    final normalized = normalizeWebDavEndpoint(endpoint, user);
+    final uri = Uri.parse(normalized);
     if (uri.scheme != 'https' || !uri.hasAuthority) {
       throw const FormatException('Use a complete HTTPS WebDAV file URL.');
     }
@@ -2123,38 +2297,90 @@ class Library extends ChangeNotifier {
             .bind(response)
             .join()
             .timeout(const Duration(seconds: 25));
-        await merge(Map<String, dynamic>.from(jsonDecode(text)));
-      } else if (response.statusCode == 404) {
+        final trimmed = text.trim();
+        if (!trimmed.startsWith('{')) {
+          throw FormatException(
+            t(
+              'The URL points to a WebDAV folder or non-backup page instead of a sync file.',
+              'Указанная ссылка ведёт на папку WebDAV, а не на файл синхронизации.',
+            ),
+          );
+        }
+        await merge(Map<String, dynamic>.from(jsonDecode(trimmed)));
+      } else if (response.statusCode == 404 || response.statusCode == 409) {
         await response.drain();
       } else {
         await response.drain();
         throw HttpException('WebDAV read returned ${response.statusCode}.');
       }
-      final put = await client.putUrl(uri);
-      put.headers.set('Authorization', auth);
-      put.headers.contentType = ContentType.json;
-      if (etag != null && etag.isNotEmpty) {
-        put.headers.set('If-Match', etag);
-      } else if (!remoteExisted) {
-        // Only assert non-existence when GET returned 404; avoids false HTTP 412
-        // on WebDAV servers that return 200 without an ETag header.
-        put.headers.set('If-None-Match', '*');
+      final payload = jsonEncode(bundle());
+      Future<HttpClientResponse> sendPut() async {
+        final put = await client.putUrl(uri);
+        put.headers.set('Authorization', auth);
+        put.headers.contentType = ContentType.json;
+        if (etag != null && etag.isNotEmpty) {
+          put.headers.set('If-Match', etag);
+        } else if (!remoteExisted) {
+          // Only assert non-existence when GET returned 404; avoids false HTTP 412
+          // on WebDAV servers that return 200 without an ETag header.
+          put.headers.set('If-None-Match', '*');
+        }
+        put.write(payload);
+        return await put.close().timeout(const Duration(seconds: 25));
       }
-      put.write(jsonEncode(bundle()));
-      final sent = await put.close().timeout(const Duration(seconds: 25));
+
+      var sent = await sendPut();
       await sent.drain();
+      if (sent.statusCode == 409 || (!remoteExisted && sent.statusCode == 404)) {
+        // Parent folder (e.g. MANGOnotes/) doesn't exist yet on Nextcloud — create it via MKCOL and retry!
+        await _ensureRemoteParentFolder(client, uri, auth);
+        sent = await sendPut();
+        await sent.drain();
+      }
       if (sent.statusCode < 200 || sent.statusCode >= 300) {
         throw HttpException(
           sent.statusCode == 412
-              ? 'The remote file changed. Sync again to merge it safely.'
+              ? t(
+                  'The remote file changed. Sync again to merge it safely.',
+                  'Файл на сервере изменился. Повторите синхронизацию для слияния.',
+                )
               : 'WebDAV write returned ${sent.statusCode}.',
         );
       }
+      lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
+      lastSyncError = '';
     } finally {
       client.close(force: true);
       syncing = false;
       notifyListeners();
+      if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
+        _pendingEditSync = false;
+        Future.delayed(const Duration(milliseconds: 800), syncSilent);
+      }
     }
+  }
+
+  /// Runs a non-intrusive background WebDAV sync using saved credentials.
+  Future<void> syncSilent() async {
+    if (!hasWebDavConfig) return;
+    if (syncing) {
+      _pendingEditSync = true;
+      return;
+    }
+    try {
+      await sync(webDavUrl, webDavUser, webDavPassword);
+      status = t('Synced', 'Синхронизировано');
+      notifyListeners();
+    } catch (e) {
+      lastSyncError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void _scheduleEditSync() {
+    if (_applyingRemoteMerge || !webDavSyncOnEdit || !hasWebDavConfig) return;
+    _editSyncTimer?.cancel();
+    _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
   }
 
   void autoSync(String endpoint, String user, String password) {
@@ -2173,11 +2399,14 @@ class Library extends ChangeNotifier {
   void stopSync() {
     _timer?.cancel();
     _timer = null;
+    _editSyncTimer?.cancel();
+    _editSyncTimer = null;
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _editSyncTimer?.cancel();
     db.close();
     super.dispose();
   }

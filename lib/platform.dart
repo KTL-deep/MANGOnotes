@@ -93,6 +93,17 @@ class Native {
   static Future<String> unprotect(String data) async =>
       await call('unprotect', {'data': data}) as String;
 
+  /// Hardware-backed device encryption for app credentials (e.g. WebDAV App
+  /// Password) that can be unlocked silently at startup without prompting for
+  /// biometric verification on every launch.
+  static Future<String> protectSecret(String data) async =>
+      await call('protect', {'data': data}) as String;
+
+  static Future<String?> unprotectSecret(String data) async {
+    final res = await tryCall('unprotectSecret', {'data': data});
+    return res is String ? res : null;
+  }
+
   static Future<void> setTitle(String title) async {
     if (Platform.isWindows) await tryCall('setTitle', {'title': title});
   }

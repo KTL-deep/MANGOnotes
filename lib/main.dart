@@ -310,7 +310,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _editingFolderHeading = false;
   final TextEditingController _folderHeadingCtrl = TextEditingController();
   late final FocusNode _folderHeadingFocus;
-  bool auto = false;
   @override
   void initState() {
     super.initState();
@@ -329,7 +328,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.ensureNoteAttachmentsLoaded(last);
       }
     }
-    url.text = '';
+    url.text = lib.webDavUrl;
+    user.text = lib.webDavUser;
+    password.text = lib.webDavPassword;
+    if (lib.hasWebDavConfig && lib.webDavSyncOnStartup) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) lib.syncSilent();
+      });
+    }
     Native.channel.setMessageHandler((message) async {
       if (message == 'closing') {
         await lib.flush();
@@ -887,6 +893,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       lib.lockAll().then((_) {
         if (mounted) setState(() {});
       });
+    } else if (state == AppLifecycleState.resumed &&
+        lib.hasWebDavConfig &&
+        lib.webDavSyncOnStartup) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (lib.lastSyncedAt == null || now - lib.lastSyncedAt! > 15000) {
+        lib.syncSilent();
+      }
     }
   }
 
@@ -4868,25 +4881,39 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   const SizedBox(height: 8),
                   Text(
                     lib.t(
-                      'Connect the same HTTPS file URL on each device. Unprotected notes and attachments merge by edit time. Protected notes stay local. Keep both devices’ clocks correct. Credentials are kept for this session only.',
-                      'Подключите один HTTPS-адрес файла на всех устройствах. Незащищённые заметки и вложения объединяются по времени изменения. Защищённые заметки остаются локально. Часы устройств должны быть точными. Данные входа хранятся только в текущем сеансе.',
+                      'Paste your Nextcloud WebDAV link (e.g. up to your username) — MANGOnotes automatically appends /MANGOnotes/sync.folio and creates the folder. App password is stored encrypted on this device; protected notes stay local.',
+                      'Вставьте стандартную WebDAV-ссылку Nextcloud (до вашего логина) — приложение само допишет /MANGOnotes/sync.folio и создаст папку. Пароль приложения шифруется на устройстве; защищённые заметки остаются локально.',
                     ),
-                    style: const TextStyle(fontSize: 12, height: 1.6),
+                    style: const TextStyle(fontSize: 12, height: 1.55),
                   ),
-                  const SizedBox(height: 15),
+                  const SizedBox(height: 14),
                   TextField(
+                    key: const ValueKey('webdav-url-input'),
                     controller: url,
+                    onChanged: (_) => update(() {}),
                     decoration: InputDecoration(
-                      labelText: lib.t('HTTPS file URL', 'HTTPS-адрес файла'),
-                      hintText: 'https://cloud.example/notes-backup',
+                      labelText: lib.t('WebDAV URL (HTTPS)', 'HTTPS-ссылка WebDAV'),
+                      hintText: 'https://cloud.example/remote.php/dav/files/login/',
                     ),
                   ),
+                  if (url.text.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '${lib.t('Sync file', 'Файл синхронизации')}: ${Library.normalizeWebDavEndpoint(url.text, user.text)}',
+                      key: const ValueKey('webdav-resolved-url'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
                         child: TextField(
                           controller: user,
+                          onChanged: (_) => update(() {}),
                           decoration: InputDecoration(
                             labelText: lib.t('Username', 'Имя пользователя'),
                           ),
@@ -4897,6 +4924,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         child: TextField(
                           controller: password,
                           obscureText: true,
+                          onChanged: (_) => update(() {}),
                           decoration: InputDecoration(
                             labelText: lib.t(
                               'App password',
@@ -4907,22 +4935,73 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 6),
                   SwitchListTile(
+                    key: const ValueKey('webdav-sync-startup'),
                     contentPadding: EdgeInsets.zero,
+                    dense: true,
                     title: Text(
-                      lib.t('Sync every two minutes', 'Каждые две минуты'),
-                      style: const TextStyle(fontSize: 12),
+                      lib.t('Sync on startup', 'Синхронизировать при запуске'),
+                      style: const TextStyle(fontSize: 13),
                     ),
-                    value: auto,
-                    onChanged: (v) {
-                      update(() => auto = v);
-                      if (v) {
-                        lib.autoSync(url.text, user.text, password.text);
-                      } else {
-                        lib.stopSync();
-                      }
+                    subtitle: Text(
+                      lib.t(
+                        'Automatically pulls fresh notes when opening or returning to the app',
+                        'Автоматически подтягивает изменения при запуске и возвращении в приложение',
+                      ),
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: lib.webDavSyncOnStartup,
+                    onChanged: (v) async {
+                      final resolved = Library.normalizeWebDavEndpoint(
+                        url.text,
+                        user.text,
+                      );
+                      await lib.saveWebDavConfig(
+                        url: resolved.isNotEmpty ? resolved : url.text,
+                        user: user.text,
+                        password: password.text,
+                        syncOnStartup: v,
+                      );
+                      if (resolved.isNotEmpty) url.text = resolved;
+                      update(() {});
                     },
                   ),
+                  SwitchListTile(
+                    key: const ValueKey('webdav-sync-edit'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      lib.t(
+                        'Sync on edit',
+                        'Синхронизировать при редактировании',
+                      ),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      lib.t(
+                        'Pushes changes automatically a couple seconds after every edit',
+                        'Автоматически отправляет правки через пару секунд после редактирования',
+                      ),
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: lib.webDavSyncOnEdit,
+                    onChanged: (v) async {
+                      final resolved = Library.normalizeWebDavEndpoint(
+                        url.text,
+                        user.text,
+                      );
+                      await lib.saveWebDavConfig(
+                        url: resolved.isNotEmpty ? resolved : url.text,
+                        user: user.text,
+                        password: password.text,
+                        syncOnEdit: v,
+                      );
+                      if (resolved.isNotEmpty) url.text = resolved;
+                      update(() {});
+                    },
+                  ),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 10,
                     runSpacing: 10,
@@ -4932,6 +5011,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         onPressed: testingWebDav || lib.syncing
                             ? null
                             : () async {
+                                final resolved =
+                                    Library.normalizeWebDavEndpoint(
+                                      url.text,
+                                      user.text,
+                                    );
+                                if (resolved.isNotEmpty) url.text = resolved;
+                                await lib.saveWebDavConfig(
+                                  url: url.text,
+                                  user: user.text,
+                                  password: password.text,
+                                );
                                 update(() {
                                   testingWebDav = true;
                                   webDavTestResult = null;
@@ -4963,6 +5053,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         onPressed: lib.syncing || testingWebDav
                             ? null
                             : () async {
+                                final resolved =
+                                    Library.normalizeWebDavEndpoint(
+                                      url.text,
+                                      user.text,
+                                    );
+                                if (resolved.isNotEmpty) url.text = resolved;
+                                await lib.saveWebDavConfig(
+                                  url: url.text,
+                                  user: user.text,
+                                  password: password.text,
+                                );
                                 update(() {});
                                 try {
                                   await lib.sync(
@@ -4993,6 +5094,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                         label: Text(lib.t('Sync now', 'Синхронизировать')),
                       ),
+                      if (lib.hasWebDavConfig)
+                        TextButton(
+                          onPressed: () async {
+                            await lib.clearWebDavConfig();
+                            url.clear();
+                            user.clear();
+                            password.clear();
+                            webDavTestResult = null;
+                            update(() {});
+                          },
+                          child: Text(lib.t('Disconnect', 'Отключить')),
+                        ),
                     ],
                   ),
                   if (webDavTestResult != null) ...[
@@ -5054,6 +5167,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ),
     );
+    // Persist WebDAV fields even if the user edited them and closed Settings directly.
+    if (mounted) {
+      final rawUrl = url.text.trim();
+      final resolvedUrl = rawUrl.isNotEmpty
+          ? Library.normalizeWebDavEndpoint(rawUrl, user.text)
+          : '';
+      if (resolvedUrl.isNotEmpty) url.text = resolvedUrl;
+      if (resolvedUrl != lib.webDavUrl ||
+          user.text.trim() != lib.webDavUser ||
+          password.text != lib.webDavPassword) {
+        await lib.saveWebDavConfig(
+          url: resolvedUrl,
+          user: user.text,
+          password: password.text,
+        );
+      }
+    }
   }
 
   @override

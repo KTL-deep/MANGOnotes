@@ -104,6 +104,7 @@ public class MainActivity extends FlutterActivity {
           case "openUrl": { String raw = a.getString("url").trim(); Uri uri = Uri.parse(raw); String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(); if (scheme.equals("javascript") || scheme.equals("vbscript") || scheme.equals("data") || scheme.isEmpty()) throw new IllegalArgumentException("Unsupported URI scheme."); startActivity(new Intent(Intent.ACTION_VIEW, uri)); ok(reply, true); break; }
           case "authenticate": authenticate(() -> ok(reply, true), () -> ok(reply, false)); break;
           case "protect": ok(reply, encrypt(a.getString("data"))); break;
+          case "unprotectSecret": ok(reply, decrypt(a.getString("data"))); break;
           case "unprotect": { String data = a.getString("data"); authenticate(() -> { try { ok(reply, decrypt(data)); } catch (Exception e) { fail(reply, e); } }, () -> fail(reply, new SecurityException("Device verification was cancelled or is unavailable."))); break; }
           case "quit": ok(reply, true); finish(); break;
           default: throw new UnsupportedOperationException(j.getString("method"));

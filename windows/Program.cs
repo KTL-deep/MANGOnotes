@@ -516,6 +516,9 @@ internal sealed class FlutterWindow : Form
                     case "protect":
                         value = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
                         break;
+                    case "unprotectSecret":
+                        value = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
+                        break;
                     case "unprotect":
                         if (!await Hello.Verify(Handle))
                             throw new UnauthorizedAccessException("Windows Hello verification was cancelled or is unavailable. Set up Windows Hello in Windows Settings.");
