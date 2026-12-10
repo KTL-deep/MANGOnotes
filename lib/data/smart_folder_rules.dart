@@ -279,8 +279,16 @@ class SmartCondition {
     date: date ?? this.date,
   );
 
-  bool matches(Note n, DateTime now) {
-    final raw = _matchesPositive(n, now);
+  bool matches(
+    Note n,
+    DateTime now, {
+    Map<String, Set<String>>? folderDescendants,
+  }) {
+    final raw = _matchesPositive(
+      n,
+      now,
+      folderDescendants: folderDescendants,
+    );
     // Protected notes never satisfy content-based checks (even negated) to prevent leaking info.
     if (n.locked && _isContentCondition(type)) return false;
     return negate ? !raw : raw;
@@ -296,7 +304,11 @@ class SmartCondition {
     _ => false,
   };
 
-  bool _matchesPositive(Note n, DateTime now) {
+  bool _matchesPositive(
+    Note n,
+    DateTime now, {
+    Map<String, Set<String>>? folderDescendants,
+  }) {
     switch (type) {
       case SmartConditionType.tag:
         final v = (value ?? '*').trim().toLowerCase();
@@ -309,10 +321,13 @@ class SmartCondition {
         return (date ?? const SmartDateFilter()).matches(n.updated, now);
       case SmartConditionType.folder:
         final fid = value ?? SystemFolders.notes;
+        if (fid == SystemFolders.all) return true;
+        final family = folderDescendants?[fid];
+        if (family != null) return family.contains(n.folder);
         return n.folder == fid;
       case SmartConditionType.hasAttachments:
         return n.blocks.any(
-          (b) => b['type'] == 'file' || b['type'] == 'drawing',
+          (b) => SmartFolderRule.attachmentCategory(b) != null,
         );
       case SmartConditionType.attachmentType:
         final cat = (value ?? 'image').toLowerCase();
@@ -415,14 +430,22 @@ class SmartFolderRule {
   bool get allowsLockedNotes =>
       conditions.any((c) => c.type == SmartConditionType.locked);
 
-  bool matches(Note n, {DateTime? now}) {
+  bool matches(
+    Note n, {
+    DateTime? now,
+    Map<String, Set<String>>? folderDescendants,
+  }) {
     if (conditions.isEmpty) return false;
     final clock = now ?? DateTime.now();
     if (n.locked && !allowsLockedNotes) return false;
     if (match == SmartMatchMode.all) {
-      return conditions.every((c) => c.matches(n, clock));
+      return conditions.every(
+        (c) => c.matches(n, clock, folderDescendants: folderDescendants),
+      );
     }
-    return conditions.any((c) => c.matches(n, clock));
+    return conditions.any(
+      (c) => c.matches(n, clock, folderDescendants: folderDescendants),
+    );
   }
 
   SmartFolderRule renameTag(String oldTag, String newTag) {

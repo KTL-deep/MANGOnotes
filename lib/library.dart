@@ -1239,14 +1239,50 @@ class Library extends ChangeNotifier {
         }
       }
     }
-    for (final n in notes.where((n) => !n.purged && ids.contains(n.folder))) {
-      if (!n.locked && customRule == null) {
-        final existing = TagUtils.extract(n.tags);
-        if (!existing.contains(slug)) {
-          n.tags = n.tags.trim().isEmpty ? slug : '${n.tags.trim()} $slug';
+    final effectiveRule =
+        customRule ??
+        SmartFolderRule(
+          match: SmartMatchMode.all,
+          conditions: [
+            SmartCondition(type: SmartConditionType.tag, value: slug),
+          ],
+        );
+    // Determine tags / flags / destination folder implied by the rule so
+    // existing notes in the converted folder are picked up instead of lost.
+    final requiredTags = <String>[];
+    bool requirePinned = false;
+    String destinationFolder = SystemFolders.notes;
+    for (final cond in effectiveRule.conditions) {
+      if (cond.negate) continue;
+      if (cond.type == SmartConditionType.tag) {
+        final v = (cond.value ?? '').trim();
+        if (v.isNotEmpty && v != '*') {
+          final norm = TagUtils.normalize(v);
+          if (norm.isNotEmpty && !requiredTags.contains(norm)) {
+            requiredTags.add(norm);
+          }
         }
+      } else if (cond.type == SmartConditionType.pinned &&
+          effectiveRule.match == SmartMatchMode.all) {
+        requirePinned = true;
+      } else if (cond.type == SmartConditionType.folder &&
+          cond.value != null &&
+          cond.value != SystemFolders.all &&
+          !ids.contains(cond.value)) {
+        destinationFolder = cond.value!;
       }
-      n.folder = SystemFolders.notes;
+    }
+    for (final n in notes.where((n) => !n.purged && ids.contains(n.folder))) {
+      if (!n.locked) {
+        final existing = n.tagSet;
+        for (final tag in requiredTags) {
+          if (!existing.contains(tag)) {
+            n.tags = n.tags.trim().isEmpty ? tag : '${n.tags.trim()} $tag';
+          }
+        }
+        if (requirePinned) n.pinned = true;
+      }
+      n.folder = destinationFolder;
       changed(n);
     }
     // Remove child regular folders (their notes were moved safely above).
@@ -1256,14 +1292,6 @@ class Library extends ChangeNotifier {
       sub.removed = true;
       await folderSave(sub);
     }
-    final effectiveRule =
-        customRule ??
-        SmartFolderRule(
-          match: SmartMatchMode.all,
-          conditions: [
-            SmartCondition(type: SmartConditionType.tag, value: slug),
-          ],
-        );
     folder.parent = null;
     folder.rule = effectiveRule.encode();
     await folderSave(folder);
@@ -1745,6 +1773,38 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Builds a map from every active regular folder ID to the set containing
+  /// itself and all nested descendant folder IDs, so Smart Folder `folder`
+  /// rules automatically include existing notes inside subfolders.
+  Map<String, Set<String>> folderDescendantMap() {
+    final active = folders.where((f) => !f.removed && f.rule == null).toList();
+    final map = <String, Set<String>>{};
+    for (final root in active) {
+      final family = <String>{root.id};
+      bool added = true;
+      while (added) {
+        added = false;
+        for (final f in active) {
+          if (family.contains(f.parent) && family.add(f.id)) {
+            added = true;
+          }
+        }
+      }
+      map[root.id] = family;
+    }
+    return map;
+  }
+
+  /// Evaluates [rule] against [n] with full folder hierarchy awareness.
+  bool matchesSmartRule(
+    Note n,
+    SmartFolderRule rule, {
+    Map<String, Set<String>>? folderDescendants,
+  }) => rule.matches(
+    n,
+    folderDescendants: folderDescendants ?? folderDescendantMap(),
+  );
+
   List<Note> visible(
     String view,
     String query, {
@@ -1755,6 +1815,9 @@ class Library extends ChangeNotifier {
     for (final f in folders) {
       if (f.id == view) folder = f;
     }
+    final descendants = folder?.rule != null ? folderDescendantMap() : null;
+    final parsedFolderRule =
+        folder?.rule != null ? SmartFolderRule.parse(folder!.rule!) : null;
     final activeTags = selectedTags == null
         ? const <String>{}
         : selectedTags
@@ -1797,8 +1860,12 @@ class Library extends ChangeNotifier {
           _ =>
             view.startsWith('#')
                 ? (!n.locked && n.tagSet.contains(view.toLowerCase()))
-                : (folder?.rule != null
-                      ? n.matchesRule(folder!.rule!)
+                : (parsedFolderRule != null
+                      ? matchesSmartRule(
+                          n,
+                          parsedFolderRule,
+                          folderDescendants: descendants,
+                        )
                       : n.folder == view),
         };
       }

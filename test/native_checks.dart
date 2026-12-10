@@ -2168,6 +2168,77 @@ void main(List<String> args) async {
     );
     await lib.removeFolder(regFolder);
     await lib.deleteTag('#sprint_plan');
+    // Verify Smart Folders pick up already-existing notes across bare tags, subfolders, links, and custom conversion rules
+    final retroParent = Folder(id: uid(), name: 'Retro Parent');
+    final retroChild = Folder(
+      id: uid(),
+      name: 'Retro Sub',
+      parent: retroParent.id,
+    );
+    lib.folders.addAll([retroParent, retroChild]);
+    await lib.folderSave(retroParent);
+    await lib.folderSave(retroChild);
+    final retroNote = lib.create(retroChild.id)
+      ..title = 'Existing Legacy Note'
+      ..tags = 'legacy_tag' // bare tag without `#`
+      ..blocks = [
+        {'id': uid(), 'type': 'text', 'text': 'Old note', 'marks': <dynamic>[]},
+        {
+          'id': uid(),
+          'type': 'link',
+          'display': 'compact',
+          'url': 'https://example.org',
+          'host': 'example.org',
+          'title': 'Example',
+        },
+      ];
+    lib.changed(retroNote);
+    await lib.flush();
+    final retroSmart = await lib.createSmartFolder(
+      'Retro Smart',
+      SmartFolderRule(
+        match: SmartMatchMode.all,
+        conditions: [
+          const SmartCondition(
+            type: SmartConditionType.tag,
+            value: '#legacy_tag',
+          ),
+          SmartCondition(
+            type: SmartConditionType.folder,
+            value: retroParent.id,
+          ),
+          const SmartCondition(type: SmartConditionType.hasAttachments),
+        ],
+      ),
+    );
+    check(
+      lib.visible(retroSmart.id, '').any((x) => x.id == retroNote.id),
+      'New Smart Folders pick up already-existing notes (including bare tags, nested subfolders, and link attachments)',
+    );
+    final customConvFolder = Folder(id: uid(), name: 'Custom Convert');
+    lib.folders.add(customConvFolder);
+    await lib.folderSave(customConvFolder);
+    retroNote.folder = customConvFolder.id;
+    lib.changed(retroNote);
+    await lib.convertFolderToSmart(
+      customConvFolder,
+      customRule: const SmartFolderRule(
+        match: SmartMatchMode.all,
+        conditions: [
+          SmartCondition(type: SmartConditionType.tag, value: '#custom_retro'),
+        ],
+      ),
+    );
+    check(
+      retroNote.tagSet.contains('#custom_retro') &&
+          lib.visible(customConvFolder.id, '').any((x) => x.id == retroNote.id),
+      'Converting a regular folder with a custom Smart Folder rule retains and matches existing notes',
+    );
+    await lib.removeFolder(customConvFolder);
+    await lib.removeFolder(retroSmart);
+    await lib.removeFolder(retroChild);
+    await lib.removeFolder(retroParent);
+    await lib.purge(retroNote);
     await uiController.pump(const Duration(milliseconds: 200));
     // UI checks: inline #tag autocomplete, sidebar multi-tag AND/OR, Smart Folder Dialog, Gallery View
     final s5Editor = uiController.state<NoteEditorState>(
@@ -2697,6 +2768,84 @@ tags: [работа, #план]
               .isNotEmpty,
       'Link blocks render strictly in chosen display mode (Card vs Compact)',
     );
+    // Verify link insertion splits at caret position & drops cursor directly below the link
+    final compactIdx = linkHostNote.blocks.indexOf(compactBlk);
+    final belowCompact = compactIdx + 1 < linkHostNote.blocks.length
+        ? linkHostNote.blocks[compactIdx + 1]
+        : null;
+    check(
+      belowCompact != null &&
+          belowCompact['type'] == 'text' &&
+          s6Editor.activeId == belowCompact['id'] &&
+          s6Editor.focus(belowCompact['id'] as String).hasFocus,
+      'Inserting a link at end of text automatically moves focus to a fresh line below it',
+    );
+    // Test splitting a text block right at the cursor in the middle
+    final splitTestBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Above link\nBelow link',
+      'marks': <dynamic>[],
+    };
+    linkHostNote.blocks.add(splitTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final splitCtrl = s6Editor.controller(splitTestBlk);
+    s6Editor.active = splitCtrl;
+    s6Editor.activeId = splitTestBlk['id'] as String;
+    splitCtrl.selection = const TextSelection.collapsed(offset: 10);
+    s6Editor.addInternalLinkBlock(linkTargetNote.id, displayMode: 'compact');
+    await uiController.pump(const Duration(milliseconds: 150));
+    final splitPos = linkHostNote.blocks.indexOf(splitTestBlk);
+    final midLinkBlk = splitPos + 1 < linkHostNote.blocks.length
+        ? linkHostNote.blocks[splitPos + 1]
+        : null;
+    final afterSplitBlk = splitPos + 2 < linkHostNote.blocks.length
+        ? linkHostNote.blocks[splitPos + 2]
+        : null;
+    check(
+      splitTestBlk['text'] == 'Above link' &&
+          midLinkBlk != null &&
+          midLinkBlk['type'] == 'link' &&
+          afterSplitBlk != null &&
+          afterSplitBlk['type'] == 'text' &&
+          afterSplitBlk['text'] == 'Below link' &&
+          s6Editor.activeId == afterSplitBlk['id'] &&
+          s6Editor.focus(afterSplitBlk['id'] as String).hasFocus,
+      'Inserting a link in the middle of text places it at the caret and moves cursor below it',
+    );
+    // Test inserting a link on an empty line places link right there with cursor below
+    final emptyLineBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': '',
+      'marks': <dynamic>[],
+    };
+    linkHostNote.blocks.add(emptyLineBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final emptyIdxBefore = linkHostNote.blocks.indexOf(emptyLineBlk);
+    s6Editor.active = s6Editor.controller(emptyLineBlk);
+    s6Editor.activeId = emptyLineBlk['id'] as String;
+    s6Editor.addInternalLinkBlock(linkTargetNote.id, displayMode: 'compact');
+    await uiController.pump(const Duration(milliseconds: 150));
+    final insertedAtEmpty = linkHostNote.blocks[emptyIdxBefore];
+    final emptyIdxAfter = linkHostNote.blocks.indexOf(emptyLineBlk);
+    check(
+      insertedAtEmpty['type'] == 'link' &&
+          emptyIdxAfter == emptyIdxBefore + 1 &&
+          s6Editor.activeId == emptyLineBlk['id'] &&
+          s6Editor.focus(emptyLineBlk['id'] as String).hasFocus,
+      'Inserting a link on an empty line puts the link at cursor and drops focus underneath',
+    );
+    // Clean up temporary link-cursor test blocks
+    linkHostNote.blocks.remove(insertedAtEmpty);
+    linkHostNote.blocks.remove(emptyLineBlk);
+    linkHostNote.blocks.remove(afterSplitBlk);
+    linkHostNote.blocks.remove(midLinkBlk);
+    linkHostNote.blocks.remove(splitTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
     await screenshot('$path/../stage6-links.png');
     final linkDlgFuture = showLinkDialog(
       context: uiController.element(find.byType(app.Home)),
@@ -3058,6 +3207,42 @@ tags: [работа, #план]
           parsedMeta['description'] == 'Быстрые & красивые заметки',
       'LinkMetadataFetcher parses OpenGraph title, description, and HTML entities',
     );
+    // Verify collapsible heading chevron is always visible and tappable on mobile/Android (no hover required)
+    final mobileHeadBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Mobile Section',
+      'marks': [
+        {'a': 0, 'b': 14, 's': 'heading'},
+      ],
+    };
+    final mobileChildBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Hidden under mobile heading',
+      'marks': <dynamic>[],
+    };
+    phoneEd.note.blocks.addAll([mobileHeadBlk, mobileChildBlk]);
+    phoneEd.recordChange();
+    await uiController.pump(const Duration(milliseconds: 200));
+    final mobileChevronFinder = find.byKey(
+      ValueKey('collapse-${mobileHeadBlk['id']}'),
+    );
+    await uiController.ensureVisible(mobileChevronFinder);
+    await uiController.pump(const Duration(milliseconds: 120));
+    final chevronWidth = uiController.getSize(mobileChevronFinder).width;
+    await uiController.tap(mobileChevronFinder);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      chevronWidth > 16 &&
+          mobileHeadBlk['collapsed'] == true &&
+          find.text('Hidden under mobile heading').evaluate().isEmpty,
+      'Mobile/Android headings show a visible collapse chevron without hover and hide content on tap',
+    );
+    phoneEd.note.blocks.remove(mobileChildBlk);
+    phoneEd.note.blocks.remove(mobileHeadBlk);
+    phoneEd.recordChange();
+    await uiController.pump(const Duration(milliseconds: 120));
     await uiController.tap(find.text('Aa'));
     await uiController.pump(const Duration(milliseconds: 350));
     check(

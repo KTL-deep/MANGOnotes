@@ -1131,16 +1131,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     setState(() {
       selectedIds.clear();
       selectMode = false;
+      final activeSmartFolder = lib.folders
+          .where((f) => f.id == view && !f.removed && f.rule != null)
+          .firstOrNull;
       final String targetFolder;
       if (SystemFolders.writableSystemFolders.contains(view)) {
         targetFolder = view;
+      } else if (activeSmartFolder != null) {
+        final rule = SmartFolderRule.parse(activeSmartFolder.rule);
+        final folderCond = rule.conditions
+            .where(
+              (c) =>
+                  !c.negate &&
+                  c.type == SmartConditionType.folder &&
+                  c.value != null &&
+                  c.value != SystemFolders.all,
+            )
+            .firstOrNull;
+        targetFolder = folderCond?.value ?? SystemFolders.notes;
       } else {
         final folder = lib.folders
             .where((f) => f.id == view && !f.removed && f.rule == null)
             .firstOrNull;
         targetFolder = folder?.id ?? SystemFolders.notes;
       }
-      selected = lib.create(targetFolder);
+      final created = lib.create(targetFolder);
+      if (activeSmartFolder != null) {
+        final rule = SmartFolderRule.parse(activeSmartFolder.rule);
+        final autoTags = <String>[];
+        for (final c in rule.conditions) {
+          if (c.negate) continue;
+          if (c.type == SmartConditionType.tag &&
+              c.value != null &&
+              c.value != '*') {
+            final norm = TagUtils.normalize(c.value!);
+            if (norm.isNotEmpty && !autoTags.contains(norm)) autoTags.add(norm);
+          } else if (c.type == SmartConditionType.pinned &&
+              rule.match == SmartMatchMode.all) {
+            created.pinned = true;
+          }
+        }
+        if (autoTags.isNotEmpty) created.tags = autoTags.join(' ');
+        if (autoTags.isNotEmpty || created.pinned) lib.changed(created);
+      }
+      selected = created;
       if (view == SystemFolders.deleted ||
           view == 'tags' ||
           view.startsWith('#') ||
@@ -1367,6 +1401,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           initialName: folder.name,
           initialRule: defaultRule,
           converting: true,
+          convertingFolderId: folder.id,
         );
         if (result != null) {
           folder.name = result.name;

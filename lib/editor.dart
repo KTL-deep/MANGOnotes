@@ -783,8 +783,9 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  /// Scrolls the active block cleanly into view above the formatting panel and
-  /// software keyboard so the active typing line stays visible while typing.
+  /// Gently scrolls the active block into view ONLY if it is clipped below the
+  /// viewport (e.g., when the formatting panel or software keyboard opens).
+  /// Never moves the viewport if the active block is already visible.
   void _ensureActiveBlockVisible({bool immediate = false}) {
     final targetId = activeId;
     if (targetId == null) return;
@@ -794,11 +795,11 @@ class NoteEditorState extends State<NoteEditor> {
       if (ctx != null) {
         Scrollable.ensureVisible(
           ctx,
-          alignment: showFormatting ? 0.85 : 0.72,
-          alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+          alignment: 0.9,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
           duration: immediate
               ? Duration.zero
-              : const Duration(milliseconds: 170),
+              : const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
         );
       }
@@ -1106,6 +1107,8 @@ class NoteEditorState extends State<NoteEditor> {
     final b = activeBlock;
     final c = active;
     if (b == null || c == null) return;
+    final savedBlockId = b['id'] as String;
+    final savedSelection = c.selection;
 
     ParsedLink? editLink = existingLink;
     if (editLink == null && c.selection.isValid) {
@@ -1152,12 +1155,16 @@ class NoteEditorState extends State<NoteEditor> {
           sectionBlockId: result.sectionBlockId,
           customTitle: result.autoTitle ? null : result.displayText,
           displayMode: modeStr,
+          atBlockId: savedBlockId,
+          atSelection: savedSelection,
         );
       } else if (result.url != null) {
         await addLinkPreviewCard(
           result.url!,
           customTitle: result.displayText,
           displayMode: modeStr,
+          atBlockId: savedBlockId,
+          atSelection: savedSelection,
         );
       }
       return;
@@ -1208,11 +1215,223 @@ class NoteEditorState extends State<NoteEditor> {
     setState(() {});
   }
 
+  /// Inserts a link block (`compact` or `card`) at the exact caret/selection
+  /// position inside the active text block (splitting text + marks if needed),
+  /// and moves focus & caret to the text block immediately below the link so
+  /// the user can continue writing right under the inserted link.
+  void _insertLinkBlockAtCursor(
+    Map<String, dynamic> card, {
+    String? atBlockId,
+    TextSelection? atSelection,
+  }) {
+    final targetId = atBlockId ?? activeId;
+    final idx = targetId == null
+        ? -1
+        : note.blocks.indexWhere((b) => b['id'] == targetId);
+
+    Map<String, dynamic> makeEmptyTextBlock() => <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': '',
+      'marks': <dynamic>[],
+    };
+
+    late Map<String, dynamic> focusTarget;
+
+    if (idx < 0) {
+      focusTarget = makeEmptyTextBlock();
+      setState(() {
+        note.blocks.add(card);
+        note.blocks.add(focusTarget);
+      });
+    } else {
+      final b = note.blocks[idx];
+      final isPlainText =
+          b['type'] == 'text' && b['list'] == null && b['quote'] != true;
+
+      if (!isPlainText) {
+        final linkIdx = idx + 1;
+        setState(() {
+          note.blocks.insert(linkIdx, card);
+          final nextIdx = linkIdx + 1;
+          if (nextIdx < note.blocks.length &&
+              note.blocks[nextIdx]['type'] == 'text' &&
+              note.blocks[nextIdx]['list'] == null &&
+              note.blocks[nextIdx]['quote'] != true &&
+              ((note.blocks[nextIdx]['text'] as String?) ?? '').isEmpty) {
+            focusTarget = note.blocks[nextIdx];
+          } else {
+            focusTarget = makeEmptyTextBlock();
+            note.blocks.insert(nextIdx, focusTarget);
+          }
+        });
+      } else {
+        final c = controller(b);
+        final fullText = c.text;
+        final sel = (atSelection != null && atSelection.isValid)
+            ? atSelection
+            : c.selection;
+        final rawStart = sel.isValid
+            ? sel.start.clamp(0, fullText.length)
+            : fullText.length;
+        final rawEnd = sel.isValid
+            ? sel.end.clamp(rawStart, fullText.length)
+            : rawStart;
+
+        var beforeText = fullText.substring(0, rawStart);
+        var afterText = fullText.substring(rawEnd);
+        int afterSliceStart = rawEnd;
+
+        // Avoid redundant blank newlines immediately adjacent to the link block.
+        if (beforeText.endsWith('\n')) {
+          beforeText = beforeText.substring(0, beforeText.length - 1);
+        }
+        if (afterText.startsWith('\n')) {
+          afterText = afterText.substring(1);
+          afterSliceStart += 1;
+        }
+
+        if (beforeText.isEmpty && afterText.isEmpty) {
+          // Empty line at cursor: put the link right here and move the empty
+          // cursor line immediately below the link.
+          b['text'] = '';
+          b['marks'] = <dynamic>[];
+          c.marks = <Map<String, dynamic>>[];
+          c.value = const TextEditingValue(
+            text: '',
+            selection: TextSelection.collapsed(offset: 0),
+          );
+          focusTarget = b;
+          setState(() {
+            note.blocks.insert(idx, card);
+          });
+        } else if (beforeText.isEmpty) {
+          // Caret at start of non-empty text: insert link above it and keep
+          // cursor at offset 0 of the text right below the link.
+          final afterMarks = <Map<String, dynamic>>[];
+          for (final m in c.marks) {
+            final ma = (m['a'] as num).toInt();
+            final mb = (m['b'] as num).toInt();
+            if (mb > afterSliceStart) {
+              final na = (ma - afterSliceStart).clamp(0, afterText.length);
+              final nb = (mb - afterSliceStart).clamp(0, afterText.length);
+              if (nb > na) {
+                afterMarks.add({'a': na, 'b': nb, 's': m['s'] as String});
+              }
+            }
+          }
+          b['text'] = afterText;
+          b['marks'] = afterMarks;
+          c.marks = afterMarks;
+          c.value = TextEditingValue(
+            text: afterText,
+            selection: const TextSelection.collapsed(offset: 0),
+          );
+          focusTarget = b;
+          setState(() {
+            note.blocks.insert(idx, card);
+          });
+        } else if (afterText.isEmpty) {
+          // Caret at end of non-empty text: keep text above, insert link below
+          // it, and drop focus to an empty text line right beneath the link.
+          final beforeMarks = <Map<String, dynamic>>[];
+          for (final m in c.marks) {
+            final ma = (m['a'] as num).toInt();
+            final mb = (m['b'] as num).toInt();
+            if (ma < beforeText.length) {
+              final nb = mb.clamp(0, beforeText.length);
+              if (nb > ma) {
+                beforeMarks.add({'a': ma, 'b': nb, 's': m['s'] as String});
+              }
+            }
+          }
+          b['text'] = beforeText;
+          b['marks'] = beforeMarks;
+          c.marks = beforeMarks;
+          c.value = TextEditingValue(
+            text: beforeText,
+            selection: TextSelection.collapsed(offset: beforeText.length),
+          );
+          final linkIdx = idx + 1;
+          setState(() {
+            note.blocks.insert(linkIdx, card);
+            final nextIdx = linkIdx + 1;
+            if (nextIdx < note.blocks.length &&
+                note.blocks[nextIdx]['type'] == 'text' &&
+                note.blocks[nextIdx]['list'] == null &&
+                note.blocks[nextIdx]['quote'] != true &&
+                ((note.blocks[nextIdx]['text'] as String?) ?? '').isEmpty) {
+              focusTarget = note.blocks[nextIdx];
+            } else {
+              focusTarget = makeEmptyTextBlock();
+              note.blocks.insert(nextIdx, focusTarget);
+            }
+          });
+        } else {
+          // Caret in the middle of text: split into [before, link, after] and
+          // drop focus to offset 0 of `after` right below the link.
+          final beforeMarks = <Map<String, dynamic>>[];
+          final afterMarks = <Map<String, dynamic>>[];
+          for (final m in c.marks) {
+            final ma = (m['a'] as num).toInt();
+            final mb = (m['b'] as num).toInt();
+            final s = m['s'] as String;
+            if (ma < beforeText.length) {
+              final nb = mb.clamp(0, beforeText.length);
+              if (nb > ma) beforeMarks.add({'a': ma, 'b': nb, 's': s});
+            }
+            if (mb > afterSliceStart) {
+              final na = (ma - afterSliceStart).clamp(0, afterText.length);
+              final nb = (mb - afterSliceStart).clamp(0, afterText.length);
+              if (nb > na) afterMarks.add({'a': na, 'b': nb, 's': s});
+            }
+          }
+          b['text'] = beforeText;
+          b['marks'] = beforeMarks;
+          c.marks = beforeMarks;
+          c.value = TextEditingValue(
+            text: beforeText,
+            selection: TextSelection.collapsed(offset: beforeText.length),
+          );
+          focusTarget = <String, dynamic>{
+            'id': uid(),
+            'type': 'text',
+            'text': afterText,
+            'marks': afterMarks,
+          };
+          setState(() {
+            note.blocks.insert(idx + 1, card);
+            note.blocks.insert(idx + 2, focusTarget);
+          });
+        }
+      }
+    }
+
+    final nextId = focusTarget['id'] as String;
+    final nextCtrl = controller(focusTarget);
+    nextCtrl.selection = const TextSelection.collapsed(offset: 0);
+    active = nextCtrl;
+    activeId = nextId;
+    recordChange();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final nc = controller(focusTarget);
+      nc.selection = const TextSelection.collapsed(offset: 0);
+      active = nc;
+      activeId = nextId;
+      focus(nextId).requestFocus();
+      _ensureActiveBlockVisible();
+    });
+  }
+
   /// Inserts a website link block in either `'compact'` or `'card'` display mode.
   Future<void> addLinkPreviewCard(
     String rawUrl, {
     String? customTitle,
     String displayMode = 'card',
+    String? atBlockId,
+    TextSelection? atSelection,
   }) async {
     final cleanUrl = LinkUtils.normalizeExternalUrl(rawUrl);
     if (cleanUrl.isEmpty) return;
@@ -1229,14 +1448,11 @@ class NoteEditorState extends State<NoteEditor> {
           : LinkUtils.hostOf(cleanUrl),
       'description': '',
     };
-    final insertIdx = activeId == null
-        ? note.blocks.length
-        : (note.blocks.indexWhere((b) => b['id'] == activeId) + 1)
-            .clamp(0, note.blocks.length);
-    setState(() {
-      note.blocks.insert(insertIdx, card);
-    });
-    recordChange();
+    _insertLinkBlockAtCursor(
+      card,
+      atBlockId: atBlockId,
+      atSelection: atSelection,
+    );
     if (cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')) {
       final meta = await Native.fetchLinkPreview(cleanUrl);
       if (!mounted) return;
@@ -1261,6 +1477,8 @@ class NoteEditorState extends State<NoteEditor> {
     String? sectionBlockId,
     String? customTitle,
     String displayMode = 'compact',
+    String? atBlockId,
+    TextSelection? atSelection,
   }) {
     final target = lib.notes.where((n) => n.id == noteId).firstOrNull;
     final label = (customTitle != null && customTitle.trim().isNotEmpty)
@@ -1283,14 +1501,11 @@ class NoteEditorState extends State<NoteEditor> {
       'description': target != null && !target.locked ? target.previewText : '',
       'host': lib.t('Note link', 'Ссылка на заметку'),
     };
-    final insertIdx = activeId == null
-        ? note.blocks.length
-        : (note.blocks.indexWhere((b) => b['id'] == activeId) + 1)
-            .clamp(0, note.blocks.length);
-    setState(() {
-      note.blocks.insert(insertIdx, card);
-    });
-    recordChange();
+    _insertLinkBlockAtCursor(
+      card,
+      atBlockId: atBlockId,
+      atSelection: atSelection,
+    );
   }
 
   /// Pastes an image (or optionally any file) directly from the Windows clipboard.
@@ -2093,6 +2308,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void toggleCollapse(Map<String, dynamic> b) {
+    if (Platform.isAndroid) HapticFeedback.selectionClick();
     final willCollapse = !(b['collapsed'] == true);
     if (willCollapse &&
         b['type'] == 'text' &&
@@ -3239,7 +3455,13 @@ class NoteEditorState extends State<NoteEditor> {
               // when opening Aa so the user can keep typing right above the panel.
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 _restoreFocusAndSelection(savedId ?? activeId, savedSel);
-                if (showFormatting) _ensureActiveBlockVisible();
+                if (showFormatting) {
+                  Future.delayed(const Duration(milliseconds: 240), () {
+                    if (mounted && showFormatting) {
+                      _ensureActiveBlockVisible();
+                    }
+                  });
+                }
               });
             },
             child: const Text(
@@ -3816,7 +4038,7 @@ class NoteEditorState extends State<NoteEditor> {
                     phone ? 22 : 38,
                     4,
                     phone ? 22 : 38,
-                    showFormatting ? 160 : 48,
+                    48,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3878,13 +4100,14 @@ class NoteEditorState extends State<NoteEditor> {
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
+                      isCollapsed: true,
                       contentPadding: EdgeInsets.zero,
                       hintStyle: TextStyle(
                         color: cs.onSurfaceVariant.withValues(alpha: .5),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  SizedBox(height: phone ? 12 : 16),
                   for (int bi = 0; bi < note.blocks.length; bi++)
                     if (!sections.hiddenIds.contains(note.blocks[bi]['id']))
                       () {
@@ -3900,16 +4123,33 @@ class NoteEditorState extends State<NoteEditor> {
                                 nextVisible['list'] != null);
                         final isDivider = b['type'] == 'divider';
                         final nextIsDivider = nextVisible?['type'] == 'divider';
+                        final isPlainPara =
+                            b['type'] == 'text' &&
+                            b['list'] == null &&
+                            b['quote'] != true &&
+                            !SectionTree.isCollapsible(b);
+                        final nextIsPlainPara =
+                            nextVisible != null &&
+                            nextVisible['type'] == 'text' &&
+                            nextVisible['list'] == null &&
+                            nextVisible['quote'] != true &&
+                            !SectionTree.isCollapsible(nextVisible);
+                        final compactMobile = Platform.isAndroid || phone;
                         final double bottomGap = isDivider || nextIsDivider
                             ? 3.0
                             : isListOrCheck
-                            ? (nextIsListOrCheck ? 1.5 : 8.0)
-                            : 10.0;
+                            ? (nextIsListOrCheck ? 1.0 : 6.0)
+                            : (isPlainPara && nextIsPlainPara)
+                            ? (compactMobile ? 4.0 : 6.0)
+                            : (compactMobile ? 6.0 : 8.0);
                         final isCollapsible = SectionTree.isCollapsible(b);
                         final isCollapsed = b['collapsed'] == true;
+                        final alwaysShowChevron = Platform.isAndroid || phone;
                         final showChevron =
                             isCollapsible &&
-                            (_hoveredHeadingId == b['id'] || isCollapsed);
+                            (alwaysShowChevron ||
+                                _hoveredHeadingId == b['id'] ||
+                                isCollapsed);
 
                         Widget rowBody = Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3940,7 +4180,7 @@ class NoteEditorState extends State<NoteEditor> {
                                   ),
                                 ),
                                 child: SizedBox(
-                                  height: b['type'] == 'table' ? 28 : 27,
+                                  height: b['type'] == 'table' ? 28 : 24,
                                   child: Center(
                                     child: Padding(
                                       padding: const EdgeInsets.only(right: 2),
@@ -3958,29 +4198,38 @@ class NoteEditorState extends State<NoteEditor> {
                               AnimatedContainer(
                                 duration: const Duration(milliseconds: 140),
                                 curve: Curves.easeOutCubic,
-                                width: showChevron ? 24 : 0,
+                                width: showChevron
+                                    ? (alwaysShowChevron ? 28 : 24)
+                                    : 0,
                                 clipBehavior: Clip.hardEdge,
                                 decoration: const BoxDecoration(),
                                 child: AnimatedOpacity(
                                   duration: const Duration(milliseconds: 120),
                                   opacity: showChevron ? 1 : 0,
                                   child: Padding(
-                                    padding: const EdgeInsets.only(
-                                      top: 5,
+                                    padding: EdgeInsets.only(
+                                      top: alwaysShowChevron ? 4 : 5,
                                       right: 2,
                                     ),
                                     child: InkWell(
                                       key: ValueKey('collapse-${b['id']}'),
-                                      borderRadius: BorderRadius.circular(6),
+                                      borderRadius: BorderRadius.circular(8),
                                       onTap: () => toggleCollapse(b),
                                       child: Padding(
-                                        padding: const EdgeInsets.all(2),
-                                        child: Icon(
-                                          isCollapsed
-                                              ? Icons.chevron_right
-                                              : Icons.expand_more,
-                                          size: 18,
-                                          color: cs.onSurfaceVariant,
+                                        padding: EdgeInsets.all(
+                                          alwaysShowChevron ? 3 : 2,
+                                        ),
+                                        child: AnimatedRotation(
+                                          turns: isCollapsed ? -0.25 : 0,
+                                          duration: const Duration(
+                                            milliseconds: 160,
+                                          ),
+                                          curve: Curves.easeOutCubic,
+                                          child: Icon(
+                                            Icons.expand_more_rounded,
+                                            size: alwaysShowChevron ? 20 : 18,
+                                            color: cs.onSurfaceVariant,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -4427,29 +4676,43 @@ class NoteEditorState extends State<NoteEditor> {
               return;
             }
             continueList(b, c.text);
-            if (showFormatting || MediaQuery.viewInsetsOf(context).bottom > 0) {
-              _ensureActiveBlockVisible();
-            }
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           selectionControls: Platform.isAndroid
               ? null
               : CupertinoTextSelectionControls(),
-          scrollPadding: EdgeInsets.only(
-            top: 20,
-            bottom: showFormatting
-                ? 240
-                : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
-                      ? 120
-                      : 20),
-          ),
+          contextMenuBuilder: (ctx, editableTextState) {
+            final items = editableTextState.contextMenuButtonItems
+                .map(
+                  (item) => item.type == ContextMenuButtonType.paste
+                      ? ContextMenuButtonItem(
+                          type: item.type,
+                          label: item.label,
+                          onPressed: () {
+                            editableTextState.hideToolbar();
+                            _smartPasteInBlock(b, c);
+                          },
+                        )
+                      : item,
+                )
+                .toList();
+            return AdaptiveTextSelectionToolbar.buttonItems(
+              anchors: editableTextState.contextMenuAnchors,
+              buttonItems: items,
+            );
+          },
+          scrollPadding: const EdgeInsets.only(top: 16, bottom: 28),
           focusNode: focus(b['id']),
           maxLines: null,
           keyboardType: TextInputType.multiline,
           style: TextStyle(
             fontSize: 17,
-            height: isListOrCheck ? 1.35 : 1.45,
+            height: isListOrCheck
+                ? 1.25
+                : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
+                      ? 1.32
+                      : 1.38),
             fontStyle: isQuote ? FontStyle.italic : null,
             color: b['done'] == true
                 ? cs.onSurfaceVariant
@@ -4467,9 +4730,9 @@ class NoteEditorState extends State<NoteEditor> {
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,
-            isDense: true,
+            isCollapsed: true,
             contentPadding: EdgeInsets.symmetric(
-              vertical: isListOrCheck ? 2 : 4,
+              vertical: isListOrCheck ? 1 : 2,
             ),
             hintStyle: TextStyle(
               color: cs.onSurface.withValues(alpha: .27),
@@ -4482,7 +4745,7 @@ class NoteEditorState extends State<NoteEditor> {
           children: [
             if (b['list'] != null)
               SizedBox(
-                height: 27,
+                height: 24,
                 child: Center(
                   child: Padding(
                     padding: const EdgeInsets.only(right: 8),
@@ -4505,7 +4768,7 @@ class NoteEditorState extends State<NoteEditor> {
               ),
             if (b['type'] == 'check')
               SizedBox(
-                height: 27,
+                height: 24,
                 width: 28,
                 child: Center(
                   child: Transform.scale(

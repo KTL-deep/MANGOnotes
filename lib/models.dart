@@ -206,7 +206,23 @@ class Note {
     return text.replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  Set<String> get tagSet => TagUtils.extract('$tags $plain');
+  Set<String> get tagSet {
+    final result = TagUtils.extract('$tags $plain');
+    // Also recognize bare tag tokens stored explicitly in the `tags` metadata field
+    // (e.g., legacy or imported notes where `#` was omitted).
+    if (tags.trim().isNotEmpty) {
+      for (final part in tags.split(RegExp(r'[\s,;]+'))) {
+        final norm = TagUtils.normalize(part);
+        if (norm.isNotEmpty) result.add(norm);
+      }
+    }
+    return result;
+  }
 
-  bool matchesRule(String rule) => SmartFolderRule.parse(rule).matches(this);
+  bool matchesRule(
+    String rule, {
+    Map<String, Set<String>>? folderDescendants,
+  }) => SmartFolderRule.parse(
+    rule,
+  ).matches(this, folderDescendants: folderDescendants);
 }

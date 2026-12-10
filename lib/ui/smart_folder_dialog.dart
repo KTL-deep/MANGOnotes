@@ -21,6 +21,7 @@ Future<SmartFolderResult?> showSmartFolderDialog({
   SmartFolderRule? initialRule,
   bool editing = false,
   bool converting = false,
+  String? convertingFolderId,
 }) => showDialog<SmartFolderResult>(
   context: context,
   builder: (_) => _SmartFolderDialog(
@@ -29,6 +30,7 @@ Future<SmartFolderResult?> showSmartFolderDialog({
     initialRule: initialRule,
     editing: editing,
     converting: converting,
+    convertingFolderId: convertingFolderId,
   ),
 );
 
@@ -38,6 +40,7 @@ class _SmartFolderDialog extends StatefulWidget {
   final SmartFolderRule? initialRule;
   final bool editing;
   final bool converting;
+  final String? convertingFolderId;
 
   const _SmartFolderDialog({
     required this.lib,
@@ -45,6 +48,7 @@ class _SmartFolderDialog extends StatefulWidget {
     required this.initialRule,
     required this.editing,
     required this.converting,
+    this.convertingFolderId,
   });
 
   @override
@@ -55,6 +59,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
   late final TextEditingController _name;
   late SmartMatchMode _match;
   late List<SmartCondition> _conditions;
+  int _tagSyncRev = 0;
 
   Library get lib => widget.lib;
 
@@ -85,9 +90,16 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
 
   int _previewMatchCount() {
     final rule = _currentRule;
-    return lib.notes
-        .where((n) => !n.purged && n.deleted == null && rule.matches(n))
-        .length;
+    final descendants = lib.folderDescendantMap();
+    final convFamily = widget.converting && widget.convertingFolderId != null
+        ? (descendants[widget.convertingFolderId!] ??
+              {widget.convertingFolderId!})
+        : const <String>{};
+    return lib.notes.where((n) {
+      if (n.purged || n.deleted != null) return false;
+      if (convFamily.contains(n.folder) && !n.locked) return true;
+      return lib.matchesSmartRule(n, rule, folderDescendants: descendants);
+    }).length;
   }
 
   String _typeLabel(SmartConditionType t) => switch (t) {
@@ -163,7 +175,8 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
 
   List<({String id, String name})> _folderChoices() {
     final result = <({String id, String name})>[
-      (id: SystemFolders.notes, name: lib.t('Notes', 'Заметки')),
+      (id: SystemFolders.all, name: lib.t('All Notes (any folder)', 'Все заметки (любая папка)')),
+      (id: SystemFolders.notes, name: lib.t('Unfiled Notes', 'Без папки')),
       (id: SystemFolders.quickNotes, name: lib.t('Quick Notes', 'Быстрые заметки')),
       (id: SystemFolders.imported, name: lib.t('Imported Notes', 'Импортированные заметки')),
       (id: SystemFolders.mathNotes, name: lib.t('Math Notes', 'Математические заметки')),
@@ -185,8 +198,10 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
         if (!choices.contains(current) && current.isNotEmpty) {
           choices.add(current);
         }
-        return Row(
-          mainAxisSize: MainAxisSize.min,
+        return Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             DropdownButton<String>(
               value: choices.contains(current) ? current : '*',
@@ -201,15 +216,17 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
               ],
               onChanged: (v) {
                 if (v != null) {
-                  setState(() => _conditions[index] = c.copyWith(value: v));
+                  setState(() {
+                    _conditions[index] = c.copyWith(value: v);
+                    _tagSyncRev++;
+                  });
                 }
               },
             ),
-            const SizedBox(width: 6),
             SizedBox(
-              width: 112,
+              width: 118,
               child: TextFormField(
-                key: ValueKey('sf-tag-input-$index'),
+                key: ValueKey('sf-tag-input-$index-$_tagSyncRev'),
                 initialValue: current == '*' ? '' : current,
                 style: const TextStyle(fontSize: 13),
                 decoration: InputDecoration(
@@ -470,13 +487,15 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                   ),
                 ),
               const SizedBox(height: 14),
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
                     lib.t('Include notes matching', 'Включать заметки, если'),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  const SizedBox(width: 10),
                   SegmentedButton<SmartMatchMode>(
                     segments: [
                       ButtonSegment(
