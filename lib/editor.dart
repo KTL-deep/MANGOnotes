@@ -18,7 +18,9 @@ import 'models.dart';
 import 'platform.dart';
 import 'ui/icons.dart';
 import 'ui/link_dialog.dart';
+import 'ui/motion.dart';
 import 'ui/tag_pill.dart';
+import 'ui/theme.dart';
 
 /// A native editable text field with persisted formatting ranges,
 /// multi-color highlights, fonts/sizes/colors, rich paste, and spellcheck underlines.
@@ -619,6 +621,7 @@ class NoteEditor extends StatefulWidget {
   final VoidCallback? onToggleFullscreen;
   final VoidCallback? onCustomizeToolbar;
   final void Function(String noteId, {String? sectionBlockId})? onNavigateToNote;
+  final ValueChanged<bool>? onFormattingChanged;
   final String? highlightSectionBlockId;
   final bool isFullscreen;
   const NoteEditor({
@@ -634,6 +637,7 @@ class NoteEditor extends StatefulWidget {
     this.onToggleFullscreen,
     this.onCustomizeToolbar,
     this.onNavigateToNote,
+    this.onFormattingChanged,
     this.highlightSectionBlockId,
     this.isFullscreen = false,
   });
@@ -646,6 +650,7 @@ class NoteEditorState extends State<NoteEditor> {
   void setFormattingVisible(bool visible) {
     if (showFormatting != visible) {
       setState(() => showFormatting = visible);
+      widget.onFormattingChanged?.call(visible);
     }
   }
   bool showCreatedDate = false;
@@ -2696,7 +2701,10 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 IconButton(
                   tooltip: lib.t('Close formatting', 'Закрыть форматирование'),
-                  onPressed: () => setState(() => showFormatting = false),
+                  onPressed: () {
+                    AppMotion.hapticSelection();
+                    setFormattingVisible(false);
+                  },
                   icon: const Icon(AppIcons.close),
                   style: IconButton.styleFrom(
                     backgroundColor: cs.surfaceContainer,
@@ -2709,6 +2717,7 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 1: Paragraph styles + Block quote + Divider
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
               child: Row(
                 children: [
                   for (final option in [
@@ -2717,25 +2726,43 @@ class NoteEditorState extends State<NoteEditor> {
                     ('body', lib.t('Body', 'Основной'), 15.5),
                     ('mono', lib.t('Monospaced', 'Моноширинный'), 15.0),
                   ])
-                    TextButton(
-                      onPressed: () => format(option.$1),
-                      style: TextButton.styleFrom(
-                        backgroundColor: selected(option.$1)
-                            ? cs.primary
-                            : Colors.transparent,
-                        shape: const StadiumBorder(),
-                      ),
-                      child: Text(
-                        option.$2,
-                        style: TextStyle(
-                          fontSize: option.$3,
-                          fontFamily: option.$1 == 'mono' ? 'Consolas' : null,
-                          fontWeight: option.$1 == 'body'
-                              ? FontWeight.normal
-                              : FontWeight.w700,
-                          color: selected(option.$1)
-                              ? cs.onPrimary
-                              : cs.onSurface,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: AnimatedPressScale(
+                        haptic: true,
+                        onTap: () => format(option.$1),
+                        child: AnimatedContainer(
+                          duration: AppMotion.duration(context, AppMotion.fast),
+                          curve: AppMotion.iosCurve,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected(option.$1)
+                                ? cs.primary
+                                : Colors.transparent,
+                            borderRadius: AppRadii.brPill,
+                          ),
+                          child: AnimatedDefaultTextStyle(
+                            duration: AppMotion.duration(
+                              context,
+                              AppMotion.fast,
+                            ),
+                            style: TextStyle(
+                              fontSize: option.$3,
+                              fontFamily: option.$1 == 'mono'
+                                  ? 'Consolas'
+                                  : null,
+                              fontWeight: option.$1 == 'body'
+                                  ? FontWeight.normal
+                                  : FontWeight.w700,
+                              color: selected(option.$1)
+                                  ? cs.onPrimary
+                                  : cs.onSurface,
+                            ),
+                            child: Text(option.$2),
+                          ),
                         ),
                       ),
                     ),
@@ -2829,11 +2856,13 @@ class NoteEditorState extends State<NoteEditor> {
                       'Highlight: ${hl.en}',
                       'Выделение: ${hl.ru}',
                     ),
-                    child: InkWell(
-                      key: ValueKey('btn-${hl.markKey}'),
-                      borderRadius: BorderRadius.circular(16),
+                    child: AnimatedPressScale(
+                      haptic: true,
                       onTap: () => format(hl.markKey),
-                      child: Container(
+                      child: AnimatedContainer(
+                        key: ValueKey('btn-${hl.markKey}'),
+                        duration: AppMotion.duration(context, AppMotion.fast),
+                        curve: AppMotion.iosCurve,
                         width: 28,
                         height: 28,
                         decoration: BoxDecoration(
@@ -2846,13 +2875,16 @@ class NoteEditorState extends State<NoteEditor> {
                             width: 2.2,
                           ),
                         ),
-                        child: selected(hl.markKey)
-                            ? const Icon(
-                                Icons.check,
-                                size: 15,
-                                color: Colors.white,
-                              )
-                            : null,
+                        child: AnimatedScale(
+                          scale: selected(hl.markKey) ? 1.0 : 0.0,
+                          duration: AppMotion.duration(context, AppMotion.fast),
+                          curve: AppMotion.iosCurve,
+                          child: const Icon(
+                            Icons.check_rounded,
+                            size: 15,
+                            color: Colors.white,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -2862,6 +2894,7 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 3: Font family, font size, text color, alignment, direction, lists, editing tools
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
               child: Row(
                 children: [
                   PopupMenuButton<String>(
@@ -3445,28 +3478,50 @@ class NoteEditorState extends State<NoteEditor> {
       case 'format':
         return Tooltip(
           message: lib.t('Formatting', 'Форматирование'),
-          child: TextButton(
-            onPressed: () {
-              final savedId = activeId;
-              final savedSel = active?.selection;
-              _ensureActiveTextBlock();
-              setState(() => showFormatting = !showFormatting);
-              // Keep focus, caret, and selection intact on BOTH desktop and mobile
-              // when opening Aa so the user can keep typing right above the panel.
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                _restoreFocusAndSelection(savedId ?? activeId, savedSel);
-                if (showFormatting) {
-                  Future.delayed(const Duration(milliseconds: 240), () {
-                    if (mounted && showFormatting) {
-                      _ensureActiveBlockVisible();
+          child: AnimatedPressScale(
+            haptic: true,
+            child: AnimatedContainer(
+              duration: AppMotion.duration(context, AppMotion.fast),
+              curve: AppMotion.iosCurve,
+              decoration: BoxDecoration(
+                color: showFormatting
+                    ? cs.primary.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: AppRadii.brPill,
+              ),
+              child: TextButton(
+                onPressed: () {
+                  final savedId = activeId;
+                  final savedSel = active?.selection;
+                  _ensureActiveTextBlock();
+                  setFormattingVisible(!showFormatting);
+                  // Keep focus, caret, and selection intact on BOTH desktop and mobile
+                  // when opening Aa so the user can keep typing right above the panel.
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _restoreFocusAndSelection(savedId ?? activeId, savedSel);
+                    if (showFormatting) {
+                      Future.delayed(const Duration(milliseconds: 240), () {
+                        if (mounted && showFormatting) {
+                          _ensureActiveBlockVisible();
+                        }
+                      });
                     }
                   });
-                }
-              });
-            },
-            child: const Text(
-              'Aa',
-              style: TextStyle(fontSize: 23, fontWeight: FontWeight.w500),
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: cs.primary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(44, 36),
+                  shape: const StadiumBorder(),
+                ),
+                child: const Text(
+                  'Aa',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+                ),
+              ),
             ),
           ),
         );
@@ -3565,6 +3620,9 @@ class NoteEditorState extends State<NoteEditor> {
 
   Widget editingToolbar({required bool phone}) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final keyboardOpen = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
+    final floatingPill = phone && !keyboardOpen && !showFormatting;
     final items = <Widget>[
       for (final id in lib.toolbarItems)
         if (_toolbarItem(id) case final w?) w,
@@ -3572,21 +3630,45 @@ class NoteEditorState extends State<NoteEditor> {
     return FocusScope(
       canRequestFocus: false,
       descendantsAreFocusable: false,
-      child: Container(
+      child: AnimatedContainer(
         key: const ValueKey('editor-toolbar'),
-        height: 50,
+        duration: AppMotion.duration(context, AppMotion.normal),
+        curve: AppMotion.iosCurve,
+        height: floatingPill ? 52 : 50,
+        margin: floatingPill
+            ? const EdgeInsets.fromLTRB(16, 4, 16, 12)
+            : EdgeInsets.zero,
         decoration: BoxDecoration(
-          color: cs.surfaceContainerLow.withValues(alpha: .96),
-          border: Border(
-            bottom: phone
-                ? BorderSide.none
-                : BorderSide(color: cs.outlineVariant.withValues(alpha: .4)),
-            top: phone
-                ? BorderSide(color: cs.outlineVariant.withValues(alpha: .4))
-                : BorderSide.none,
-          ),
+          color: floatingPill
+              ? (isDark ? cs.surfaceContainerHigh : cs.surface)
+                  .withValues(alpha: 0.96)
+              : cs.surfaceContainerLow.withValues(alpha: .96),
+          borderRadius: floatingPill ? AppRadii.brPill : BorderRadius.zero,
+          border: floatingPill
+              ? Border.all(color: cs.outlineVariant.withValues(alpha: .45))
+              : Border(
+                  bottom: phone
+                      ? BorderSide.none
+                      : BorderSide(
+                          color: cs.outlineVariant.withValues(alpha: .4),
+                        ),
+                  top: phone
+                      ? BorderSide(
+                          color: cs.outlineVariant.withValues(alpha: .4),
+                        )
+                      : BorderSide.none,
+                ),
+          boxShadow: floatingPill
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.10),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : null,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: EdgeInsets.symmetric(horizontal: floatingPill ? 12 : 10),
         child: Row(
           children: [
             Expanded(
@@ -4032,6 +4114,7 @@ class NoteEditorState extends State<NoteEditor> {
                 }
                 return SingleChildScrollView(
                   controller: _scrollController,
+                  physics: AppMotion.scrollPhysics(context),
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.manual,
                   padding: EdgeInsets.fromLTRB(
@@ -4358,10 +4441,27 @@ class NoteEditorState extends State<NoteEditor> {
           ),
           if (phone) editingToolbar(phone: true),
           AnimatedSize(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
+            duration: AppMotion.duration(context, const Duration(milliseconds: 250)),
+            curve: AppMotion.iosCurve,
             alignment: Alignment.bottomCenter,
-            child: showFormatting ? formatPanel() : const SizedBox.shrink(),
+            child: AnimatedSwitcher(
+              duration: AppMotion.duration(context, AppMotion.normal),
+              switchInCurve: AppMotion.iosCurve,
+              switchOutCurve: AppMotion.iosExitCurve,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.14),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: showFormatting
+                  ? formatPanel()
+                  : const SizedBox.shrink(key: ValueKey('format-panel-hidden')),
+            ),
           ),
         ],
       ),
@@ -4767,22 +4867,28 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
               ),
             if (b['type'] == 'check')
-              SizedBox(
-                height: 24,
-                width: 28,
-                child: Center(
-                  child: Transform.scale(
-                    scale: 0.9,
-                    child: Checkbox(
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
-                      shape: const CircleBorder(),
-                      value: b['done'] ?? false,
+              AppMotion.useMobileMotion(context)
+                  ? AnimatedCheckCircle(
+                      checked: b['done'] == true,
                       onChanged: (v) => toggleCheckItem(b, v),
+                    )
+                  : SizedBox(
+                      height: 24,
+                      width: 28,
+                      child: Center(
+                        child: Transform.scale(
+                          scale: 0.9,
+                          child: Checkbox(
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                            shape: const CircleBorder(),
+                            value: b['done'] ?? false,
+                            onChanged: (v) => toggleCheckItem(b, v),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
             Expanded(child: field),
             if (hasSelection)
               Draggable<_TextSnippetDrag>(

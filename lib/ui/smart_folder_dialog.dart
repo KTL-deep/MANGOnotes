@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import '../data/smart_folder_rules.dart';
 import '../library.dart';
 import '../models.dart';
+import 'icons.dart';
+import 'motion.dart';
+import 'theme.dart';
 
 /// Result returned when saving a Smart Folder from [showSmartFolderDialog].
 class SmartFolderResult {
@@ -22,17 +25,35 @@ Future<SmartFolderResult?> showSmartFolderDialog({
   bool editing = false,
   bool converting = false,
   String? convertingFolderId,
-}) => showDialog<SmartFolderResult>(
-  context: context,
-  builder: (_) => _SmartFolderDialog(
-    lib: lib,
-    initialName: initialName,
-    initialRule: initialRule,
-    editing: editing,
-    converting: converting,
-    convertingFolderId: convertingFolderId,
-  ),
-);
+}) {
+  if (AppMotion.useMobileMotion(context)) {
+    return AppMotion.showStackedSheet<SmartFolderResult>(
+      context: context,
+      maxHeightFactor: 0.90,
+      builder: (_) => _SmartFolderDialog(
+        lib: lib,
+        initialName: initialName,
+        initialRule: initialRule,
+        editing: editing,
+        converting: converting,
+        convertingFolderId: convertingFolderId,
+        asSheet: true,
+      ),
+    );
+  }
+  return AppMotion.showDialogAnimated<SmartFolderResult>(
+    context: context,
+    builder: (_) => _SmartFolderDialog(
+      lib: lib,
+      initialName: initialName,
+      initialRule: initialRule,
+      editing: editing,
+      converting: converting,
+      convertingFolderId: convertingFolderId,
+      asSheet: false,
+    ),
+  );
+}
 
 class _SmartFolderDialog extends StatefulWidget {
   final Library lib;
@@ -41,6 +62,7 @@ class _SmartFolderDialog extends StatefulWidget {
   final bool editing;
   final bool converting;
   final String? convertingFolderId;
+  final bool asSheet;
 
   const _SmartFolderDialog({
     required this.lib,
@@ -49,6 +71,7 @@ class _SmartFolderDialog extends StatefulWidget {
     required this.editing,
     required this.converting,
     this.convertingFolderId,
+    this.asSheet = false,
   });
 
   @override
@@ -454,169 +477,257 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
         ? lib.t('Edit Smart Folder', 'Настроить умную папку')
         : lib.t('New Smart Folder', 'Новая умная папка');
 
+    final bodyColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('smart-folder-name'),
+          controller: _name,
+          autofocus: !widget.editing,
+          decoration: InputDecoration(
+            labelText: lib.t('Folder name', 'Название папки'),
+            border: const OutlineInputBorder(),
+            isDense: true,
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        if (widget.converting)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              lib.t(
+                'Notes in this folder will be tagged and moved safely to Notes. Deleting a smart folder later never deletes its notes.',
+                'Заметки этой папки получат тег и безопасно переместятся в «Заметки». Последующее удаление умной папки не удалит исходные заметки.',
+              ),
+              style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+            ),
+          ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              lib.t('Include notes matching', 'Включать заметки, если'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            SegmentedButton<SmartMatchMode>(
+              segments: [
+                ButtonSegment(
+                  value: SmartMatchMode.all,
+                  label: Text(lib.t('All (AND)', 'Все (И)')),
+                ),
+                ButtonSegment(
+                  value: SmartMatchMode.any,
+                  label: Text(lib.t('Any (OR)', 'Любое (ИЛИ)')),
+                ),
+              ],
+              selected: {_match},
+              onSelectionChanged: (s) => setState(() => _match = s.first),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        for (int i = 0; i < _conditions.length; i++)
+          AnimatedSize(
+            duration: AppMotion.duration(context, AppMotion.fast),
+            curve: AppMotion.enterCurve,
+            child: Container(
+              key: ValueKey('sf-cond-$i'),
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 8,
+              ),
+              decoration: BoxDecoration(
+                color: widget.asSheet ? cs.surface : cs.surfaceContainerLow,
+                borderRadius: AppRadii.brMd,
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: .5),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  DropdownButton<SmartConditionType>(
+                    value: _conditions[i].type,
+                    isDense: true,
+                    items: [
+                      for (final t in SmartConditionType.values)
+                        DropdownMenuItem(
+                          value: t,
+                          child: Text(_typeLabel(t)),
+                        ),
+                    ],
+                    onChanged: (t) {
+                      if (t != null) {
+                        setState(() {
+                          _conditions[i] = _defaultForType(t);
+                        });
+                      }
+                    },
+                  ),
+                  DropdownButton<bool>(
+                    value: _conditions[i].negate,
+                    isDense: true,
+                    items: [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text(lib.t('Is / Has', 'Есть / Совпадает')),
+                      ),
+                      DropdownMenuItem(
+                        value: true,
+                        child: Text(
+                          lib.t('Is not / Missing', 'Нет / Исключить'),
+                        ),
+                      ),
+                    ],
+                    onChanged: (neg) {
+                      if (neg != null) {
+                        setState(() {
+                          _conditions[i] = _conditions[i].copyWith(
+                            negate: neg,
+                          );
+                        });
+                      }
+                    },
+                  ),
+                  _valueEditor(i, _conditions[i]),
+                  if (_conditions.length > 1)
+                    IconButton(
+                      tooltip: lib.t('Remove condition', 'Удалить условие'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _conditions.removeAt(i)),
+                      icon: const Icon(Icons.close, size: 17),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey('sf-add-condition'),
+            onPressed: () => setState(
+              () => _conditions.add(
+                const SmartCondition(type: SmartConditionType.pinned),
+              ),
+            ),
+            icon: const Icon(Icons.add, size: 18),
+            label: Text(lib.t('Add filter', 'Добавить критерий')),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          lib.t(
+            'Currently matches ${lib.noteCount(matchCount)}',
+            'Сейчас подходит: ${lib.noteCount(matchCount)}',
+          ),
+          style: TextStyle(
+            fontSize: 12.5,
+            color: cs.primary,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+
+    final canSave = _name.text.trim().isNotEmpty && _conditions.isNotEmpty;
+
+    if (widget.asSheet) {
+      final dur = AppMotion.duration(context, AppMotion.fast);
+      return Padding(
+        key: const ValueKey('smart-folder-dialog'),
+        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                AnimatedPressScale(
+                  haptic: true,
+                  onTap: () => Navigator.pop(context),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: cs.surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Icon(AppIcons.close, size: 20, color: cs.onSurface),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    titleText,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                ),
+                AnimatedPressScale(
+                  key: const ValueKey('sf-save'),
+                  haptic: canSave,
+                  onTap: canSave
+                      ? () => Navigator.pop(
+                          context,
+                          SmartFolderResult(
+                            name: _name.text.trim(),
+                            rule: _currentRule,
+                          ),
+                        )
+                      : null,
+                  child: AnimatedContainer(
+                    duration: dur,
+                    curve: AppMotion.enterCurve,
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: canSave ? cs.primary : cs.surfaceContainer,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.check_rounded,
+                      size: 21,
+                      color: canSave
+                          ? cs.onPrimary
+                          : cs.onSurfaceVariant.withValues(alpha: 0.45),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Flexible(
+              child: SingleChildScrollView(
+                physics: AppMotion.scrollPhysics(context),
+                child: bodyColumn,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return AlertDialog(
       key: const ValueKey('smart-folder-dialog'),
       title: Text(titleText),
       content: SizedBox(
         width: 600,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                key: const ValueKey('smart-folder-name'),
-                controller: _name,
-                autofocus: !widget.editing,
-                decoration: InputDecoration(
-                  labelText: lib.t('Folder name', 'Название папки'),
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-              if (widget.converting)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    lib.t(
-                      'Notes in this folder will be tagged and moved safely to Notes. Deleting a smart folder later never deletes its notes.',
-                      'Заметки этой папки получат тег и безопасно переместятся в «Заметки». Последующее удаление умной папки не удалит исходные заметки.',
-                    ),
-                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
-                  ),
-                ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    lib.t('Include notes matching', 'Включать заметки, если'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  SegmentedButton<SmartMatchMode>(
-                    segments: [
-                      ButtonSegment(
-                        value: SmartMatchMode.all,
-                        label: Text(lib.t('All (AND)', 'Все (И)')),
-                      ),
-                      ButtonSegment(
-                        value: SmartMatchMode.any,
-                        label: Text(lib.t('Any (OR)', 'Любое (ИЛИ)')),
-                      ),
-                    ],
-                    selected: {_match},
-                    onSelectionChanged: (s) =>
-                        setState(() => _match = s.first),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              for (int i = 0; i < _conditions.length; i++)
-                Container(
-                  key: ValueKey('sf-cond-$i'),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: cs.outlineVariant.withValues(alpha: .55),
-                    ),
-                  ),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      DropdownButton<SmartConditionType>(
-                        value: _conditions[i].type,
-                        isDense: true,
-                        items: [
-                          for (final t in SmartConditionType.values)
-                            DropdownMenuItem(
-                              value: t,
-                              child: Text(_typeLabel(t)),
-                            ),
-                        ],
-                        onChanged: (t) {
-                          if (t != null) {
-                            setState(() {
-                              _conditions[i] = _defaultForType(t);
-                            });
-                          }
-                        },
-                      ),
-                      DropdownButton<bool>(
-                        value: _conditions[i].negate,
-                        isDense: true,
-                        items: [
-                          DropdownMenuItem(
-                            value: false,
-                            child: Text(lib.t('Is / Has', 'Есть / Совпадает')),
-                          ),
-                          DropdownMenuItem(
-                            value: true,
-                            child: Text(
-                              lib.t('Is not / Missing', 'Нет / Исключить'),
-                            ),
-                          ),
-                        ],
-                        onChanged: (neg) {
-                          if (neg != null) {
-                            setState(() {
-                              _conditions[i] = _conditions[i].copyWith(
-                                negate: neg,
-                              );
-                            });
-                          }
-                        },
-                      ),
-                      _valueEditor(i, _conditions[i]),
-                      if (_conditions.length > 1)
-                        IconButton(
-                          tooltip: lib.t('Remove condition', 'Удалить условие'),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () =>
-                              setState(() => _conditions.removeAt(i)),
-                          icon: const Icon(Icons.close, size: 17),
-                        ),
-                    ],
-                  ),
-                ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  key: const ValueKey('sf-add-condition'),
-                  onPressed: () => setState(
-                    () => _conditions.add(
-                      const SmartCondition(type: SmartConditionType.pinned),
-                    ),
-                  ),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: Text(lib.t('Add filter', 'Добавить критерий')),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                lib.t(
-                  'Currently matches ${lib.noteCount(matchCount)}',
-                  'Сейчас подходит: ${lib.noteCount(matchCount)}',
-                ),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: cs.primary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
+        child: SingleChildScrollView(child: bodyColumn),
       ),
       actions: [
         TextButton(
@@ -625,7 +736,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
         ),
         FilledButton(
           key: const ValueKey('sf-save'),
-          onPressed: _name.text.trim().isEmpty || _conditions.isEmpty
+          onPressed: !canSave
               ? null
               : () => Navigator.pop(
                   context,

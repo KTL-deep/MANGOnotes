@@ -18,6 +18,8 @@ import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
 import 'ui/icons.dart';
+import 'ui/mobile_nav_stack.dart';
+import 'ui/mobile_new_folder_sheet.dart';
 import 'ui/motion.dart';
 import 'ui/note_window.dart';
 import 'ui/quick_note_window.dart';
@@ -258,7 +260,7 @@ class _FolioState extends State<Folio> {
               )
             : widget.noteWindowId != null
             ? NoteWindowScreen(lib: widget.lib, noteId: widget.noteWindowId!)
-            : Home(lib: widget.lib),
+            : IosSheetScaleScope(child: Home(lib: widget.lib)),
       ),
     ),
   );
@@ -286,7 +288,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? _lastClickedNoteId;
   int mobilePage = 0;
   int _mobileSwipeDir = 1; // +1 forward (left swipe), -1 back (right swipe)
-  double _mobileDragDx = 0;
+  bool _editorFormattingOpen = false;
   bool _quickNoteBanner = false;
   bool isFullscreen = false;
   String? _editorKeyId;
@@ -508,26 +510,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _showFolderBottomSheet(Folder folder) async {
     final cs = Theme.of(context).colorScheme;
-    final action = await showModalBottomSheet<String>(
+    final action = await AppMotion.showStackedSheet<String>(
       context: context,
-      useSafeArea: true,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      maxHeightFactor: 0.78,
+      builder: (ctx) => SingleChildScrollView(
+        physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: cs.outlineVariant,
-                  borderRadius: AppRadii.brPill,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
@@ -1290,67 +1282,76 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       choose(f.id);
       return;
     }
-    final c = TextEditingController();
-    final choice = await showDialog<({String name, bool makeSmart})>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        key: const ValueKey('new-folder-dialog'),
-        title: Text(lib.t('New folder', 'Новая папка')),
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: c,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: lib.t('Name', 'Название'),
-                ),
-                onSubmitted: (v) {
-                  if (v.trim().isNotEmpty) {
-                    Navigator.pop(ctx, (name: v.trim(), makeSmart: false));
-                  }
-                },
-              ),
-              if (parent == null) ...[
-                const SizedBox(height: 14),
-                OutlinedButton.icon(
-                  key: const ValueKey('new-folder-make-smart'),
-                  onPressed: () => Navigator.pop(
-                    ctx,
-                    (name: c.text.trim(), makeSmart: true),
+    ({String name, bool makeSmart})? choice;
+    if (AppMotion.useMobileMotion(context)) {
+      choice = await showMobileNewFolderSheet(
+        context: context,
+        lib: lib,
+        allowSmart: parent == null,
+      );
+    } else {
+      final c = TextEditingController();
+      choice = await AppMotion.showDialogAnimated<({String name, bool makeSmart})>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const ValueKey('new-folder-dialog'),
+          title: Text(lib.t('New folder', 'Новая папка')),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: c,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: lib.t('Name', 'Название'),
                   ),
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                  label: Text(
-                    lib.t(
-                      'Make into Smart Folder…',
-                      'Сделать умной папкой…',
+                  onSubmitted: (v) {
+                    if (v.trim().isNotEmpty) {
+                      Navigator.pop(ctx, (name: v.trim(), makeSmart: false));
+                    }
+                  },
+                ),
+                if (parent == null) ...[
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    key: const ValueKey('new-folder-make-smart'),
+                    onPressed: () => Navigator.pop(
+                      ctx,
+                      (name: c.text.trim(), makeSmart: true),
+                    ),
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                    label: Text(
+                      lib.t(
+                        'Make into Smart Folder…',
+                        'Сделать умной папкой…',
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(lib.t('Cancel', 'Отмена')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (c.text.trim().isNotEmpty) {
+                  Navigator.pop(ctx, (name: c.text.trim(), makeSmart: false));
+                }
+              },
+              child: Text(lib.t('Save', 'Сохранить')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(lib.t('Cancel', 'Отмена')),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (c.text.trim().isNotEmpty) {
-                Navigator.pop(ctx, (name: c.text.trim(), makeSmart: false));
-              }
-            },
-            child: Text(lib.t('Save', 'Сохранить')),
-          ),
-        ],
-      ),
-    );
-    c.dispose();
+      );
+      c.dispose();
+    }
     if (choice == null || !mounted) return;
     if (choice.makeSmart) {
       final result = await showSmartFolderDialog(
@@ -1797,7 +1798,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           canPop: medium || mobilePage == 0,
           onPopInvokedWithResult: (didPop, result) {
             if (!didPop && !medium) {
-              setState(() => mobilePage = mobilePage == 2 ? 1 : 0);
+              if (mobilePage == 2 && _editorFormattingOpen) {
+                editor.currentState?.setFormattingVisible(false);
+                setState(() => _editorFormattingOpen = false);
+                return;
+              }
+              FocusManager.instance.primaryFocus?.unfocus();
+              AppMotion.hapticSelection();
+              setState(() {
+                _mobileSwipeDir = -1;
+                if (mobilePage == 2) {
+                  _quickNoteBanner = false;
+                  _editorFormattingOpen = false;
+                }
+                mobilePage = mobilePage == 2 ? 1 : 0;
+              });
             }
           },
           child: Scaffold(
@@ -2088,7 +2103,42 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             children: [
                               SizedBox(
                                 width: 270,
-                                child: mobilePage == 0 ? sidebar() : noteList(),
+                                child: AnimatedSwitcher(
+                                  duration: AppMotion.duration(
+                                    context,
+                                    AppMotion.normal,
+                                  ),
+                                  transitionBuilder: (child, animation) =>
+                                      FadeTransition(
+                                        opacity: animation,
+                                        child: SlideTransition(
+                                          position:
+                                              Tween<Offset>(
+                                                begin: Offset(
+                                                  _mobileSwipeDir >= 0
+                                                      ? 0.08
+                                                      : -0.08,
+                                                  0,
+                                                ),
+                                                end: Offset.zero,
+                                              ).animate(
+                                                CurvedAnimation(
+                                                  parent: animation,
+                                                  curve: AppMotion.iosCurve,
+                                                ),
+                                              ),
+                                          child: child,
+                                        ),
+                                      ),
+                                  child: KeyedSubtree(
+                                    key: ValueKey(
+                                      mobilePage == 0 ? 'med-sb' : 'med-list',
+                                    ),
+                                    child: mobilePage == 0
+                                        ? sidebar()
+                                        : noteList(),
+                                  ),
+                                ),
                               ),
                               Expanded(
                                 child: view == SystemFolders.attachments
@@ -2104,187 +2154,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               ),
                             ],
                           )
-                        : AnimatedSwitcher(
-                            duration: AppMotion.duration(
-                              context,
-                              const Duration(milliseconds: 240),
-                            ),
-                            transitionBuilder: (child, animation) =>
-                                SlideTransition(
-                                  position:
-                                      Tween<Offset>(
-                                        begin: Offset(
-                                          _mobileSwipeDir >= 0 ? .14 : -.14,
-                                          0,
-                                        ),
-                                        end: Offset.zero,
-                                      ).animate(
-                                        CurvedAnimation(
-                                          parent: animation,
-                                          curve: Curves.easeOutCubic,
-                                        ),
-                                      ),
-                                  child: FadeTransition(
-                                    opacity: animation,
-                                    child: child,
-                                  ),
-                                ),
-                            child: Stack(
-                              key: ValueKey(mobilePage),
-                              children: [
-                                GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onHorizontalDragStart: (_) {
-                                    _mobileDragDx = 0;
-                                  },
-                                  onHorizontalDragUpdate: (d) {
-                                    _mobileDragDx += d.delta.dx;
-                                  },
-                                  onHorizontalDragEnd: (details) {
-                                    final vx = details.primaryVelocity ?? 0;
-                                    final dx = _mobileDragDx;
-                                    _mobileDragDx = 0;
-                                    // Folders (0) -> List (1) via swipe left anywhere
-                                    if (mobilePage == 0 &&
-                                        (vx < -280 || dx < -70)) {
-                                      setState(() {
-                                        _mobileSwipeDir = 1;
-                                        mobilePage = 1;
-                                      });
-                                    } else if (mobilePage == 1) {
-                                      // On empty list area (not intercepted by a card):
-                                      if (vx > 280 || dx > 70) {
-                                        setState(() {
+                        : MobileNavStack(
+                            page: mobilePage,
+                            foldersBuilder: (_) => sidebar(),
+                            listBuilder: (_) =>
+                                view == SystemFolders.attachments
+                                    ? AttachmentsCatalogView(
+                                        lib: lib,
+                                        onBackToFolders: () => setState(() {
                                           _mobileSwipeDir = -1;
                                           mobilePage = 0;
-                                        });
-                                      } else if ((vx < -280 || dx < -70) &&
-                                          _openSwipeNoteId.value == null) {
-                                        final target =
-                                            selected ??
-                                            lib.resolveLastOpenedNote();
-                                        if (target != null) {
-                                          _selectNoteSingle(target, phone: true);
-                                          setState(() {
-                                            _mobileSwipeDir = 1;
-                                            mobilePage = 2;
-                                          });
-                                        }
-                                      }
-                                    } else if (mobilePage == 2 &&
-                                        (vx > 280 || dx > 72)) {
-                                      // Swipe right anywhere across the open note -> return to Notes List
-                                      FocusManager.instance.primaryFocus
-                                          ?.unfocus();
-                                      setState(() {
-                                        _mobileSwipeDir = -1;
-                                        _quickNoteBanner = false;
-                                        mobilePage = 1;
-                                      });
-                                    }
-                                  },
-                                  child: switch (mobilePage) {
-                                    0 => sidebar(),
-                                    1 =>
-                                      view == SystemFolders.attachments
-                                          ? AttachmentsCatalogView(
-                                              lib: lib,
-                                              onBackToFolders: () =>
-                                                  setState(() {
-                                                    _mobileSwipeDir = -1;
-                                                    mobilePage = 0;
-                                                  }),
-                                              onOpenSourceNote: (n) {
-                                                choose(SystemFolders.all);
-                                                _selectNoteSingle(
-                                                  n,
-                                                  phone: true,
-                                                );
-                                              },
-                                              onError: error,
-                                            )
-                                          : noteList(),
-                                    _ => detail(),
-                                  },
-                                ),
-                                // Left-edge swipe-right strip: Editor (2) -> List (1) -> Folders (0)
-                                // Positioned below the top bar so back buttons stay unobstructed.
-                                if (mobilePage > 0)
-                                  Positioned(
-                                    left: 0,
-                                    top: 56,
-                                    bottom: 0,
-                                    width: 40,
-                                    child: GestureDetector(
-                                      key: const ValueKey('mobile-edge-back'),
-                                      behavior: HitTestBehavior.translucent,
-                                      onHorizontalDragStart: (_) {
-                                        _mobileDragDx = 0;
-                                      },
-                                      onHorizontalDragUpdate: (d) {
-                                        _mobileDragDx += d.delta.dx;
-                                      },
-                                      onHorizontalDragEnd: (details) {
-                                        final vx = details.primaryVelocity ?? 0;
-                                        final dx = _mobileDragDx;
-                                        _mobileDragDx = 0;
-                                        if (vx > 200 || dx > 56) {
-                                          FocusManager.instance.primaryFocus
-                                              ?.unfocus();
-                                          setState(() {
-                                            _mobileSwipeDir = -1;
-                                            if (mobilePage == 2) {
-                                              _quickNoteBanner = false;
-                                            }
-                                            mobilePage--;
-                                          });
-                                        }
-                                      },
-                                    ),
-                                  ),
-                                // Right-edge swipe-left strip on List (1): jump directly to last opened note (2)
-                                // Never steals mid-card SwipeableNoteTile swipes!
-                                if (mobilePage == 1)
-                                  Positioned(
-                                    right: 0,
-                                    top: 56,
-                                    bottom: 0,
-                                    width: 36,
-                                    child: GestureDetector(
-                                      key: const ValueKey(
-                                        'mobile-edge-forward',
-                                      ),
-                                      behavior: HitTestBehavior.translucent,
-                                      onHorizontalDragStart: (_) {
-                                        _mobileDragDx = 0;
-                                      },
-                                      onHorizontalDragUpdate: (d) {
-                                        _mobileDragDx += d.delta.dx;
-                                      },
-                                      onHorizontalDragEnd: (details) {
-                                        final vx = details.primaryVelocity ?? 0;
-                                        final dx = _mobileDragDx;
-                                        _mobileDragDx = 0;
-                                        if (vx < -200 || dx < -56) {
-                                          final target =
-                                              selected ??
-                                              lib.resolveLastOpenedNote();
-                                          if (target != null) {
-                                            _selectNoteSingle(
-                                              target,
-                                              phone: true,
-                                            );
-                                            setState(() {
-                                              _mobileSwipeDir = 1;
-                                              mobilePage = 2;
-                                            });
-                                          }
-                                        }
-                                      },
-                                    ),
-                                  ),
-                              ],
-                            ),
+                                        }),
+                                        onOpenSourceNote: (n) {
+                                          choose(SystemFolders.all);
+                                          _selectNoteSingle(n, phone: true);
+                                        },
+                                        onError: error,
+                                      )
+                                    : noteList(),
+                            editorBuilder: (_) => detail(),
+                            canGoToEditor: () =>
+                                _openSwipeNoteId.value == null &&
+                                (selected ?? lib.resolveLastOpenedNote()) !=
+                                    null,
+                            onPrepareEditor: () {
+                              final target =
+                                  selected ?? lib.resolveLastOpenedNote();
+                              if (target != null && selected?.id != target.id) {
+                                lib.ensureNoteAttachmentsLoaded(target);
+                                setState(() => selected = target);
+                              }
+                            },
+                            onPageChanged: (nextPage) {
+                              if (nextPage == 2) {
+                                final target =
+                                    selected ?? lib.resolveLastOpenedNote();
+                                if (target != null) {
+                                  _selectNoteSingle(target, phone: true);
+                                }
+                              } else {
+                                if (mobilePage == 2) {
+                                  FocusManager.instance.primaryFocus?.unfocus();
+                                  _editorFormattingOpen = false;
+                                }
+                                setState(() {
+                                  _mobileSwipeDir =
+                                      nextPage >= mobilePage ? 1 : -1;
+                                  if (nextPage != 2) {
+                                    _quickNoteBanner = false;
+                                  }
+                                  mobilePage = nextPage;
+                                });
+                              }
+                            },
                           ),
                   ),
                 ],
@@ -2360,6 +2282,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           Expanded(
             child: SingleChildScrollView(
+              physics: AppMotion.scrollPhysics(context),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2621,10 +2544,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   },
                   icon: const Icon(Icons.search),
                 ),
-                IconButton(
-                  tooltip: lib.t('New note', 'Новая заметка'),
-                  onPressed: newNote,
-                  icon: const Icon(Icons.edit_square, size: 26),
+                AnimatedPressScale(
+                  haptic: true,
+                  child: IconButton(
+                    tooltip: lib.t('New note', 'Новая заметка'),
+                    onPressed: newNote,
+                    icon: const Icon(Icons.edit_square, size: 26),
+                  ),
                 ),
               ],
             ),
@@ -2721,8 +2647,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return Column(
       children: [
         row,
-        if (!collapsed.contains(f.id))
-          for (final child in children) folderRow(child, depth + 1),
+        AnimatedSize(
+          duration: AppMotion.duration(context, AppMotion.normal),
+          curve: AppMotion.iosCurve,
+          alignment: Alignment.topCenter,
+          child: !collapsed.contains(f.id) && children.isNotEmpty
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final child in children) folderRow(child, depth + 1),
+                  ],
+                )
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }
@@ -3196,7 +3133,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ),
                 const Spacer(),
-                PopupMenuButton<String>(
+                AnimatedSwitcher(
+                  duration: AppMotion.duration(context, AppMotion.normal),
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: 0.84, end: 1.0).animate(
+                        CurvedAnimation(
+                          parent: animation,
+                          curve: AppMotion.iosCurve,
+                        ),
+                      ),
+                      child: child,
+                    ),
+                  ),
+                  child: (phone && (selectMode || selectedIds.isNotEmpty))
+                      ? AnimatedPressScale(
+                          key: const ValueKey('list-select-done-pill'),
+                          haptic: true,
+                          onTap: clearMultiSelection,
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: cs.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.check_rounded,
+                              size: 20,
+                              color: cs.onPrimary,
+                            ),
+                          ),
+                        )
+                      : PopupMenuButton<String>(
                   key: const ValueKey('list-more-menu'),
                   tooltip: lib.t('List options', 'Параметры списка'),
                   icon: Icon(AppIcons.more, color: cs.primary),
@@ -3330,6 +3300,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ],
                   ],
                 ),
+                ),
               ],
             ),
           ),
@@ -3456,6 +3427,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   )
                 : ListView.builder(
+                    physics: AppMotion.scrollPhysics(context),
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     itemCount: notes.length,
                     itemBuilder: (context, index) {
@@ -3570,7 +3542,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 top: BorderSide(color: cs.outlineVariant.withValues(alpha: .5)),
               ),
             ),
-            child: selectedIds.isNotEmpty
+            child: AnimatedSwitcher(
+              duration: AppMotion.duration(context, AppMotion.normal),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.18),
+                    end: Offset.zero,
+                  ).animate(
+                    CurvedAnimation(
+                      parent: animation,
+                      curve: AppMotion.iosCurve,
+                    ),
+                  ),
+                  child: child,
+                ),
+              ),
+              child: selectedIds.isNotEmpty
                 ? Row(
                     key: const ValueKey('bulk-action-bar'),
                     children: [
@@ -3701,6 +3690,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ],
                   )
                 : Row(
+                    key: const ValueKey('list-count-bar'),
                     children: [
                       const SizedBox(width: 48),
                       Expanded(
@@ -3710,18 +3700,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 13),
                         ),
                       ),
-                      IconButton(
-                        tooltip: lib.t('New note', 'Новая заметка'),
-                        onPressed: newNote,
-                        icon: Icon(
-                          Icons.edit_square,
-                          color: cs.primary,
-                          size: 26,
+                      AnimatedPressScale(
+                        haptic: true,
+                        child: IconButton(
+                          tooltip: lib.t('New note', 'Новая заметка'),
+                          onPressed: newNote,
+                          icon: Icon(
+                            Icons.edit_square,
+                            color: cs.primary,
+                            size: 26,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                     ],
                   ),
+            ),
           ),
         ],
       ),
@@ -3779,17 +3773,32 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
               child: Row(
                 children: [
-                  if (selectMode || selectedIds.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: Icon(
-                        isMultiSelected
-                            ? AppIcons.checkCircle
-                            : AppIcons.uncheckedCircle,
-                        size: 20,
-                        color: isMultiSelected ? cs.primary : cs.onSurfaceVariant,
-                      ),
-                    ),
+                  AnimatedSize(
+                    duration: AppMotion.duration(context, AppMotion.fast),
+                    curve: AppMotion.iosCurve,
+                    alignment: Alignment.centerLeft,
+                    child: (selectMode || selectedIds.isNotEmpty)
+                        ? Padding(
+                            padding: const EdgeInsets.only(right: 10),
+                            child: AnimatedSwitcher(
+                              duration: AppMotion.duration(
+                                context,
+                                AppMotion.fast,
+                              ),
+                              child: Icon(
+                                key: ValueKey(isMultiSelected),
+                                isMultiSelected
+                                    ? AppIcons.checkCircle
+                                    : AppIcons.uncheckedCircle,
+                                size: 20,
+                                color: isMultiSelected
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3902,12 +3911,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget detail() {
     final n = selected;
     final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final showMobileDone =
+        phone &&
+        n != null &&
+        n.deleted == null &&
+        (MediaQuery.viewInsetsOf(context).bottom > 40 || _editorFormattingOpen);
     if (n == null) return welcome();
     return Column(
       children: [
         Container(
           height: 55,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
+          padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
           decoration: BoxDecoration(
             border: Border(
               bottom: BorderSide(
@@ -3917,14 +3932,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           child: Row(
             children: [
-              if (MediaQuery.sizeOf(context).width < _phoneBreakpoint)
+              if (phone)
                 IconButton(
                   tooltip: lib.t('Notes', 'Заметки'),
-                  onPressed: () => setState(() {
-                    _mobileSwipeDir = -1;
-                    _quickNoteBanner = false;
-                    mobilePage = 1;
-                  }),
+                  onPressed: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    setState(() {
+                      _mobileSwipeDir = -1;
+                      _quickNoteBanner = false;
+                      _editorFormattingOpen = false;
+                      mobilePage = 1;
+                    });
+                  },
                   icon: const Icon(AppIcons.back),
                 ),
               if (_quickNoteBanner) ...[
@@ -4171,6 +4190,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
+                AnimatedSize(
+                  duration: AppMotion.duration(context, AppMotion.normal),
+                  curve: AppMotion.iosCurve,
+                  alignment: Alignment.centerRight,
+                  child: showMobileDone
+                      ? Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: AnimatedPressScale(
+                            key: const ValueKey('editor-done-pill'),
+                            haptic: true,
+                            onTap: () {
+                              FocusManager.instance.primaryFocus?.unfocus();
+                              editor.currentState?.setFormattingVisible(false);
+                              if (_editorFormattingOpen) {
+                                setState(() => _editorFormattingOpen = false);
+                              }
+                            },
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: cs.primary,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: 20,
+                                color: cs.onPrimary,
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ],
           ),
@@ -4234,6 +4287,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         showCustomizeToolbarDialog(context, lib),
                     onNavigateToNote: (id, {sectionBlockId}) =>
                         navigateToNote(id, sectionBlockId: sectionBlockId),
+                    onFormattingChanged: (open) {
+                      if (_editorFormattingOpen != open && mounted) {
+                        setState(() => _editorFormattingOpen = open);
+                      }
+                    },
                     highlightSectionBlockId: _highlightSectionId,
                   ),
                 ),
@@ -4270,7 +4328,95 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       0,
     ));
 
-    return showDialog<String>(
+    if (AppMotion.useMobileMotion(context)) {
+      return AppMotion.showStackedSheet<String>(
+        context: context,
+        maxHeightFactor: 0.72,
+        builder: (ctx) {
+          final cs = Theme.of(ctx).colorScheme;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                child: Row(
+                  children: [
+                    AnimatedPressScale(
+                      haptic: true,
+                      onTap: () => Navigator.pop(ctx),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: cs.surface,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: cs.outlineVariant.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Icon(
+                          AppIcons.close,
+                          size: 18,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        title,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 36),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: cs.surface,
+                      borderRadius: AppRadii.brLg,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final item in options)
+                          ListTile(
+                            leading: Icon(
+                              AppIcons.folder,
+                              size: 20,
+                              color: cs.primary,
+                            ),
+                            contentPadding: EdgeInsets.only(
+                              left: 16 + item.$3 * 16.0,
+                              right: 16,
+                            ),
+                            title: Text(item.$2),
+                            onTap: () => Navigator.pop(ctx, item.$1),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    return AppMotion.showDialogAnimated<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(title),
@@ -4338,91 +4484,157 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
       return;
     }
-    final format = await AppMotion.showDialogAnimated<NoteExportFormat>(
-      context: context,
-      builder: (ctx) {
-        final cs = Theme.of(ctx).colorScheme;
-        Widget option(
-          NoteExportFormat fmt,
-          IconData icon,
-          String title,
-          String subtitle,
-        ) => ListTile(
-          key: ValueKey('export-fmt-${fmt.name}'),
-          shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
-          leading: Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: cs.primary.withValues(alpha: .12),
-              borderRadius: AppRadii.brSm,
-            ),
-            child: Icon(icon, size: 20, color: cs.primary),
+    Widget buildExportOptions(BuildContext ctx) {
+      final cs = Theme.of(ctx).colorScheme;
+      Widget option(
+        NoteExportFormat fmt,
+        IconData icon,
+        String title,
+        String subtitle,
+      ) => ListTile(
+        key: ValueKey('export-fmt-${fmt.name}'),
+        shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
+        leading: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: cs.primary.withValues(alpha: .12),
+            borderRadius: AppRadii.brSm,
           ),
-          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(
-            subtitle,
-            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+          child: Icon(icon, size: 20, color: cs.primary),
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          subtitle,
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+        onTap: () => Navigator.pop(ctx, fmt),
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          option(
+            NoteExportFormat.clipboard,
+            AppIcons.copy,
+            lib.t('Copy to clipboard', 'В буфер обмена'),
+            lib.t('Formatted text + plain text', 'Форматированный и обычный текст'),
           ),
-          onTap: () => Navigator.pop(ctx, fmt),
-        );
+          option(
+            NoteExportFormat.markdown,
+            Icons.code_rounded,
+            'Markdown (.md)',
+            lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
+          ),
+          option(
+            NoteExportFormat.text,
+            Icons.notes_rounded,
+            lib.t('Plain text (.txt)', 'Текст (.txt)'),
+            lib.t('Clean universal text format', 'Чистый универсальный текст'),
+          ),
+          option(
+            NoteExportFormat.html,
+            Icons.html_rounded,
+            'HTML (.html)',
+            lib.t('Styled web page with images', 'Оформленная страница с картинками'),
+          ),
+          option(
+            NoteExportFormat.pdf,
+            Icons.picture_as_pdf_rounded,
+            'PDF (.pdf)',
+            lib.t('Print-ready A4 document', 'Готовый документ A4 с кириллицей'),
+          ),
+        ],
+      );
+    }
 
-        return AlertDialog(
-          key: const ValueKey('export-note-dialog'),
-          title: Row(
-            children: [
-              const Icon(AppIcons.share, size: 20),
-              const SizedBox(width: 10),
-              Text(lib.t('Export / Share Note', 'Экспорт / Отправить заметку')),
-            ],
-          ),
-          content: SizedBox(
-            width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                option(
-                  NoteExportFormat.clipboard,
-                  AppIcons.copy,
-                  lib.t('Copy to clipboard', 'В буфер обмена'),
-                  lib.t('Formatted text + plain text', 'Форматированный и обычный текст'),
+    final NoteExportFormat? format = AppMotion.useMobileMotion(context)
+        ? await AppMotion.showStackedSheet<NoteExportFormat>(
+            context: context,
+            maxHeightFactor: 0.78,
+            builder: (ctx) {
+              final cs = Theme.of(ctx).colorScheme;
+              return SingleChildScrollView(
+                key: const ValueKey('export-note-dialog'),
+                physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        AnimatedPressScale(
+                          haptic: true,
+                          onTap: () => Navigator.pop(ctx),
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: cs.surface,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: cs.outlineVariant.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Icon(
+                              AppIcons.close,
+                              size: 19,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            lib.t(
+                              'Export / Share Note',
+                              'Экспорт / Отправить заметку',
+                            ),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 38),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: cs.surface,
+                        borderRadius: AppRadii.brLg,
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: buildExportOptions(ctx),
+                    ),
+                  ],
                 ),
-                option(
-                  NoteExportFormat.markdown,
-                  Icons.code_rounded,
-                  'Markdown (.md)',
-                  lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
-                ),
-                option(
-                  NoteExportFormat.text,
-                  Icons.notes_rounded,
-                  lib.t('Plain text (.txt)', 'Текст (.txt)'),
-                  lib.t('Clean universal text format', 'Чистый универсальный текст'),
-                ),
-                option(
-                  NoteExportFormat.html,
-                  Icons.html_rounded,
-                  'HTML (.html)',
-                  lib.t('Styled web page with images', 'Оформленная страница с картинками'),
-                ),
-                option(
-                  NoteExportFormat.pdf,
-                  Icons.picture_as_pdf_rounded,
-                  'PDF (.pdf)',
-                  lib.t('Print-ready A4 document', 'Готовый документ A4 с кириллицей'),
+              );
+            },
+          )
+        : await AppMotion.showDialogAnimated<NoteExportFormat>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              key: const ValueKey('export-note-dialog'),
+              title: Row(
+                children: [
+                  const Icon(AppIcons.share, size: 20),
+                  const SizedBox(width: 10),
+                  Text(
+                    lib.t('Export / Share Note', 'Экспорт / Отправить заметку'),
+                  ),
+                ],
+              ),
+              content: SizedBox(width: 380, child: buildExportOptions(ctx)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(lib.t('Cancel', 'Отмена')),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(lib.t('Cancel', 'Отмена')),
-            ),
-          ],
-        );
-      },
-    );
+          );
     if (format == null || !mounted) return;
     await guard(() async {
       await lib.flush();
@@ -4466,27 +4678,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> settings() async {
     WebDavCheckResult? webDavTestResult;
     bool testingWebDav = false;
-    await AppMotion.showDialogAnimated<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          key: const ValueKey('settings-dialog'),
-          backgroundColor: Theme.of(context).colorScheme.surface,
-          surfaceTintColor: Colors.transparent,
-          title: Row(
-            children: [
-              const Icon(AppIcons.settings, size: 20),
-              const SizedBox(width: 12),
-              Text(lib.t('Your workspace', 'Ваше пространство')),
-            ],
-          ),
-          content: SizedBox(
-            width: 530,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
+    final mobileSheet = AppMotion.useMobileMotion(context);
+    Widget buildBody(BuildContext context, StateSetter update) {
+      final scroll = SingleChildScrollView(
+        physics: AppMotion.scrollPhysics(context),
+        padding: mobileSheet
+            ? const EdgeInsets.fromLTRB(20, 4, 20, 24)
+            : EdgeInsets.zero,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
                   Text(
                     lib.t('Appearance', 'Оформление'),
                     style: const TextStyle(fontWeight: FontWeight.w600),
@@ -5190,17 +5392,87 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+      );
+      if (mobileSheet) {
+        final cs = Theme.of(context).colorScheme;
+        return Column(
+          key: const ValueKey('settings-dialog'),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+              child: Row(
+                children: [
+                  const SizedBox(width: 38),
+                  Expanded(
+                    child: Text(
+                      lib.t('Your workspace', 'Ваше пространство'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  AnimatedPressScale(
+                    haptic: true,
+                    onTap: () => Navigator.pop(context),
+                    child: Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: cs.primary,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 20,
+                        color: cs.onPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(lib.t('Done', 'Готово')),
-            ),
+            Flexible(child: scroll),
+          ],
+        );
+      }
+      return AlertDialog(
+        key: const ValueKey('settings-dialog'),
+        backgroundColor: Theme.of(context).colorScheme.surface,
+        surfaceTintColor: Colors.transparent,
+        title: Row(
+          children: [
+            const Icon(AppIcons.settings, size: 20),
+            const SizedBox(width: 12),
+            Text(lib.t('Your workspace', 'Ваше пространство')),
           ],
         ),
-      ),
-    );
+        content: SizedBox(width: 530, child: scroll),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(lib.t('Done', 'Готово')),
+          ),
+        ],
+      );
+    }
+
+    if (mobileSheet) {
+      await AppMotion.showStackedSheet<void>(
+        context: context,
+        maxHeightFactor: 0.90,
+        backgroundColor: Theme.of(context).colorScheme.surface,
+        builder: (ctx) => StatefulBuilder(builder: buildBody),
+      );
+    } else {
+      await AppMotion.showDialogAnimated<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: buildBody),
+      );
+    }
     // Persist WebDAV fields even if the user edited them and closed Settings directly.
     if (mounted) {
       final rawUrl = url.text.trim();

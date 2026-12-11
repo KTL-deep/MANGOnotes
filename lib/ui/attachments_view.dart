@@ -6,6 +6,7 @@ import '../library.dart';
 import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// Dedicated catalog view for the "Attachments" sidebar tab.
@@ -242,6 +243,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
             height: 36,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
+              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
               padding: const EdgeInsets.symmetric(horizontal: 18),
               itemCount: categories.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
@@ -292,6 +294,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                     builder: (context, constraints) {
                       final cols = (constraints.maxWidth / 250).floor().clamp(1, 4);
                       return GridView.builder(
+                        physics: AppMotion.scrollPhysics(context),
                         padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: cols,
