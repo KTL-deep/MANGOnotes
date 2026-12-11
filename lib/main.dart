@@ -3064,7 +3064,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final hideFolderDots = Platform.isAndroid || phone;
     final active = view == id;
-    final count = lib.visible(id, '').length;
+    final count = lib.countForView(id);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: GestureDetector(
@@ -3946,7 +3946,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                       () {
                                         final sf = subFolders[i];
                                         final sfCount =
-                                            lib.visible(sf.id, '').length;
+                                            lib.countForView(sf.id);
                                         return Material(
                                           color: Colors.transparent,
                                           child: InkWell(

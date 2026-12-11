@@ -136,6 +136,10 @@ class Library extends ChangeNotifier {
   Future<void> _queue = Future.value();
   Timer? _timer;
   Timer? _editSyncTimer;
+  Timer? _markOpenedTimer;
+  final Map<String, ({int updated, bool hasMath})> _mathNoteCache = {};
+  final Map<String, int> _viewCountCache = {};
+  List<String>? _tagsCache;
   String webDavUrl = '';
   String webDavUser = '';
   String webDavPassword = '';
@@ -166,13 +170,17 @@ class Library extends ChangeNotifier {
   /// Returns all unique normalized tags currently used by active, unprotected notes
   /// (unused tags are automatically hidden).
   List<String> tags() {
+    final cached = _tagsCache;
+    if (cached != null) return cached;
     final found = <String>{};
     for (final n in notes) {
       if (!n.purged && n.deleted == null && !n.locked) {
         found.addAll(n.tagSet);
       }
     }
-    return found.toList()..sort();
+    final list = found.toList()..sort();
+    _tagsCache = list;
+    return list;
   }
 
   /// Finds the most recently edited unlocked Quick Note (when [forceNew] is false
@@ -875,14 +883,88 @@ class Library extends ChangeNotifier {
     return value;
   }
 
+  @override
+  void notifyListeners() {
+    _viewCountCache.clear();
+    _tagsCache = null;
+    super.notifyListeners();
+  }
+
+  /// O(1)-cached check whether [note] belongs to the Math Notes section.
+  bool noteHasMathCached(Note n) {
+    if (n.locked || n.purged) return false;
+    if (n.folder == SystemFolders.mathNotes || n.source == 'math') return true;
+    final cached = _mathNoteCache[n.id];
+    if (cached != null && cached.updated == n.updated) return cached.hasMath;
+    final has = MathEngine.noteHasMath(n);
+    _mathNoteCache[n.id] = (updated: n.updated, hasMath: has);
+    return has;
+  }
+
+  /// Fast O(1)-cached note count per sidebar view without sorting.
+  int countForView(String view) {
+    final hit = _viewCountCache[view];
+    if (hit != null) return hit;
+    Folder? folder;
+    for (final f in folders) {
+      if (f.id == view) {
+        folder = f;
+        break;
+      }
+    }
+    final descendants = folder?.rule != null ? folderDescendantMap() : null;
+    final parsedFolderRule =
+        folder?.rule != null ? SmartFolderRule.parse(folder!.rule!) : null;
+    int count = 0;
+    for (final n in notes) {
+      if (n.purged) continue;
+      if (view == SystemFolders.deleted) {
+        if (n.deleted != null) count++;
+        continue;
+      }
+      if (n.deleted != null) continue;
+      final matches = switch (view) {
+        SystemFolders.all => true,
+        SystemFolders.pinned => n.pinned,
+        SystemFolders.recent => n.openedAt != null,
+        SystemFolders.quickNotes =>
+          n.folder == SystemFolders.quickNotes || n.source == 'quick',
+        SystemFolders.imported =>
+          n.folder == SystemFolders.imported || n.source == 'imported',
+        SystemFolders.mathNotes => noteHasMathCached(n),
+        SystemFolders.callRecordings =>
+          n.folder == SystemFolders.callRecordings ||
+              n.source == 'call_recording',
+        SystemFolders.checklist => !n.locked && n.matchesRule('checklist'),
+        SystemFolders.attachments => !n.locked && n.matchesRule('attachments'),
+        _ =>
+          view.startsWith('#')
+              ? (!n.locked && n.tagSet.contains(view.toLowerCase()))
+              : (parsedFolderRule != null
+                    ? matchesSmartRule(
+                        n,
+                        parsedFolderRule,
+                        folderDescendants: descendants,
+                      )
+                    : n.folder == view),
+      };
+      if (matches) count++;
+    }
+    _viewCountCache[view] = count;
+    return count;
+  }
+
   Future<void> _enqueue(
     Future<void> Function() action, {
     bool affectSaveState = true,
+    bool silent = false,
   }) {
-    saving = true;
-    _pendingSaves++;
-    if (!saveFailed) status = '';
-    notifyListeners();
+    if (!silent) {
+      saving = true;
+      _pendingSaves++;
+      if (!saveFailed) status = '';
+      notifyListeners();
+    }
     final result = _queue.then((_) => action());
     _queue = result
         .catchError((Object e) {
@@ -892,8 +974,10 @@ class Library extends ChangeNotifier {
           }
         })
         .whenComplete(() {
-          saving = --_pendingSaves > 0;
-          notifyListeners();
+          if (!silent) {
+            saving = --_pendingSaves > 0;
+            notifyListeners();
+          }
         });
     return result;
   }
@@ -973,15 +1057,27 @@ class Library extends ChangeNotifier {
   void markOpened(Note note) {
     if (note.purged || note.deleted != null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final wasNeverOpened = note.openedAt == null;
     note.openedAt = now;
     lastOpenedNoteId = note.id;
-    _enqueue(() async {
-      await db.execute(
-        'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
-        '(${NoteDatabase.quote(note.id)}, $now)',
+    if (wasNeverOpened) {
+      _viewCountCache.remove(SystemFolders.recent);
+    }
+    final noteId = note.id;
+    _markOpenedTimer?.cancel();
+    _markOpenedTimer = Timer(const Duration(milliseconds: 320), () {
+      _enqueue(
+        () async {
+          await db.execute(
+            'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
+            '(${NoteDatabase.quote(noteId)}, $now)',
+          );
+          await db.setting('lastOpenedNoteId', noteId);
+        },
+        affectSaveState: false,
+        silent: true,
       );
-      await db.setting('lastOpenedNoteId', note.id);
-    }, affectSaveState: false);
+    });
   }
 
   /// Resolves the last opened active note (used for startup restore & Android left-swipe).
@@ -2061,7 +2157,7 @@ class Library extends ChangeNotifier {
             n.folder == SystemFolders.quickNotes || n.source == 'quick',
           SystemFolders.imported =>
             n.folder == SystemFolders.imported || n.source == 'imported',
-          SystemFolders.mathNotes => MathEngine.noteHasMath(n),
+          SystemFolders.mathNotes => noteHasMathCached(n),
           SystemFolders.callRecordings =>
             n.folder == SystemFolders.callRecordings ||
                 n.source == 'call_recording',
@@ -2605,6 +2701,7 @@ class Library extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _editSyncTimer?.cancel();
+    _markOpenedTimer?.cancel();
     _searchIndex?.dispose();
     db.close();
     super.dispose();

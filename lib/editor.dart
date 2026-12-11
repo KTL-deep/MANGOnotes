@@ -742,11 +742,29 @@ class NoteEditorState extends State<NoteEditor> {
   bool _applyingMath = false;
   String? _softBreakBlockId;
 
-  String document() => jsonEncode({
-    'title': note.title,
-    'tags': note.tags,
-    'blocks': note.blocks,
-  });
+  final Map<String, String> _inlineDataPool = {};
+
+  String document() {
+    final lightBlocks = <Map<String, dynamic>>[];
+    for (final b in note.blocks) {
+      final raw = b['data'];
+      if (raw is String && raw.length > 512) {
+        final key = (b['id'] as String?) ?? uid();
+        _inlineDataPool[key] = raw;
+        final copy = Map<String, dynamic>.from(b);
+        copy.remove('data');
+        copy['__dataRef'] = key;
+        lightBlocks.add(copy);
+      } else {
+        lightBlocks.add(b);
+      }
+    }
+    return jsonEncode({
+      'title': note.title,
+      'tags': note.tags,
+      'blocks': lightBlocks,
+    });
+  }
 
   void recordChange() {
     final snapshot = document();
@@ -767,9 +785,14 @@ class NoteEditorState extends State<NoteEditor> {
     final saved = jsonDecode(snapshot);
     note.title = saved['title'];
     note.tags = saved['tags'];
-    note.blocks = (saved['blocks'] as List)
-        .map((b) => Map<String, dynamic>.from(b))
-        .toList();
+    note.blocks = (saved['blocks'] as List).map((raw) {
+      final map = Map<String, dynamic>.from(raw);
+      final ref = map.remove('__dataRef');
+      if (ref is String && _inlineDataPool.containsKey(ref)) {
+        map['data'] = _inlineDataPool[ref];
+      }
+      return map;
+    }).toList();
     _restoreVersion++;
     for (final c in controllers.values) {
       c.dispose();
@@ -918,7 +941,17 @@ class NoteEditorState extends State<NoteEditor> {
         return KeyEventResult.ignored;
       },
     );
-    LinkUtils.syncNoteLinkTitles(note, lib.notes);
+    final hasInternalLink = note.blocks.any(
+      (b) =>
+          b['type'] == 'link' ||
+          ((b['marks'] as List?)?.any(
+                (m) => m is Map && LinkUtils.isLinkStyle('${m['s'] ?? ''}'),
+              ) ??
+              false),
+    );
+    if (hasInternalLink) {
+      LinkUtils.syncNoteLinkTitles(note, lib.notes);
+    }
     title = _SearchHighlightTitleController(text: note.title);
     tags = TextEditingController(text: note.tags);
     _findFocus = FocusNode(
@@ -944,7 +977,14 @@ class NoteEditorState extends State<NoteEditor> {
       },
     );
     _history.add(document());
-    _refreshMathSuggestions(notify: false);
+    if (lib.mathMode != 'off' &&
+        note.blocks.any(
+          (b) =>
+              (b['type'] == 'text' || b['type'] == 'check') &&
+              ((b['text'] as String?)?.contains('=') ?? false),
+        )) {
+      _refreshMathSuggestions(notify: false);
+    }
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         focusSection(widget.highlightSectionBlockId!);
