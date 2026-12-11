@@ -27,6 +27,7 @@ jobs:
 
   build-android:
     name: Build Android APK (ARM64)
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     needs: analyze
     runs-on: ubuntu-latest
     steps:
@@ -35,6 +36,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.1'
@@ -79,6 +81,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64 Release
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     needs: analyze
     runs-on: windows-latest
     steps:
