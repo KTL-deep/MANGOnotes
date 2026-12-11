@@ -249,25 +249,30 @@ class _IosSheetScaleScopeState extends State<IosSheetScaleScope> {
         animation: _controller,
         child: widget.child,
         builder: (context, child) {
-          final t = widget.enabled ? _controller.value : 0.0;
-          if (t <= 0.001 || MediaQuery.disableAnimationsOf(context)) {
-            return child!;
-          }
-          final topPadding = MediaQuery.paddingOf(context).top;
-          final scale = lerpDouble(1.0, 0.935, t)!;
-          final translateY = lerpDouble(0.0, topPadding > 0 ? 10.0 : 14.0, t)!;
-          final radius = lerpDouble(0.0, 18.0, t)!;
+          final rawT = widget.enabled ? _controller.value : 0.0;
+          final active =
+              rawT > 0.001 && !MediaQuery.disableAnimationsOf(context);
+          final t = active ? rawT : 0.0;
+          final topPadding = active ? MediaQuery.paddingOf(context).top : 0.0;
+          final scale = active ? lerpDouble(1.0, 0.935, t)! : 1.0;
+          final translateY =
+              active ? lerpDouble(0.0, topPadding > 0 ? 10.0 : 14.0, t)! : 0.0;
+          final radius = active ? lerpDouble(0.0, 18.0, t)! : 0.0;
+          // Constant wrapper tree so [child] (Home) is NEVER unmounted or
+          // remounted when a stacked sheet opens/closes (preserving State &
+          // `mounted` across awaited `showStackedSheet` calls).
           return ColoredBox(
-            color: Colors.black,
+            color: active ? Colors.black : Colors.transparent,
             child: Transform.translate(
               offset: Offset(0, translateY),
               child: Transform.scale(
                 scale: scale,
                 alignment: Alignment.topCenter,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(radius),
-                  ),
+                  borderRadius: active
+                      ? BorderRadius.vertical(top: Radius.circular(radius))
+                      : BorderRadius.zero,
+                  clipBehavior: active ? Clip.antiAlias : Clip.none,
                   child: Stack(
                     fit: StackFit.passthrough,
                     children: [
@@ -275,7 +280,9 @@ class _IosSheetScaleScopeState extends State<IosSheetScaleScope> {
                       Positioned.fill(
                         child: IgnorePointer(
                           child: ColoredBox(
-                            color: Colors.black.withValues(alpha: 0.14 * t),
+                            color: active
+                                ? Colors.black.withValues(alpha: 0.14 * t)
+                                : Colors.transparent,
                           ),
                         ),
                       ),
@@ -604,17 +611,18 @@ class _AnimatedPressScaleState extends State<AnimatedPressScale> {
         child: widget.child,
       ),
     );
-    if (widget.onTap != null) {
-      body = GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          if (widget.haptic) AppMotion.hapticSelection();
-          widget.onTap!();
-        },
-        child: body,
-      );
-    }
-    return body;
+    return GestureDetector(
+      behavior: widget.onTap != null
+          ? HitTestBehavior.opaque
+          : HitTestBehavior.translucent,
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              if (widget.haptic) AppMotion.hapticSelection();
+              widget.onTap!();
+            },
+      child: body,
+    );
   }
 }
 

@@ -77,6 +77,7 @@ class TagPill extends StatelessWidget {
             style: TextStyle(
               fontSize: fontSize,
               height: 1.15,
+              leadingDistribution: TextLeadingDistribution.even,
               fontWeight: FontWeight.w700,
               color: hue.withValues(alpha: .82),
             ),
@@ -87,6 +88,7 @@ class TagPill extends StatelessWidget {
             style: TextStyle(
               fontSize: fontSize,
               height: 1.15,
+              leadingDistribution: TextLeadingDistribution.even,
               fontWeight: FontWeight.w600,
               color: hue,
             ),

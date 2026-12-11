@@ -259,7 +259,13 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                   child: Text(lib.t('Any tag', 'Любой тег')),
                 ),
                 for (final t in existingTags)
-                  DropdownMenuItem(value: t, child: Text(t)),
+                  DropdownMenuItem(
+                    value: t,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 210),
+                      child: Text(t, overflow: TextOverflow.ellipsis),
+                    ),
+                  ),
                 DropdownMenuItem(
                   value: _createTagSentinel,
                   child: Text(
@@ -497,7 +503,13 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
           isDense: true,
           items: [
             for (final f in folders)
-              DropdownMenuItem(value: f.id, child: Text(f.name)),
+              DropdownMenuItem(
+                value: f.id,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(f.name, overflow: TextOverflow.ellipsis),
+                ),
+              ),
           ],
           onChanged: (v) {
             if (v != null) {
@@ -552,7 +564,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
         TextField(
           key: const ValueKey('smart-folder-name'),
           controller: _name,
-          autofocus: !widget.editing,
+          autofocus: !widget.editing && widget.initialName.trim().isEmpty,
           decoration: InputDecoration(
             labelText: lib.t('Folder name', 'Название папки'),
             border: const OutlineInputBorder(),

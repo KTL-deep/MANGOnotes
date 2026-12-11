@@ -2349,6 +2349,9 @@ class Library extends ChangeNotifier {
       }
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
+    } catch (e) {
+      lastSyncError = e.toString();
+      rethrow;
     } finally {
       client.close(force: true);
       syncing = false;
@@ -2359,6 +2362,10 @@ class Library extends ChangeNotifier {
       }
     }
   }
+
+  /// True when edits are queued for an upcoming background WebDAV sync.
+  bool get syncPending =>
+      (_editSyncTimer?.isActive ?? false) || _pendingEditSync;
 
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
@@ -2371,13 +2378,16 @@ class Library extends ChangeNotifier {
       await sync(webDavUrl, webDavUser, webDavPassword);
     } catch (e) {
       lastSyncError = e.toString();
+      notifyListeners();
     }
   }
 
   void _scheduleEditSync() {
     if (_applyingRemoteMerge || !webDavSyncOnEdit || !hasWebDavConfig) return;
+    final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
     _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
+    if (!wasPending) notifyListeners();
   }
 
   void autoSync(String endpoint, String user, String password) {
@@ -2387,6 +2397,7 @@ class Library extends ChangeNotifier {
         await sync(endpoint, user, password);
       } catch (e) {
         lastSyncError = e.toString();
+        notifyListeners();
       }
     });
   }

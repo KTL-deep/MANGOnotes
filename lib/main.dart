@@ -34,7 +34,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.2.8',
+  defaultValue: '1.2.9',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1594,52 +1594,83 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ],
           ),
           content: SizedBox(
-            width: 480,
+            width: 500,
+            height: 460,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final spec in kShortcutSpecs)
-                    if (!spec.isGlobal || Platform.isWindows)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                lib.t(spec.en, spec.ru),
-                                style: const TextStyle(fontSize: 13.5),
-                              ),
-                            ),
-                            OutlinedButton(
-                              key: ValueKey('shortcut-btn-${spec.id}'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: 7,
-                                ),
-                              ),
-                              onPressed: () async {
-                                final next = await _captureShortcutDialog(spec);
-                                if (next != null) {
-                                  await lib.setShortcut(spec.id, next);
-                                  setDlg(() {});
-                                }
-                              },
-                              child: Text(
-                                lib.shortcutFor(spec.id).toLowerCase() == 'off'
-                                    ? lib.t('Disabled', 'Отключено')
-                                    : lib.shortcutFor(spec.id),
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
+                  for (final group in [
+                    (
+                      ShortcutCategory.workspace,
+                      lib.t('General', 'Основные'),
+                    ),
+                    (
+                      ShortcutCategory.formatting,
+                      lib.t('Formatting', 'Форматирование'),
+                    ),
+                  ]) ...[
+                    Padding(
+                      padding: EdgeInsets.only(
+                        top: group.$1 == ShortcutCategory.workspace ? 0 : 14,
+                        bottom: 6,
+                      ),
+                      child: Text(
+                        group.$2,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: Theme.of(ctx).colorScheme.primary,
                         ),
                       ),
+                    ),
+                    for (final spec in kShortcutSpecs)
+                      if (spec.category == group.$1 &&
+                          (!spec.isGlobal || Platform.isWindows))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3.5),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  lib.t(spec.en, spec.ru),
+                                  style: const TextStyle(fontSize: 13.5),
+                                ),
+                              ),
+                              OutlinedButton(
+                                key: ValueKey('shortcut-btn-${spec.id}'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 7,
+                                  ),
+                                ),
+                                onPressed: () async {
+                                  final next = await _captureShortcutDialog(
+                                    spec,
+                                  );
+                                  if (next != null) {
+                                    await lib.setShortcut(spec.id, next);
+                                    setDlg(() {});
+                                  }
+                                },
+                                child: Text(
+                                  lib.shortcutFor(spec.id).toLowerCase() ==
+                                          'off'
+                                      ? lib.t('Disabled', 'Отключено')
+                                      : lib.shortcutFor(spec.id),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
                 ],
               ),
             ),
@@ -1966,6 +1997,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   )
                                 : const SizedBox.shrink(),
                           ),
+                          if (lib.hasWebDavConfig)
+                            _SyncStatusDot(
+                              key: const ValueKey('sync-status-dot-desktop'),
+                              lib: lib,
+                              onTap: () {
+                                AppMotion.hapticSelection();
+                                lib.syncSilent();
+                              },
+                              onLongPress: settings,
+                            ),
                           PopupMenuButton<String>(
                             key: const ValueKey('workspace-more-menu'),
                             tooltip: lib.t('More', 'Ещё'),
@@ -2340,6 +2381,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   const Spacer(),
+                  if (lib.hasWebDavConfig)
+                    _SyncStatusDot(
+                      key: const ValueKey('sync-status-dot-folders'),
+                      lib: lib,
+                      compact: false,
+                      onTap: () {
+                        AppMotion.hapticSelection();
+                        lib.syncSilent();
+                      },
+                      onLongPress: settings,
+                    ),
                   IconButton(
                     tooltip: lib.t('Settings', 'Настройки'),
                     onPressed: settings,
@@ -2427,7 +2479,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           PopupMenuButton<String>(
                             tooltip: lib.t('Create folder', 'Создать папку'),
                             icon: const Icon(Icons.more_horiz, size: 20),
-                            onSelected: (v) => newFolder(smart: v == 'smart'),
+                            onSelected: (v) =>
+                                guard(() => newFolder(smart: v == 'smart')),
                             itemBuilder: (_) => [
                               PopupMenuItem(
                                 value: 'folder',
@@ -2578,12 +2631,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     group([
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+                        padding: phone
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              )
+                            : const EdgeInsets.fromLTRB(10, 6, 10, 12),
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: Wrap(
                             alignment: WrapAlignment.start,
-                            runAlignment: WrapAlignment.start,
+                            runAlignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             spacing: 8,
                             runSpacing: 8,
                             children: [
@@ -2616,7 +2675,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               children: [
                 IconButton(
                   tooltip: lib.t('New folder', 'Новая папка'),
-                  onPressed: () => newFolder(),
+                  onPressed: () => guard(() => newFolder()),
                   icon: const Icon(Icons.create_new_folder_outlined),
                 ),
                 const Spacer(),
@@ -3256,6 +3315,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ),
                 const Spacer(),
+                if (phone && lib.hasWebDavConfig)
+                  _SyncStatusDot(
+                    key: const ValueKey('sync-status-dot-list'),
+                    lib: lib,
+                    compact: false,
+                    onTap: () {
+                      AppMotion.hapticSelection();
+                      lib.syncSilent();
+                    },
+                    onLongPress: settings,
+                  ),
                 AnimatedSwitcher(
                   duration: AppMotion.duration(context, AppMotion.normal),
                   transitionBuilder: (child, animation) => FadeTransition(
@@ -5881,4 +5951,206 @@ class _NoteDrag {
 class _FolderDrag {
   final String folderId;
   const _FolderDrag(this.folderId);
+}
+
+/// Compact color-coded status dot for WebDAV sync (green = synced, pulsing
+/// amber = syncing, steady amber = pending, red = error, muted = idle).
+/// Tapping triggers an immediate sync; long-pressing opens Settings.
+class _SyncStatusDot extends StatefulWidget {
+  final Library lib;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool compact;
+
+  const _SyncStatusDot({
+    super.key,
+    required this.lib,
+    required this.onTap,
+    this.onLongPress,
+    this.compact = true,
+  });
+
+  @override
+  State<_SyncStatusDot> createState() => _SyncStatusDotState();
+}
+
+class _SyncStatusDotState extends State<_SyncStatusDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    );
+    widget.lib.addListener(_onLibChange);
+  }
+
+  void _onLibChange() {
+    if (!mounted) return;
+    _syncAnimation();
+    setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SyncStatusDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lib != widget.lib) {
+      oldWidget.lib.removeListener(_onLibChange);
+      widget.lib.addListener(_onLibChange);
+    }
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    final shouldPulse =
+        widget.lib.syncing && !MediaQuery.disableAnimationsOf(context);
+    if (shouldPulse) {
+      if (!_pulseCtrl.isAnimating) {
+        _pulseCtrl.repeat();
+      }
+    } else if (_pulseCtrl.isAnimating || _pulseCtrl.value != 0.0) {
+      _pulseCtrl.stop();
+      _pulseCtrl.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.lib.removeListener(_onLibChange);
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatTime(int ms) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lib = widget.lib;
+    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final amber = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+    final green = dark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A);
+
+    final Color dotColor;
+    final String tip;
+    if (lib.syncing) {
+      dotColor = amber;
+      tip = lib.t('Syncing…', 'Синхронизация…');
+    } else if (lib.lastSyncError.isNotEmpty) {
+      dotColor = cs.error;
+      tip = lib.t(
+        'Sync error: ${lib.lastSyncError}\nTap to retry · Hold for Settings',
+        'Ошибка синхронизации: ${lib.lastSyncError}\nНажмите для повтора · Удерживайте для настроек',
+      );
+    } else if (lib.syncPending) {
+      dotColor = amber;
+      tip = lib.t(
+        'Pending sync… Tap to sync now',
+        'Ожидает синхронизации… Нажмите, чтобы синхронизировать',
+      );
+    } else if (lib.lastSyncedAt != null) {
+      dotColor = green;
+      final at = _formatTime(lib.lastSyncedAt!);
+      tip = lib.t(
+        'Synced at $at · Tap to sync now',
+        'Синхронизировано в $at · Нажмите для синхронизации',
+      );
+    } else {
+      dotColor = cs.onSurfaceVariant.withValues(alpha: 0.45);
+      tip = lib.t(
+        'WebDAV ready · Tap to sync',
+        'WebDAV настроен · Нажмите для синхронизации',
+      );
+    }
+
+    final size = widget.compact ? 30.0 : 36.0;
+    return Semantics(
+      button: true,
+      label: tip,
+      child: Tooltip(
+        message: tip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: AppRadii.brPill,
+            onTap: lib.syncing ? null : widget.onTap,
+            onLongPress: widget.onLongPress,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      AnimatedBuilder(
+                        animation: _pulseCtrl,
+                        builder: (context, _) {
+                          final v = _pulseCtrl.value;
+                          if (!lib.syncing || v <= 0.001) {
+                            return const SizedBox.shrink();
+                          }
+                          final scale = 1.0 + v * 1.15;
+                          final alpha = (1.0 - v) * 0.48;
+                          return Transform.scale(
+                            scale: scale,
+                            child: Container(
+                              width: 9,
+                              height: 9,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: dotColor.withValues(alpha: alpha),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      AnimatedContainer(
+                        duration: AppMotion.duration(context, AppMotion.fast),
+                        curve: AppMotion.enterCurve,
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: dotColor,
+                          boxShadow: [
+                            if (lib.syncing ||
+                                lib.lastSyncError.isNotEmpty ||
+                                lib.lastSyncedAt != null)
+                              BoxShadow(
+                                color: dotColor.withValues(
+                                  alpha: dark ? 0.42 : 0.28,
+                                ),
+                                blurRadius: 5,
+                                spreadRadius: 0.5,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'data/image_cache.dart';
+import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
 import 'editor/emoji_picker.dart';
@@ -3267,7 +3268,10 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                 ),
                 IconButton(
-                  tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
+                  tooltip: _shortcutTip(
+                    lib.t('Clear formatting', 'Сбросить форматирование'),
+                    'fmtClear',
+                  ),
                   onPressed: clearActiveFormatting,
                   icon: const Icon(AppIcons.clearFormat, size: 19),
                 ),
@@ -3352,24 +3356,27 @@ class NoteEditorState extends State<NoteEditor> {
                   (
                     AppIcons.bold,
                     'bold',
-                    lib.t('Bold (Ctrl+B)', 'Жирный (Ctrl+B)'),
+                    _shortcutTip(lib.t('Bold', 'Жирный'), 'fmtBold'),
                   ),
                   (
                     AppIcons.italic,
                     'italic',
-                    lib.t('Italic (Ctrl+I)', 'Курсив (Ctrl+I)'),
+                    _shortcutTip(lib.t('Italic', 'Курсив'), 'fmtItalic'),
                   ),
                   (
                     AppIcons.underline,
                     'underline',
-                    lib.t('Underline (Ctrl+U)', 'Подчёркивание (Ctrl+U)'),
+                    _shortcutTip(
+                      lib.t('Underline', 'Подчёркивание'),
+                      'fmtUnderline',
+                    ),
                   ),
                   (
                     AppIcons.strike,
                     'strike',
-                    lib.t(
-                      'Strikethrough (Ctrl+Shift+X)',
-                      'Зачёркнутый (Ctrl+Shift+X)',
+                    _shortcutTip(
+                      lib.t('Strikethrough', 'Зачёркнутый'),
+                      'fmtStrike',
                     ),
                   ),
                 ])
@@ -3392,7 +3399,10 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                 IconButton(
                   key: const ValueKey('btn-quote'),
-                  tooltip: lib.t("Block quote (Ctrl+')", "Цитата (Ctrl+')"),
+                  tooltip: _shortcutTip(
+                    lib.t('Block quote', 'Цитата'),
+                    'fmtQuote',
+                  ),
                   onPressed: toggleQuote,
                   icon: const Icon(AppIcons.quote, size: 20),
                   style: IconButton.styleFrom(
@@ -3406,9 +3416,9 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 IconButton(
                   key: const ValueKey('btn-divider'),
-                  tooltip: lib.t(
-                    'Divider line (Ctrl+L)',
-                    'Разделительная линия (Ctrl+L)',
+                  tooltip: _shortcutTip(
+                    lib.t('Divider line', 'Разделительная линия'),
+                    'fmtDivider',
                   ),
                   onPressed: () => add('divider'),
                   icon: const Icon(AppIcons.divider, size: 20),
@@ -4244,7 +4254,10 @@ class NoteEditorState extends State<NoteEditor> {
         );
       case 'format':
         return Tooltip(
-          message: lib.t('Formatting', 'Форматирование'),
+          message: _shortcutTip(
+            lib.t('Formatting', 'Форматирование'),
+            'fmtPanel',
+          ),
           child: AnimatedPressScale(
             haptic: true,
             child: AnimatedContainer(
@@ -4257,24 +4270,7 @@ class NoteEditorState extends State<NoteEditor> {
                 borderRadius: AppRadii.brPill,
               ),
               child: TextButton(
-                onPressed: () {
-                  final savedId = activeId;
-                  final savedSel = active?.selection;
-                  _ensureActiveTextBlock();
-                  setFormattingVisible(!showFormatting);
-                  // Keep focus, caret, and selection intact on BOTH desktop and mobile
-                  // when opening Aa so the user can keep typing right above the panel.
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    _restoreFocusAndSelection(savedId ?? activeId, savedSel);
-                    if (showFormatting) {
-                      Future.delayed(const Duration(milliseconds: 240), () {
-                        if (mounted && showFormatting) {
-                          _ensureActiveBlockVisible();
-                        }
-                      });
-                    }
-                  });
-                },
+                onPressed: _toggleFormattingPanelPreservingFocus,
                 style: TextButton.styleFrom(
                   foregroundColor: cs.primary,
                   padding: const EdgeInsets.symmetric(
@@ -4665,108 +4661,103 @@ class NoteEditorState extends State<NoteEditor> {
     );
   }
 
+  String _shortcutTip(String label, String shortcutId) {
+    final combo = lib.shortcutFor(shortcutId);
+    if (combo.isEmpty || combo.toLowerCase() == 'off') return label;
+    return '$label ($combo)';
+  }
+
+  void _toggleFormattingPanelPreservingFocus() {
+    final savedId = activeId;
+    final savedSel = active?.selection;
+    _ensureActiveTextBlock();
+    setFormattingVisible(!showFormatting);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _restoreFocusAndSelection(savedId ?? activeId, savedSel);
+      if (showFormatting) {
+        Future.delayed(const Duration(milliseconds: 240), () {
+          if (mounted && showFormatting) {
+            _ensureActiveBlockVisible();
+          }
+        });
+      }
+    });
+  }
+
+  void _toggleDefaultHighlight() {
+    final activeSet = active?.activeStyles() ?? const <String>{};
+    final existingHl = activeSet
+        .where((s) => s == 'highlight' || s.startsWith('hl:'))
+        .firstOrNull;
+    format(existingHl ?? 'hl:orange');
+  }
+
+  Map<ShortcutActivator, VoidCallback> _buildEditorShortcuts() {
+    final map = <ShortcutActivator, VoidCallback>{
+      const SingleActivator(
+        LogicalKeyboardKey.keyV,
+        control: true,
+        shift: true,
+      ): () => pasteWithMode('plain'),
+      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): undo,
+      const SingleActivator(LogicalKeyboardKey.keyY, control: true): redo,
+      const SingleActivator(
+        LogicalKeyboardKey.keyZ,
+        control: true,
+        shift: true,
+      ): redo,
+      const SingleActivator(
+        LogicalKeyboardKey.arrowUp,
+        control: true,
+        shift: true,
+      ): () => moveActiveBlock(-1),
+      const SingleActivator(
+        LogicalKeyboardKey.arrowDown,
+        control: true,
+        shift: true,
+      ): () => moveActiveBlock(1),
+      const SingleActivator(
+        LogicalKeyboardKey.keyA,
+        control: true,
+        shift: true,
+      ): attach,
+    };
+
+    void bind(String id, VoidCallback cb) {
+      final act = ShortcutCodec.parse(lib.shortcutFor(id));
+      if (act != null) map[act] = cb;
+    }
+
+    bind('fmtBold', () => format('bold'));
+    bind('fmtItalic', () => format('italic'));
+    bind('fmtUnderline', () => format('underline'));
+    bind('fmtStrike', () => format('strike'));
+    bind('fmtHighlight', _toggleDefaultHighlight);
+    bind('fmtHeading', () => format('heading'));
+    bind('fmtSubheading', () => format('subheading'));
+    bind('fmtBody', () => format('body'));
+    bind('fmtMono', () => format('mono'));
+    bind('fmtQuote', toggleQuote);
+    bind('fmtBulletList', () => listStyle('bullet'));
+    bind('fmtDashList', () => listStyle('dash'));
+    bind('fmtNumberList', () => listStyle('number'));
+    bind('fmtChecklist', convertTextToChecklist);
+    bind('fmtToggleCheck', toggleActiveCheckItem);
+    bind('fmtDivider', () => add('divider'));
+    bind('fmtLink', insertOrEditLink);
+    bind('fmtTable', () => add('table'));
+    bind('fmtClear', clearActiveFormatting);
+    bind('fmtPanel', _toggleFormattingPanelPreservingFocus);
+    return map;
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < 700;
     final sections = SectionTree.compute(note.blocks);
     return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
-            format('bold'),
-        const SingleActivator(LogicalKeyboardKey.keyI, control: true): () =>
-            format('italic'),
-        const SingleActivator(LogicalKeyboardKey.keyU, control: true): () =>
-            format('underline'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyX,
-          control: true,
-          shift: true,
-        ): () => format('strike'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyH,
-          control: true,
-          shift: true,
-        ): () => format('heading'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyJ,
-          control: true,
-          shift: true,
-        ): () => format('subheading'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyB,
-          control: true,
-          shift: true,
-        ): () => format('body'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyM,
-          control: true,
-          shift: true,
-        ): () => format('mono'),
-        const SingleActivator(LogicalKeyboardKey.quoteSingle, control: true):
-            toggleQuote,
-        const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
-            add('divider'),
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-            insertOrEditLink,
-        const SingleActivator(
-          LogicalKeyboardKey.keyV,
-          control: true,
-          shift: true,
-        ): () => pasteWithMode('plain'),
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): undo,
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true): redo,
-        const SingleActivator(
-          LogicalKeyboardKey.keyZ,
-          control: true,
-          shift: true,
-        ): redo,
-        const SingleActivator(
-          LogicalKeyboardKey.keyT,
-          control: true,
-          alt: true,
-        ): () => add('table'),
-        const SingleActivator(
-          LogicalKeyboardKey.digit7,
-          control: true,
-          shift: true,
-        ): () => listStyle('bullet'),
-        const SingleActivator(
-          LogicalKeyboardKey.digit8,
-          control: true,
-          shift: true,
-        ): () => listStyle('dash'),
-        const SingleActivator(
-          LogicalKeyboardKey.digit9,
-          control: true,
-          shift: true,
-        ): () => listStyle('number'),
-        const SingleActivator(
-          LogicalKeyboardKey.keyL,
-          control: true,
-          shift: true,
-        ): convertTextToChecklist,
-        const SingleActivator(
-          LogicalKeyboardKey.keyU,
-          control: true,
-          shift: true,
-        ): toggleActiveCheckItem,
-        const SingleActivator(
-          LogicalKeyboardKey.arrowUp,
-          control: true,
-          shift: true,
-        ): () => moveActiveBlock(-1),
-        const SingleActivator(
-          LogicalKeyboardKey.arrowDown,
-          control: true,
-          shift: true,
-        ): () => moveActiveBlock(1),
-        const SingleActivator(
-          LogicalKeyboardKey.keyA,
-          control: true,
-          shift: true,
-        ): attach,
-      },
+      bindings: _buildEditorShortcuts(),
       child: Column(
         children: [
           Row(

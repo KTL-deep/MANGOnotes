@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+enum ShortcutCategory { workspace, formatting }
+
 /// Descriptor for a user-configurable keyboard shortcut.
 class ShortcutSpec {
   final String id;
@@ -8,6 +10,7 @@ class ShortcutSpec {
   final String ru;
   final String defaultCombo;
   final bool isGlobal;
+  final ShortcutCategory category;
 
   const ShortcutSpec({
     required this.id,
@@ -15,6 +18,7 @@ class ShortcutSpec {
     required this.ru,
     required this.defaultCombo,
     this.isGlobal = false,
+    this.category = ShortcutCategory.workspace,
   });
 }
 
@@ -73,6 +77,147 @@ const List<ShortcutSpec> kShortcutSpecs = [
     en: 'Close window',
     ru: 'Закрыть окно',
     defaultCombo: 'Ctrl+W',
+  ),
+  // Formatting shortcuts
+  ShortcutSpec(
+    id: 'fmtBold',
+    en: 'Bold',
+    ru: 'Жирный',
+    defaultCombo: 'Ctrl+B',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtItalic',
+    en: 'Italic',
+    ru: 'Курсив',
+    defaultCombo: 'Ctrl+I',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtUnderline',
+    en: 'Underline',
+    ru: 'Подчёркнутый',
+    defaultCombo: 'Ctrl+U',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtStrike',
+    en: 'Strikethrough',
+    ru: 'Зачёркнутый',
+    defaultCombo: 'Ctrl+Shift+X',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtHighlight',
+    en: 'Highlight',
+    ru: 'Выделение цветом',
+    defaultCombo: 'Ctrl+Shift+E',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtHeading',
+    en: 'Heading',
+    ru: 'Заголовок',
+    defaultCombo: 'Ctrl+Shift+H',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtSubheading',
+    en: 'Subheading',
+    ru: 'Подзаголовок',
+    defaultCombo: 'Ctrl+Shift+J',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtBody',
+    en: 'Body text',
+    ru: 'Основной текст',
+    defaultCombo: 'Ctrl+Shift+B',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtMono',
+    en: 'Monospaced',
+    ru: 'Моноширинный',
+    defaultCombo: 'Ctrl+Shift+M',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtQuote',
+    en: 'Block quote',
+    ru: 'Цитата',
+    defaultCombo: "Ctrl+'",
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtBulletList',
+    en: 'Bullet list',
+    ru: 'Маркированный список',
+    defaultCombo: 'Ctrl+Shift+7',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtDashList',
+    en: 'Dash list',
+    ru: 'Список с тире',
+    defaultCombo: 'Ctrl+Shift+8',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtNumberList',
+    en: 'Numbered list',
+    ru: 'Нумерованный список',
+    defaultCombo: 'Ctrl+Shift+9',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtChecklist',
+    en: 'Checklist',
+    ru: 'Чек-лист',
+    defaultCombo: 'Ctrl+Shift+L',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtToggleCheck',
+    en: 'Toggle task done',
+    ru: 'Отметить задачу',
+    defaultCombo: 'Ctrl+Shift+U',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtDivider',
+    en: 'Divider line',
+    ru: 'Разделительная линия',
+    defaultCombo: 'Ctrl+L',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtLink',
+    en: 'Insert / edit link',
+    ru: 'Вставить / изменить ссылку',
+    defaultCombo: 'Ctrl+K',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtTable',
+    en: 'Insert table',
+    ru: 'Вставить таблицу',
+    defaultCombo: 'Ctrl+Alt+T',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtClear',
+    en: 'Clear formatting',
+    ru: 'Сбросить форматирование',
+    defaultCombo: 'Ctrl+Shift+Space',
+    category: ShortcutCategory.formatting,
+  ),
+  ShortcutSpec(
+    id: 'fmtPanel',
+    en: 'Formatting panel (Aa)',
+    ru: 'Панель форматирования (Aa)',
+    defaultCombo: 'Ctrl+Shift+P',
+    category: ShortcutCategory.formatting,
   ),
 ];
 
@@ -148,6 +293,59 @@ class ShortcutCodec {
     for (final e in _nameToKey.entries) e.value: e.key,
   };
 
+  /// Fallback physical-key mapping so shortcut capture works seamlessly even
+  /// when the user's OS keyboard layout is Russian/Cyrillic.
+  static final Map<PhysicalKeyboardKey, String> _physicalToName = {
+    PhysicalKeyboardKey.keyA: 'A',
+    PhysicalKeyboardKey.keyB: 'B',
+    PhysicalKeyboardKey.keyC: 'C',
+    PhysicalKeyboardKey.keyD: 'D',
+    PhysicalKeyboardKey.keyE: 'E',
+    PhysicalKeyboardKey.keyF: 'F',
+    PhysicalKeyboardKey.keyG: 'G',
+    PhysicalKeyboardKey.keyH: 'H',
+    PhysicalKeyboardKey.keyI: 'I',
+    PhysicalKeyboardKey.keyJ: 'J',
+    PhysicalKeyboardKey.keyK: 'K',
+    PhysicalKeyboardKey.keyL: 'L',
+    PhysicalKeyboardKey.keyM: 'M',
+    PhysicalKeyboardKey.keyN: 'N',
+    PhysicalKeyboardKey.keyO: 'O',
+    PhysicalKeyboardKey.keyP: 'P',
+    PhysicalKeyboardKey.keyQ: 'Q',
+    PhysicalKeyboardKey.keyR: 'R',
+    PhysicalKeyboardKey.keyS: 'S',
+    PhysicalKeyboardKey.keyT: 'T',
+    PhysicalKeyboardKey.keyU: 'U',
+    PhysicalKeyboardKey.keyV: 'V',
+    PhysicalKeyboardKey.keyW: 'W',
+    PhysicalKeyboardKey.keyX: 'X',
+    PhysicalKeyboardKey.keyY: 'Y',
+    PhysicalKeyboardKey.keyZ: 'Z',
+    PhysicalKeyboardKey.digit0: '0',
+    PhysicalKeyboardKey.digit1: '1',
+    PhysicalKeyboardKey.digit2: '2',
+    PhysicalKeyboardKey.digit3: '3',
+    PhysicalKeyboardKey.digit4: '4',
+    PhysicalKeyboardKey.digit5: '5',
+    PhysicalKeyboardKey.digit6: '6',
+    PhysicalKeyboardKey.digit7: '7',
+    PhysicalKeyboardKey.digit8: '8',
+    PhysicalKeyboardKey.digit9: '9',
+    PhysicalKeyboardKey.backslash: '\\',
+    PhysicalKeyboardKey.comma: ',',
+    PhysicalKeyboardKey.period: '.',
+    PhysicalKeyboardKey.slash: '/',
+    PhysicalKeyboardKey.minus: '-',
+    PhysicalKeyboardKey.equal: '=',
+    PhysicalKeyboardKey.bracketLeft: '[',
+    PhysicalKeyboardKey.bracketRight: ']',
+    PhysicalKeyboardKey.semicolon: ';',
+    PhysicalKeyboardKey.quote: "'",
+    PhysicalKeyboardKey.backquote: '`',
+    PhysicalKeyboardKey.space: 'Space',
+  };
+
   static bool isModifierKey(LogicalKeyboardKey key) =>
       key == LogicalKeyboardKey.control ||
       key == LogicalKeyboardKey.controlLeft ||
@@ -166,7 +364,7 @@ class ShortcutCodec {
     if (event is! KeyDownEvent) return null;
     final key = event.logicalKey;
     if (isModifierKey(key)) return null;
-    final name = _keyToName[key];
+    final name = _keyToName[key] ?? _physicalToName[event.physicalKey];
     if (name == null) return null;
     final ctrl = HardwareKeyboard.instance.isControlPressed;
     final alt = HardwareKeyboard.instance.isAltPressed;
