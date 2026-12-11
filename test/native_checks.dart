@@ -1361,8 +1361,7 @@ void main(List<String> args) async {
     );
     // Verify Done / hide_keyboard toolbar button is removed
     check(
-      find.byIcon(Icons.keyboard_hide_outlined).evaluate().isEmpty &&
-          !lib.toolbarItems.contains('hide_keyboard'),
+      find.byIcon(Icons.keyboard_hide_outlined).evaluate().isEmpty,
       'Toolbar has no Done (hide_keyboard) button; formatting toggles via Aa',
     );
     // Verify bilingual spellcheck does not flag correct Russian under en-US or correct English under ru-RU
@@ -1470,23 +1469,10 @@ void main(List<String> args) async {
     await lib.preference('accent', 'amber');
     await uiController.pump(const Duration(milliseconds: 120));
     await uiController.pump(const Duration(milliseconds: 300));
-    await uiController.tap(find.byTooltip('Customize toolbar'));
-    await uiController.pump(const Duration(milliseconds: 250));
     check(
-      find.text('Customize Toolbar').evaluate().isNotEmpty,
-      'Customize toolbar dialog opens from the editor toolbar',
+      find.byTooltip('Customize toolbar').evaluate().isEmpty,
+      'Editor toolbar does not expose customization',
     );
-    await screenshot('$path/../customize-toolbar.png');
-    await uiController.tap(find.text('Cancel').last);
-    await uiController.pump(const Duration(milliseconds: 200));
-    await lib.setToolbarItems([...Library.defaultToolbarIds, 'popout']);
-    await uiController.pump(const Duration(milliseconds: 200));
-    check(
-      lib.toolbarItems.contains('popout'),
-      'Customized toolbar order and visibility persist',
-    );
-    await lib.setToolbarItems(Library.defaultToolbarIds);
-    await uiController.pump(const Duration(milliseconds: 150));
     final winInfo = await Native.getWindowInfo();
     check(
       winInfo != null &&
@@ -2935,14 +2921,21 @@ tags: [работа, #план]
     final filesBeforePaste = linkHostNote.blocks
         .where((b) => b['type'] == 'file')
         .length;
-    final pastedImgOk = await s6Editor.pasteClipboardImage();
+    final pastedImgOk = await s6Editor.pasteClipboardAttachment();
     await uiController.pump(const Duration(milliseconds: 120));
+    final caretId = s6Editor.activeId;
+    final caretIndex = linkHostNote.blocks.indexWhere((b) => b['id'] == caretId);
     check(
       clipImgOk &&
           pastedImgOk &&
           linkHostNote.blocks.where((b) => b['type'] == 'file').length ==
-              filesBeforePaste + 1,
-      'Images paste directly from Windows clipboard into the note',
+              filesBeforePaste + 1 &&
+          caretId != null &&
+          caretIndex > 0 &&
+          linkHostNote.blocks[caretIndex - 1]['type'] == 'file' &&
+          s6Editor.focus(caretId).hasFocus &&
+          s6Editor.active?.selection == const TextSelection.collapsed(offset: 0),
+      'Pasting an image moves the caret to the paragraph immediately below it',
     );
     // Verify left sidebar tags are flush-left aligned & New Folder dialog offers Make Smart Folder
     final sidebarTagX = uiController

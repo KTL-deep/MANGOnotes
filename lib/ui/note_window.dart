@@ -7,7 +7,6 @@ import '../library.dart';
 import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
-import 'toolbar_config.dart';
 
 /// Dedicated secondary window showing a single note independently.
 class NoteWindowScreen extends StatefulWidget {
@@ -203,8 +202,6 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                               case 'pin':
                                 n.pinned = !n.pinned;
                                 lib.changed(n);
-                              case 'toolbar':
-                                await showCustomizeToolbarDialog(context, lib);
                               case 'fullscreen':
                                 await _toggleFullscreen();
                             }
@@ -226,21 +223,6 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                                     lib.t(
                                       n.pinned ? 'Unpin' : 'Pin note',
                                       n.pinned ? 'Открепить' : 'Закрепить',
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'toolbar',
-                              child: Row(
-                                children: [
-                                  const FolioIcon(FolioGlyph.sliders, size: 17),
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    lib.t(
-                                      'Customize toolbar',
-                                      'Настроить панель инструментов',
                                     ),
                                   ),
                                 ],
@@ -337,14 +319,6 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                                   lib.changed(n);
                                   _syncTitle();
                                 },
-                                isFullscreen: isFullscreen,
-                                onPin: () {
-                                  n.pinned = !n.pinned;
-                                  lib.changed(n);
-                                },
-                                onToggleFullscreen: _toggleFullscreen,
-                                onCustomizeToolbar: () =>
-                                    showCustomizeToolbarDialog(context, lib),
                               ),
                             ),
                 ),

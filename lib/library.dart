@@ -66,29 +66,6 @@ class AttachmentCatalogItem {
 class Library extends ChangeNotifier {
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
-  static const List<String> allToolbarIds = [
-    'table',
-    'format',
-    'checklist',
-    'attach',
-    'draw',
-    'undo',
-    'redo',
-    'pin',
-    'move',
-    'lock',
-    'duplicate',
-    'popout',
-    'fullscreen',
-  ];
-  static const List<String> defaultToolbarIds = [
-    'table',
-    'format',
-    'checklist',
-    'attach',
-    'draw',
-  ];
-
   final db = NoteDatabase();
   late AttachmentStore attachments;
   String dataDirectory = '';
@@ -120,7 +97,6 @@ class Library extends ChangeNotifier {
   String quickNoteHotkey = 'Ctrl+Alt+Q';
   Map<String, String> customShortcuts = {};
   List<String> customDictionary = [];
-  List<String> toolbarItems = List<String>.from(defaultToolbarIds);
   bool saving = false;
   bool saveFailed = false;
   final Set<String> _failedNoteIds = {};
@@ -390,7 +366,6 @@ class Library extends ChangeNotifier {
     quickNoteHotkey = await db.getSetting('quickNoteHotkey') ?? 'Ctrl+Alt+Q';
     _loadShortcuts(await db.getSetting('shortcuts'));
     _loadCustomDictionary(await db.getSetting('customDictionary'));
-    _loadToolbarSetting(await db.getSetting('toolbarItems'));
     webDavUrl = await db.getSetting('webDavUrl') ?? '';
     webDavUser = await db.getSetting('webDavUser') ?? '';
     webDavSyncOnStartup =
@@ -898,22 +873,6 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _loadToolbarSetting(String? raw) {
-    if (raw == null || raw.isEmpty) {
-      toolbarItems = List<String>.from(defaultToolbarIds);
-      return;
-    }
-    try {
-      final list = (jsonDecode(raw) as List)
-          .whereType<String>()
-          .where(allToolbarIds.contains)
-          .toList();
-      toolbarItems = list.isEmpty ? List<String>.from(defaultToolbarIds) : list;
-    } catch (_) {
-      toolbarItems = List<String>.from(defaultToolbarIds);
-    }
-  }
-
   void _loadViewSorts(String? raw) {
     viewSorts.clear();
     if (raw == null || raw.isEmpty) return;
@@ -993,7 +952,6 @@ class Library extends ChangeNotifier {
       sortAsc = (await db.getSetting('sortAsc') ?? '$sortAsc') == 'true';
       _loadViewSorts(await db.getSetting('viewSorts'));
       _loadViewGroups(await db.getSetting('viewGroups'));
-      _loadToolbarSetting(await db.getSetting('toolbarItems'));
       notifyListeners();
     } catch (_) {
       // Ignore transient cross-window reload errors.
@@ -1792,8 +1750,6 @@ class Library extends ChangeNotifier {
         quickNoteHotCorner = value;
       case 'quickNoteHotkey':
         quickNoteHotkey = value;
-      case 'toolbarItems':
-        _loadToolbarSetting(value);
     }
     await db.setting(key, value);
     if (const [
@@ -1802,17 +1758,10 @@ class Library extends ChangeNotifier {
       'accent',
       'sort',
       'sortAsc',
-      'toolbarItems',
     ].contains(key)) {
       await Native.notifyChanged();
     }
     notifyListeners();
-  }
-
-  Future<void> setToolbarItems(List<String> items) async {
-    final cleaned = items.where(allToolbarIds.contains).toList();
-    if (cleaned.isEmpty) return;
-    await preference('toolbarItems', jsonEncode(cleaned));
   }
 
   Future<void> resetLayout() async {

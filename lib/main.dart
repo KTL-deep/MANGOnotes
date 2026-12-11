@@ -29,12 +29,11 @@ import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
-import 'ui/toolbar_config.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.1',
+  defaultValue: '1.3.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2015,8 +2014,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   await Native.openQuickNote();
                                 case 'fullscreen':
                                   await toggleFullscreen();
-                                case 'toolbar':
-                                  await showCustomizeToolbarDialog(context, lib);
                                 case 'settings':
                                   await settings();
                               }
@@ -2059,21 +2056,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                         isFullscreen
                                             ? 'Выйти из полного экрана (F11)'
                                             : 'Полноэкранный режим (F11)',
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              PopupMenuItem(
-                                value: 'toolbar',
-                                child: Row(
-                                  children: [
-                                    const FolioIcon(FolioGlyph.sliders, size: 17),
-                                    const SizedBox(width: 10),
-                                    Text(
-                                      lib.t(
-                                        'Customize toolbar',
-                                        'Настроить панель инструментов',
                                       ),
                                     ),
                                   ],
@@ -4733,20 +4715,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     note: n,
                     lib: lib,
                     changed: () => lib.changed(n),
-                    isFullscreen: isFullscreen,
-                    onPin: () {
-                      n.pinned = !n.pinned;
-                      lib.changed(n);
-                    },
-                    onMove: () => move(n),
-                    onProtect: () => toggleProtection(n),
-                    onDuplicate: () => duplicateNote(n),
-                    onOpenInNewWindow:
-                        Platform.isWindows ? () => openInNewWindow(n) : null,
-                    onToggleFullscreen:
-                        Platform.isWindows ? toggleFullscreen : null,
-                    onCustomizeToolbar: () =>
-                        showCustomizeToolbarDialog(context, lib),
                     onNavigateToNote: (id, {sectionBlockId}) =>
                         navigateToNote(id, sectionBlockId: sectionBlockId),
                     onFormattingChanged: (open) {
@@ -5220,25 +5188,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 18),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.pop(context);
-                          showCustomizeToolbarDialog(this.context, lib);
-                        },
-                        icon: const FolioIcon(FolioGlyph.sliders, size: 16),
-                        label: Text(
-                          lib.t(
-                            'Customize toolbar',
-                            'Настроить панель инструментов',
-                          ),
-                        ),
-                      ),
-                      OutlinedButton.icon(
+                  if (Platform.isWindows) ...[
+                    const SizedBox(height: 18),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: OutlinedButton.icon(
                         onPressed: () async {
                           await lib.resetLayout();
                           update(() {});
@@ -5248,8 +5202,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           lib.t('Reset panel widths', 'Сбросить ширину панелей'),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -5925,7 +5879,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       await AppMotion.showStackedSheet<void>(
         context: context,
         maxHeightFactor: 0.90,
-        backgroundColor: Theme.of(context).colorScheme.surface,
         builder: (ctx) => StatefulBuilder(builder: buildBody),
       );
     } else {

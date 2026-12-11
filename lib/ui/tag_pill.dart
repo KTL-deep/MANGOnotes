@@ -78,7 +78,6 @@ class TagPill extends StatelessWidget {
                 TextSpan(
                   text: '#',
                   style: TextStyle(
-                    fontWeight: FontWeight.w700,
                     letterSpacing: 1.5,
                     color: hue.withValues(alpha: .82),
                   ),

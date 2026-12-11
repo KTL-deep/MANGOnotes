@@ -609,33 +609,17 @@ class NoteEditor extends StatefulWidget {
   final Note note;
   final Library lib;
   final VoidCallback changed;
-  final VoidCallback? onPin;
-  final VoidCallback? onMove;
-  final VoidCallback? onProtect;
-  final VoidCallback? onDuplicate;
-  final VoidCallback? onOpenInNewWindow;
-  final VoidCallback? onToggleFullscreen;
-  final VoidCallback? onCustomizeToolbar;
   final void Function(String noteId, {String? sectionBlockId})? onNavigateToNote;
   final ValueChanged<bool>? onFormattingChanged;
   final String? highlightSectionBlockId;
-  final bool isFullscreen;
   const NoteEditor({
     super.key,
     required this.note,
     required this.lib,
     required this.changed,
-    this.onPin,
-    this.onMove,
-    this.onProtect,
-    this.onDuplicate,
-    this.onOpenInNewWindow,
-    this.onToggleFullscreen,
-    this.onCustomizeToolbar,
     this.onNavigateToNote,
     this.onFormattingChanged,
     this.highlightSectionBlockId,
-    this.isFullscreen = false,
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -1585,34 +1569,70 @@ class NoteEditorState extends State<NoteEditor> {
     );
   }
 
-  /// Pastes an image (or optionally any file) directly from the Windows clipboard.
-  Future<bool> pasteClipboardImage({bool imageOnly = true}) async {
+  Future<bool> pasteClipboardAttachment() async {
     if (!Platform.isWindows) return false;
-    final file = await Native.readClipboardAttachment(imageOnly: imageOnly);
+    final file = await Native.readClipboardAttachment();
     if (file == null || !mounted) return false;
-    final insertIdx = activeId == null
-        ? note.blocks.length
-        : (note.blocks.indexWhere((b) => b['id'] == activeId) + 1)
-            .clamp(0, note.blocks.length);
+    final activeIndex = note.blocks.indexWhere((b) => b['id'] == activeId);
+    _insertAttachment(
+      file,
+      index: activeIndex < 0 ? note.blocks.length : activeIndex + 1,
+    );
+    return true;
+  }
+
+  void _insertAttachment(Map<String, dynamic> file, {required int index}) {
+    final after = index < note.blocks.length ? note.blocks[index] : null;
+    final reuseParagraph =
+        after != null &&
+        after['type'] == 'text' &&
+        (after['text'] as String? ?? '').isEmpty &&
+        after['list'] == null &&
+        after['quote'] != true &&
+        SectionTree.levelOf(after) == 99;
+    final paragraph = reuseParagraph
+        ? after
+        : <String, dynamic>{
+            'id': uid(),
+            'type': 'text',
+            'text': '',
+            'marks': <dynamic>[],
+          };
     setState(() {
-      note.blocks.insert(insertIdx, {
+      note.blocks.insert(index, {
         'id': uid(),
         'type': 'file',
         'name': file['name'],
         'data': file['data'],
       });
+      if (!reuseParagraph) note.blocks.insert(index + 1, paragraph);
+      for (var i = 0; i < index; i++) {
+        final block = note.blocks[i];
+        if (block['collapsed'] == true &&
+            SectionTree.sectionEnd(note.blocks, i) > index + 1) {
+          block['collapsed'] = false;
+        }
+      }
     });
     recordChange();
-    return true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !note.blocks.contains(paragraph)) return;
+      final id = paragraph['id'] as String;
+      active = controller(paragraph);
+      activeId = id;
+      active!.selection = const TextSelection.collapsed(offset: 0);
+      focus(id).requestFocus();
+      _ensureActiveBlockVisible();
+    });
   }
 
   Future<void> _smartPasteInBlock(Map<String, dynamic> b, MarkController c) async {
-    if (Platform.isWindows) {
-      final pastedImg = await pasteClipboardImage(imageOnly: true);
-      if (pastedImg) return;
-    }
     active = c;
     activeId = b['id'] as String;
+    if (Platform.isWindows) {
+      final pastedFile = await pasteClipboardAttachment();
+      if (pastedFile || !mounted) return;
+    }
     // If clipboard holds a standalone URL, insert it as a compact link pill (without showing raw URL text).
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = (clip?.text ?? '').trim();
@@ -1734,7 +1754,7 @@ class NoteEditorState extends State<NoteEditor> {
         final ctrl = HardwareKeyboard.instance.isControlPressed;
         final alt = HardwareKeyboard.instance.isAltPressed;
 
-        // Ctrl+V on Windows: paste image from clipboard if present, otherwise rich/plain text.
+        // Ctrl+V on Windows pastes clipboard attachments before trying text.
         if (Platform.isWindows &&
             (event.logicalKey == LogicalKeyboardKey.keyV ||
                 event.physicalKey == PhysicalKeyboardKey.keyV) &&
@@ -3164,7 +3184,7 @@ class NoteEditorState extends State<NoteEditor> {
   Future<void> attach() async {
     try {
       final file = await Native.pick();
-      if (file == null) return;
+      if (file == null || !mounted) return;
       final data = file['data'] as String;
       if (data.length > 35 * 1024 * 1024) {
         throw StateError(
@@ -3182,15 +3202,7 @@ class NoteEditorState extends State<NoteEditor> {
         );
         return;
       }
-      setState(
-        () => note.blocks.add({
-          'id': uid(),
-          'type': 'file',
-          'name': file['name'],
-          'data': data,
-        }),
-      );
-      recordChange();
+      _insertAttachment(file, index: note.blocks.length);
     } catch (e) {
       error(e);
     }
@@ -4244,143 +4256,41 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
-  Widget? _toolbarItem(String id) {
-    final cs = Theme.of(context).colorScheme;
-    switch (id) {
-      case 'table':
-        return tool(
-          AppIcons.table,
-          lib.t('Add table', 'Добавить таблицу'),
-          () => add('table'),
-        );
-      case 'format':
-        return Tooltip(
-          message: _shortcutTip(
-            lib.t('Formatting', 'Форматирование'),
-            'fmtPanel',
-          ),
-          child: AnimatedPressScale(
-            haptic: true,
-            child: AnimatedContainer(
-              duration: AppMotion.duration(context, AppMotion.fast),
-              curve: AppMotion.iosCurve,
-              decoration: BoxDecoration(
-                color: showFormatting
-                    ? cs.primary.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                borderRadius: AppRadii.brPill,
-              ),
-              child: TextButton(
-                onPressed: _toggleFormattingPanelPreservingFocus,
-                style: TextButton.styleFrom(
-                  foregroundColor: cs.primary,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(44, 36),
-                  shape: const StadiumBorder(),
-                ),
-                child: const Text(
-                  'Aa',
-                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
-                ),
-              ),
+  Widget _formattingButton(ColorScheme cs) => Tooltip(
+    message: _shortcutTip(
+      lib.t('Formatting', 'Форматирование'),
+      'fmtPanel',
+    ),
+    child: AnimatedPressScale(
+      haptic: true,
+      child: AnimatedContainer(
+        duration: AppMotion.duration(context, AppMotion.fast),
+        curve: AppMotion.iosCurve,
+        decoration: BoxDecoration(
+          color: showFormatting
+              ? cs.primary.withValues(alpha: 0.16)
+              : Colors.transparent,
+          borderRadius: AppRadii.brPill,
+        ),
+        child: TextButton(
+          onPressed: _toggleFormattingPanelPreservingFocus,
+          style: TextButton.styleFrom(
+            foregroundColor: cs.primary,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 6,
             ),
+            minimumSize: const Size(44, 36),
+            shape: const StadiumBorder(),
           ),
-        );
-      case 'checklist':
-        return tool(
-          AppIcons.checklist,
-          lib.t('Add checklist item', 'Добавить задачу'),
-          () => add('check'),
-        );
-      case 'attach':
-        return tool(
-          AppIcons.attachments,
-          lib.t('Attach a file', 'Прикрепить файл'),
-          attach,
-        );
-      case 'draw':
-        return tool(
-          AppIcons.draw,
-          lib.t('Draw', 'Рисовать'),
-          () => add('drawing'),
-        );
-      case 'undo':
-        return IconButton(
-          tooltip: lib.t('Undo', 'Отменить'),
-          onPressed: _history.length > 1 ? undo : null,
-          icon: const Icon(AppIcons.undo, size: 20),
-          style: IconButton.styleFrom(foregroundColor: cs.primary),
-        );
-      case 'redo':
-        return IconButton(
-          tooltip: lib.t('Redo', 'Повторить'),
-          onPressed: _future.isNotEmpty ? redo : null,
-          icon: const Icon(AppIcons.redo, size: 20),
-          style: IconButton.styleFrom(foregroundColor: cs.primary),
-        );
-      case 'pin':
-        if (widget.onPin == null) return null;
-        return tool(
-          note.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-          lib.t(
-            note.pinned ? 'Unpin' : 'Pin note',
-            note.pinned ? 'Открепить' : 'Закрепить',
+          child: const Text(
+            'Aa',
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
           ),
-          widget.onPin!,
-        );
-      case 'move':
-        if (widget.onMove == null) return null;
-        return tool(
-          Icons.drive_file_move_outline,
-          lib.t('Move to folder', 'Переместить в папку'),
-          widget.onMove!,
-        );
-      case 'lock':
-        if (widget.onProtect == null) return null;
-        return tool(
-          note.locked ? Icons.lock : Icons.lock_outline,
-          lib.t('Note protection', 'Защита заметки'),
-          widget.onProtect!,
-        );
-      case 'duplicate':
-        if (widget.onDuplicate == null || note.locked) return null;
-        return tool(
-          Icons.copy_outlined,
-          lib.t('Duplicate', 'Дублировать'),
-          widget.onDuplicate!,
-        );
-      case 'popout':
-        if (widget.onOpenInNewWindow == null) return null;
-        return IconButton(
-          tooltip: lib.t('Open in new window', 'Открыть в новом окне'),
-          onPressed: widget.onOpenInNewWindow,
-          icon: FolioIcon(FolioGlyph.popout, size: 19, color: cs.primary),
-        );
-      case 'fullscreen':
-        if (widget.onToggleFullscreen == null) return null;
-        return IconButton(
-          tooltip: lib.t(
-            widget.isFullscreen ? 'Exit fullscreen' : 'Fullscreen',
-            widget.isFullscreen
-                ? 'Выйти из полноэкранного режима'
-                : 'Полноэкранный режим',
-          ),
-          onPressed: widget.onToggleFullscreen,
-          icon: FolioIcon(
-            widget.isFullscreen
-                ? FolioGlyph.exitFullscreen
-                : FolioGlyph.fullscreen,
-            size: 18,
-            color: cs.primary,
-          ),
-        );
-      default:
-        return null;
-    }
-  }
+        ),
+      ),
+    ),
+  );
 
   Widget editingToolbar({required bool phone}) {
     final cs = Theme.of(context).colorScheme;
@@ -4388,8 +4298,23 @@ class NoteEditorState extends State<NoteEditor> {
     final keyboardOpen = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
     final floatingPill = phone && !keyboardOpen && !showFormatting;
     final items = <Widget>[
-      for (final id in lib.toolbarItems)
-        if (_toolbarItem(id) case final w?) w,
+      tool(
+        AppIcons.table,
+        lib.t('Add table', 'Добавить таблицу'),
+        () => add('table'),
+      ),
+      _formattingButton(cs),
+      tool(
+        AppIcons.checklist,
+        lib.t('Add checklist item', 'Добавить задачу'),
+        () => add('check'),
+      ),
+      tool(
+        AppIcons.attachments,
+        lib.t('Attach a file', 'Прикрепить файл'),
+        attach,
+      ),
+      tool(AppIcons.draw, lib.t('Draw', 'Рисовать'), () => add('drawing')),
     ];
     return FocusScope(
       canRequestFocus: false,
@@ -4485,7 +4410,7 @@ class NoteEditorState extends State<NoteEditor> {
                     case 'insert_link':
                       await insertOrEditLink();
                     case 'paste_image':
-                      await pasteClipboardImage(imageOnly: false);
+                      await pasteClipboardAttachment();
                   }
                 },
                 itemBuilder: (_) => [
@@ -4500,8 +4425,8 @@ class NoteEditorState extends State<NoteEditor> {
                       value: 'paste_image',
                       child: Text(
                         lib.t(
-                          'Paste image from clipboard (Ctrl+V)',
-                          'Вставить картинку из буфера (Ctrl+V)',
+                          'Paste file or image (Ctrl+V)',
+                          'Вставить файл или изображение (Ctrl+V)',
                         ),
                       ),
                     ),
@@ -4646,15 +4571,6 @@ class NoteEditorState extends State<NoteEditor> {
                   ],
                 ],
               ),
-              if (widget.onCustomizeToolbar != null)
-                IconButton(
-                  tooltip: lib.t(
-                    'Customize toolbar',
-                    'Настроить панель инструментов',
-                  ),
-                  onPressed: widget.onCustomizeToolbar,
-                  icon: const FolioIcon(FolioGlyph.sliders, size: 17),
-                ),
             ],
           ],
         ),
@@ -5251,72 +5167,63 @@ class NoteEditorState extends State<NoteEditor> {
                     color: cs.outlineVariant.withValues(alpha: .65),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(
-                      '#',
+                child: IntrinsicWidth(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minWidth: 88,
+                      maxWidth: 220,
+                    ),
+                    child: TextField(
+                      controller: _tagInput,
+                      onChanged: (v) {
+                        if (v.endsWith(' ') || v.endsWith(',')) {
+                          _commitTagInput(v);
+                        } else {
+                          final trimmed = v.trim();
+                          setState(() {
+                            _tagInputSuggestions = trimmed.isEmpty
+                                ? const []
+                                : TagUtils.suggestions(
+                                    lib.tags(),
+                                    trimmed,
+                                    exclude: note.tagSet,
+                                    limit: 6,
+                                  );
+                          });
+                        }
+                      },
+                      onSubmitted: _commitTagInput,
                       style: TextStyle(
                         fontSize: 13.5,
                         height: 1.2,
                         leadingDistribution: TextLeadingDistribution.even,
-                        fontWeight: FontWeight.w700,
-                        color: cs.primary,
+                        color: cs.onSurface,
+                      ),
+                      decoration: InputDecoration(
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        prefixText: '# ',
+                        prefixStyle: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.2,
+                          leadingDistribution: TextLeadingDistribution.even,
+                          fontWeight: FontWeight.w600,
+                          color: cs.primary,
+                        ),
+                        hintText: lib.t('Add tag', 'Добавить тег'),
+                        hintStyle: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.2,
+                          leadingDistribution: TextLeadingDistribution.even,
+                          color: cs.onSurfaceVariant.withValues(alpha: .75),
+                        ),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        isDense: true,
+                        contentPadding: EdgeInsets.zero,
                       ),
                     ),
-                    const SizedBox(width: 2),
-                    IntrinsicWidth(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          minWidth: 88,
-                          maxWidth: 220,
-                        ),
-                        child: TextField(
-                          controller: _tagInput,
-                          onChanged: (v) {
-                            if (v.endsWith(' ') || v.endsWith(',')) {
-                              _commitTagInput(v);
-                            } else {
-                              final trimmed = v.trim();
-                              setState(() {
-                                _tagInputSuggestions = trimmed.isEmpty
-                                    ? const []
-                                    : TagUtils.suggestions(
-                                        lib.tags(),
-                                        trimmed,
-                                        exclude: note.tagSet,
-                                        limit: 6,
-                                      );
-                              });
-                            }
-                          },
-                          onSubmitted: _commitTagInput,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            height: 1.2,
-                            leadingDistribution: TextLeadingDistribution.even,
-                            color: cs.onSurface,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: lib.t('Add tag', 'Добавить тег'),
-                            hintStyle: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.2,
-                              leadingDistribution: TextLeadingDistribution.even,
-                              color: cs.onSurfaceVariant.withValues(alpha: .75),
-                            ),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            isDense: true,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
               for (final tag in tagList)

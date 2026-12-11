@@ -60,7 +60,6 @@
 | Поддержка нескольких мониторов | `IMPLEMENTED` | `WindowStateStore.ClampToScreens()` (`Screen.AllScreens`), метаданные `monitorCount >= 1` проверены |
 | Контекстные меню | `TESTED` | `lib/main.dart` (`noteMenu` + правый клик по папкам в боковой панели) |
 | Подсказки (Tooltips) | `IMPLEMENTED` | `TooltipThemeData` и подсказки с горячими клавишами |
-| Настройка панели инструментов | `TESTED` | `lib/ui/toolbar_config.dart` (`CustomizeToolbarDialog`, перетаскивание порядка, вкл/выкл, сброс, сохранение) |
 | Клавиатурная навигация | `IMPLEMENTED` | `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+D`, `Ctrl+0`, `Ctrl+F`, `Ctrl+Shift+F`, `Ctrl+,`, `Ctrl+W`, `Ctrl+\`, `F11`, `F2`, `F6`, `Delete`, `↑`/`↓`, `Enter`, `Esc`, `Ctrl+Y`, `Ctrl+Alt+T`, `Ctrl+Shift+L`, `Ctrl+Shift+A` |
 
 ---
