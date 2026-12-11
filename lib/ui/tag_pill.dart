@@ -72,19 +72,20 @@ class TagPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            '#',
-            style: TextStyle(
-              fontSize: fontSize,
-              height: 1.15,
-              leadingDistribution: TextLeadingDistribution.even,
-              fontWeight: FontWeight.w700,
-              color: hue.withValues(alpha: .82),
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: '#',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.5,
+                    color: hue.withValues(alpha: .82),
+                  ),
+                ),
+                TextSpan(text: labelText),
+              ],
             ),
-          ),
-          const SizedBox(width: 1.5),
-          Text(
-            labelText,
             style: TextStyle(
               fontSize: fontSize,
               height: 1.15,

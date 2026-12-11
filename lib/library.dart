@@ -1863,6 +1863,41 @@ class Library extends ChangeNotifier {
     Set<String>? selectedTags,
     String? tagMatch,
   }) {
+    final result = _matchingNotes(
+      view,
+      query,
+      selectedTags: selectedTags,
+      tagMatch: tagMatch,
+    ).toList();
+
+    if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
+      result.sort((a, b) => (b.openedAt ?? 0).compareTo(a.openedAt ?? 0));
+      return result;
+    }
+
+    final cfg = effectiveSort(view);
+    result.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final cmp = switch (cfg.by) {
+        'title' => a.effectiveTitle.toLowerCase().compareTo(
+          b.effectiveTitle.toLowerCase(),
+        ),
+        'created' => a.created.compareTo(b.created),
+        _ => a.updated.compareTo(b.updated),
+      };
+      return cfg.asc ? cmp : -cmp;
+    });
+    return result;
+  }
+
+  int countForView(String view) => _matchingNotes(view, '').length;
+
+  Iterable<Note> _matchingNotes(
+    String view,
+    String query, {
+    Set<String>? selectedTags,
+    String? tagMatch,
+  }) {
     Folder? folder;
     for (final f in folders) {
       if (f.id == view) folder = f;
@@ -1878,7 +1913,7 @@ class Library extends ChangeNotifier {
               .toSet();
     final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
     final q = query.toLowerCase().trim();
-    final result = notes.where((n) {
+    return notes.where((n) {
       if (n.purged) return false;
       if (view == SystemFolders.deleted) return n.deleted != null;
       if (n.deleted != null) return false;
@@ -1925,26 +1960,7 @@ class Library extends ChangeNotifier {
                   q
                       .split(RegExp(r'\s+'))
                       .every((word) => n.plain.toLowerCase().contains(word))));
-    }).toList();
-
-    if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
-      result.sort((a, b) => (b.openedAt ?? 0).compareTo(a.openedAt ?? 0));
-      return result;
-    }
-
-    final cfg = effectiveSort(view);
-    result.sort((a, b) {
-      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-      final cmp = switch (cfg.by) {
-        'title' => a.effectiveTitle.toLowerCase().compareTo(
-          b.effectiveTitle.toLowerCase(),
-        ),
-        'created' => a.created.compareTo(b.created),
-        _ => a.updated.compareTo(b.updated),
-      };
-      return cfg.asc ? cmp : -cmp;
     });
-    return result;
   }
 
   Map<String, dynamic> bundle({bool includeProtected = false}) => {

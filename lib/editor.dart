@@ -5253,13 +5253,15 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
                   children: [
                     Text(
                       '#',
                       style: TextStyle(
                         fontSize: 13.5,
                         height: 1.2,
+                        leadingDistribution: TextLeadingDistribution.even,
                         fontWeight: FontWeight.w700,
                         color: cs.primary,
                       ),
@@ -5294,6 +5296,7 @@ class NoteEditorState extends State<NoteEditor> {
                           style: TextStyle(
                             fontSize: 13.5,
                             height: 1.2,
+                            leadingDistribution: TextLeadingDistribution.even,
                             color: cs.onSurface,
                           ),
                           decoration: InputDecoration(
@@ -5301,6 +5304,7 @@ class NoteEditorState extends State<NoteEditor> {
                             hintStyle: TextStyle(
                               fontSize: 13.5,
                               height: 1.2,
+                              leadingDistribution: TextLeadingDistribution.even,
                               color: cs.onSurfaceVariant.withValues(alpha: .75),
                             ),
                             border: InputBorder.none,
