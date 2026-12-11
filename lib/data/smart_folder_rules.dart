@@ -148,11 +148,16 @@ enum SmartMatchMode { all, any }
 /// Supported filter dimensions for smart folders.
 enum SmartConditionType {
   tag,
+  keyword,
+  titleContains,
   created,
   updated,
   folder,
   hasAttachments,
   attachmentType,
+  hasLinks,
+  hasTable,
+  hasDrawing,
   hasChecklist,
   checklistCompleted,
   checklistIncomplete,
@@ -296,13 +301,31 @@ class SmartCondition {
 
   static bool _isContentCondition(SmartConditionType t) => switch (t) {
     SmartConditionType.tag ||
+    SmartConditionType.keyword ||
+    SmartConditionType.titleContains ||
     SmartConditionType.hasAttachments ||
     SmartConditionType.attachmentType ||
+    SmartConditionType.hasLinks ||
+    SmartConditionType.hasTable ||
+    SmartConditionType.hasDrawing ||
     SmartConditionType.hasChecklist ||
     SmartConditionType.checklistCompleted ||
     SmartConditionType.checklistIncomplete => true,
     _ => false,
   };
+
+  static bool _matchesAnyKeyword(String haystack, String? rawQuery) {
+    final q = (rawQuery ?? '').trim();
+    if (q.isEmpty) return false;
+    final lower = haystack.toLowerCase();
+    final terms = q
+        .split(RegExp(r'[,;\n]+'))
+        .map((s) => s.trim().toLowerCase())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (terms.isEmpty) return false;
+    return terms.any((term) => lower.contains(term));
+  }
 
   bool _matchesPositive(
     Note n,
@@ -312,9 +335,15 @@ class SmartCondition {
     switch (type) {
       case SmartConditionType.tag:
         final v = (value ?? '*').trim().toLowerCase();
-        if (v.isEmpty || v == '*') return n.tagSet.isNotEmpty;
+        if (v == '*') return n.tagSet.isNotEmpty;
+        if (v.isEmpty) return false;
         final norm = TagUtils.normalize(v);
         return norm.isNotEmpty && n.tagSet.contains(norm);
+      case SmartConditionType.keyword:
+        final corpus = '${n.effectiveTitle}\n${n.plain}\n${n.tags}';
+        return _matchesAnyKeyword(corpus, value);
+      case SmartConditionType.titleContains:
+        return _matchesAnyKeyword(n.effectiveTitle, value);
       case SmartConditionType.created:
         return (date ?? const SmartDateFilter()).matches(n.created, now);
       case SmartConditionType.updated:
@@ -332,6 +361,20 @@ class SmartCondition {
       case SmartConditionType.attachmentType:
         final cat = (value ?? 'image').toLowerCase();
         return n.blocks.any((b) => SmartFolderRule.attachmentCategory(b) == cat);
+      case SmartConditionType.hasLinks:
+        return n.blocks.any((b) {
+          if (b['type'] == 'link') return true;
+          if (SmartFolderRule.attachmentCategory(b) == 'link') return true;
+          final marks = b['marks'] as List? ?? const [];
+          return marks.any((m) {
+            final s = (m is Map ? m['s'] : null)?.toString() ?? '';
+            return s.startsWith('link:') || s.startsWith('note:');
+          });
+        });
+      case SmartConditionType.hasTable:
+        return n.blocks.any((b) => b['type'] == 'table');
+      case SmartConditionType.hasDrawing:
+        return n.blocks.any((b) => b['type'] == 'drawing');
       case SmartConditionType.hasChecklist:
         return n.blocks.any((b) => b['type'] == 'check');
       case SmartConditionType.checklistCompleted:

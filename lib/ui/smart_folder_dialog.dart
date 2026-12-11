@@ -79,9 +79,12 @@ class _SmartFolderDialog extends StatefulWidget {
 }
 
 class _SmartFolderDialogState extends State<_SmartFolderDialog> {
+  static const String _createTagSentinel = '__create_tag__';
+
   late final TextEditingController _name;
   late SmartMatchMode _match;
   late List<SmartCondition> _conditions;
+  final Set<int> _creatingTagRows = {};
   int _tagSyncRev = 0;
 
   Library get lib => widget.lib;
@@ -127,11 +130,19 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
 
   String _typeLabel(SmartConditionType t) => switch (t) {
     SmartConditionType.tag => lib.t('Tags', 'Теги'),
+    SmartConditionType.keyword => lib.t('Keywords (text)', 'Ключевые слова'),
+    SmartConditionType.titleContains => lib.t(
+      'Title contains',
+      'Заголовок содержит',
+    ),
     SmartConditionType.created => lib.t('Date created', 'Дата создания'),
     SmartConditionType.updated => lib.t('Date edited', 'Дата изменения'),
     SmartConditionType.folder => lib.t('Source folder', 'Исходная папка'),
     SmartConditionType.hasAttachments => lib.t('Attachments', 'Наличие вложений'),
     SmartConditionType.attachmentType => lib.t('Attachment type', 'Тип вложений'),
+    SmartConditionType.hasLinks => lib.t('Links', 'Ссылки'),
+    SmartConditionType.hasTable => lib.t('Tables', 'Таблицы'),
+    SmartConditionType.hasDrawing => lib.t('Drawings', 'Рисунки'),
     SmartConditionType.hasChecklist => lib.t('Checklists', 'Наличие чек-листов'),
     SmartConditionType.checklistCompleted => lib.t(
       'Completed tasks',
@@ -150,6 +161,11 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
     SmartConditionType.tag => SmartCondition(
       type: t,
       value: lib.tags().isNotEmpty ? lib.tags().first : '*',
+    ),
+    SmartConditionType.keyword ||
+    SmartConditionType.titleContains => SmartCondition(
+      type: t,
+      value: '',
     ),
     SmartConditionType.created || SmartConditionType.updated => SmartCondition(
       type: t,
@@ -215,63 +231,115 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
   Widget _valueEditor(int index, SmartCondition c) {
     switch (c.type) {
       case SmartConditionType.tag:
-        final tags = lib.tags();
-        final current = c.value ?? '*';
-        final choices = <String>['*', ...tags];
-        if (!choices.contains(current) && current.isNotEmpty) {
-          choices.add(current);
-        }
+        final cs = Theme.of(context).colorScheme;
+        final existingTags = lib.tags();
+        final current = (c.value ?? '*').trim();
+        final isNewTagMode =
+            _creatingTagRows.contains(index) ||
+            (current != '*' &&
+                current.isNotEmpty &&
+                !existingTags.contains(current)) ||
+            current.isEmpty;
+        final dropdownValue = isNewTagMode
+            ? _createTagSentinel
+            : (current == '*' || existingTags.contains(current)
+                  ? current
+                  : '*');
         return Wrap(
           spacing: 6,
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             DropdownButton<String>(
-              value: choices.contains(current) ? current : '*',
+              value: dropdownValue,
               isDense: true,
               items: [
                 DropdownMenuItem(
                   value: '*',
                   child: Text(lib.t('Any tag', 'Любой тег')),
                 ),
-                for (final t in choices.where((x) => x != '*'))
+                for (final t in existingTags)
                   DropdownMenuItem(value: t, child: Text(t)),
+                DropdownMenuItem(
+                  value: _createTagSentinel,
+                  child: Text(
+                    lib.t('+ Create tag…', '+ Создать тег…'),
+                    style: TextStyle(
+                      color: cs.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ],
               onChanged: (v) {
-                if (v != null) {
-                  setState(() {
+                if (v == null) return;
+                setState(() {
+                  if (v == _createTagSentinel) {
+                    _creatingTagRows.add(index);
+                    final nextVal =
+                        (current == '*' || existingTags.contains(current))
+                        ? ''
+                        : current;
+                    _conditions[index] = c.copyWith(value: nextVal);
+                    _tagSyncRev++;
+                  } else {
+                    _creatingTagRows.remove(index);
                     _conditions[index] = c.copyWith(value: v);
                     _tagSyncRev++;
-                  });
-                }
+                  }
+                });
               },
             ),
-            SizedBox(
-              width: 118,
-              child: TextFormField(
-                key: ValueKey('sf-tag-input-$index-$_tagSyncRev'),
-                initialValue: current == '*' ? '' : current,
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: '#tag',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  border: const OutlineInputBorder(),
-                ),
-                onChanged: (v) {
-                  final norm = v.trim().isEmpty ? '*' : TagUtils.normalize(v);
-                  setState(
-                    () => _conditions[index] = c.copyWith(
-                      value: norm.isEmpty ? '*' : norm,
+            if (isNewTagMode)
+              SizedBox(
+                width: 138,
+                child: TextFormField(
+                  key: ValueKey('sf-tag-input-$index-$_tagSyncRev'),
+                  initialValue: current == '*' ? '' : current,
+                  autofocus: current.isEmpty,
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: lib.t('#new_tag', '#новый_тег'),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
                     ),
-                  );
-                },
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final norm = v.trim().isEmpty ? '' : TagUtils.normalize(v);
+                    setState(
+                      () => _conditions[index] = c.copyWith(value: norm),
+                    );
+                  },
+                ),
               ),
-            ),
           ],
+        );
+      case SmartConditionType.keyword:
+      case SmartConditionType.titleContains:
+        return SizedBox(
+          width: 210,
+          child: TextFormField(
+            key: ValueKey('sf-kw-input-$index-${c.type.name}-$_tagSyncRev'),
+            initialValue: c.value ?? '',
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: c.type == SmartConditionType.titleContains
+                  ? lib.t('words in title…', 'слова в заголовке…')
+                  : lib.t('word1, word2…', 'слово1, слово2…'),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 6,
+              ),
+              border: const OutlineInputBorder(),
+            ),
+            onChanged: (v) {
+              setState(() => _conditions[index] = c.copyWith(value: v));
+            },
+          ),
         );
       case SmartConditionType.created:
       case SmartConditionType.updated:
@@ -566,7 +634,9 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                     onChanged: (t) {
                       if (t != null) {
                         setState(() {
+                          _creatingTagRows.remove(i);
                           _conditions[i] = _defaultForType(t);
+                          _tagSyncRev++;
                         });
                       }
                     },
@@ -601,7 +671,18 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                     IconButton(
                       tooltip: lib.t('Remove condition', 'Удалить условие'),
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() => _conditions.removeAt(i)),
+                      onPressed: () => setState(() {
+                        _conditions.removeAt(i);
+                        final shifted = <int>{};
+                        for (final r in _creatingTagRows) {
+                          if (r < i) shifted.add(r);
+                          if (r > i) shifted.add(r - 1);
+                        }
+                        _creatingTagRows
+                          ..clear()
+                          ..addAll(shifted);
+                        _tagSyncRev++;
+                      }),
                       icon: const Icon(Icons.close, size: 17),
                     ),
                 ],
@@ -614,7 +695,10 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
             key: const ValueKey('sf-add-condition'),
             onPressed: () => setState(
               () => _conditions.add(
-                const SmartCondition(type: SmartConditionType.pinned),
+                const SmartCondition(
+                  type: SmartConditionType.keyword,
+                  value: '',
+                ),
               ),
             ),
             icon: const Icon(Icons.add, size: 18),

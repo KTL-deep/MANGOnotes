@@ -1562,6 +1562,95 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _showShortcutsDialog() async {
+    await AppMotion.showDialogAnimated<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          key: const ValueKey('shortcuts-dialog'),
+          backgroundColor: Theme.of(ctx).colorScheme.surface,
+          surfaceTintColor: Colors.transparent,
+          title: Row(
+            children: [
+              const Icon(Icons.keyboard_rounded, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(lib.t('Keyboard shortcuts', 'Горячие клавиши')),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await lib.resetShortcuts();
+                  setDlg(() {});
+                },
+                child: Text(
+                  lib.t('Reset defaults', 'Сбросить'),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final spec in kShortcutSpecs)
+                    if (!spec.isGlobal || Platform.isWindows)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                lib.t(spec.en, spec.ru),
+                                style: const TextStyle(fontSize: 13.5),
+                              ),
+                            ),
+                            OutlinedButton(
+                              key: ValueKey('shortcut-btn-${spec.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 7,
+                                ),
+                              ),
+                              onPressed: () async {
+                                final next = await _captureShortcutDialog(spec);
+                                if (next != null) {
+                                  await lib.setShortcut(spec.id, next);
+                                  setDlg(() {});
+                                }
+                              },
+                              child: Text(
+                                lib.shortcutFor(spec.id).toLowerCase() == 'off'
+                                    ? lib.t('Disabled', 'Отключено')
+                                    : lib.shortcutFor(spec.id),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(lib.t('Done', 'Готово')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<String?> _captureShortcutDialog(ShortcutSpec spec) async {
     String? captured;
     String? conflictLabel;
@@ -1872,15 +1961,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     ),
                                   )
                                 : const SizedBox.shrink(),
-                          ),
-                          IconButton(
-                            tooltip: lib.t('New note', 'Новая заметка'),
-                            onPressed: newNote,
-                            icon: FolioIcon(
-                              FolioGlyph.compose,
-                              size: 20,
-                              color: cs.primary,
-                            ),
                           ),
                           PopupMenuButton<String>(
                             key: const ValueKey('workspace-more-menu'),
@@ -2549,7 +2629,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   child: IconButton(
                     tooltip: lib.t('New note', 'Новая заметка'),
                     onPressed: newNote,
-                    icon: const Icon(Icons.edit_square, size: 26),
+                    icon: FolioIcon(
+                      FolioGlyph.compose,
+                      size: 22,
+                      color: cs.primary,
+                    ),
                   ),
                 ),
               ],
@@ -3040,6 +3124,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget noteList() {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final currentFolder = lib.folders
+        .where((f) => f.id == view && !f.removed)
+        .firstOrNull;
+    final parentFolder = currentFolder?.parent != null
+        ? lib.folders
+              .where((f) => f.id == currentFolder!.parent && !f.removed)
+              .firstOrNull
+        : null;
+    final qLower = query.trim().toLowerCase();
+    final subFolders = (currentFolder != null &&
+            currentFolder.rule == null &&
+            currentFolder.id != SystemFolders.notes)
+        ? lib
+              .childFolders(currentFolder.id)
+              .where(
+                (f) => qLower.isEmpty || f.name.toLowerCase().contains(qLower),
+              )
+              .toList()
+        : const <Folder>[];
+    final hasSubfolders = subFolders.isNotEmpty;
     final notes = lib.visible(
       view,
       query,
@@ -3120,7 +3224,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             padding: const EdgeInsets.fromLTRB(8, 8, 12, 0),
             child: Row(
               children: [
-                if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
+                if (parentFolder != null)
+                  TextButton.icon(
+                    key: const ValueKey('parent-folder-back'),
+                    onPressed: () {
+                      AppMotion.hapticSelection();
+                      choose(parentFolder.id);
+                    },
+                    icon: const Icon(AppIcons.back, size: 24),
+                    label: Text(
+                      parentFolder.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: phone ? 17 : 14.5),
+                    ),
+                  )
+                else if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
                   TextButton.icon(
                     onPressed: () => setState(() {
                       _mobileSwipeDir = -1;
@@ -3401,18 +3520,67 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 22),
-          if (view == 'deleted')
+          if (view == SystemFolders.deleted)
             Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                lib.t(
-                  'Notes are kept here for 30 days.',
-                  'Заметки хранятся здесь 30 дней.',
-                ),
+              padding: const EdgeInsets.fromLTRB(18, 0, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      lib.t(
+                        'Notes are kept here for 30 days.',
+                        'Заметки хранятся здесь 30 дней.',
+                      ),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (notes.isNotEmpty)
+                    TextButton.icon(
+                      key: const ValueKey('trash-delete-all'),
+                      onPressed: () => guard(() async {
+                        if (await confirm(
+                          lib.t(
+                            'Delete all notes forever?',
+                            'Удалить все заметки навсегда?',
+                          ),
+                          lib.t(
+                            'All notes in Recently Deleted will be permanently removed and cannot be recovered.',
+                            'Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
+                          ),
+                        )) {
+                          await lib.bulkPurge(notes);
+                          if (mounted) {
+                            setState(() {
+                              if (selected != null &&
+                                  selected!.deleted != null) {
+                                selected = null;
+                              }
+                            });
+                            clearMultiSelection();
+                          }
+                        }
+                      }),
+                      icon: Icon(
+                        AppIcons.trashForever,
+                        size: 17,
+                        color: cs.error,
+                      ),
+                      label: Text(
+                        lib.t('Delete All', 'Удалить всё'),
+                        style: TextStyle(
+                          color: cs.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           Expanded(
-            child: notes.isEmpty
+            child: notes.isEmpty && !hasSubfolders
                 ? Center(
                     child: Text(
                       lib.t(
@@ -3429,8 +3597,130 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 : ListView.builder(
                     physics: AppMotion.scrollPhysics(context),
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    itemCount: notes.length,
-                    itemBuilder: (context, index) {
+                    itemCount: notes.length + (hasSubfolders ? 1 : 0),
+                    itemBuilder: (context, rawIndex) {
+                      if (hasSubfolders && rawIndex == 0) {
+                        return Padding(
+                          key: const ValueKey('subfolders-section'),
+                          padding: const EdgeInsets.only(bottom: 18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(2, 0, 0, 10),
+                                child: Text(
+                                  lib.t('Folders', 'Папки'),
+                                  style: const TextStyle(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                decoration: BoxDecoration(
+                                  color: phone
+                                      ? cs.surface
+                                      : cs.surfaceContainerLow,
+                                  borderRadius: AppRadii.brLg,
+                                  border: Border.all(
+                                    color: cs.outlineVariant.withValues(
+                                      alpha: .4,
+                                    ),
+                                  ),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    for (int i = 0; i < subFolders.length; i++)
+                                      () {
+                                        final sf = subFolders[i];
+                                        final sfCount =
+                                            lib.visible(sf.id, '').length;
+                                        return Material(
+                                          color: Colors.transparent,
+                                          child: InkWell(
+                                            key: ValueKey('subfolder-${sf.id}'),
+                                            onTap: () {
+                                              AppMotion.hapticSelection();
+                                              choose(sf.id);
+                                            },
+                                            onLongPress: () {
+                                              AppMotion.hapticImpact();
+                                              _showFolderBottomSheet(sf);
+                                            },
+                                            child: Container(
+                                              padding: EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                                vertical: phone ? 14 : 11,
+                                              ),
+                                              decoration: i <
+                                                      subFolders.length - 1
+                                                  ? BoxDecoration(
+                                                      border: Border(
+                                                        bottom: BorderSide(
+                                                          color: cs
+                                                              .outlineVariant
+                                                              .withValues(
+                                                                alpha: .4,
+                                                              ),
+                                                          width: .5,
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : null,
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    sf.rule != null
+                                                        ? AppIcons.smartFolder
+                                                        : AppIcons.folder,
+                                                    size: phone ? 22 : 19,
+                                                    color: cs.primary,
+                                                  ),
+                                                  const SizedBox(width: 12),
+                                                  Expanded(
+                                                    child: Text(
+                                                      sf.name,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize:
+                                                            phone ? 17 : 15,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    '$sfCount',
+                                                    style: TextStyle(
+                                                      fontSize: phone ? 16 : 13,
+                                                      color:
+                                                          cs.onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Icon(
+                                                    AppIcons.forward,
+                                                    size: 19,
+                                                    color: cs.outlineVariant,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                      final index = hasSubfolders ? rawIndex - 1 : rawIndex;
                       final n = notes[index];
                       final group = noteGroupLabel(n, groupMode);
                       final showGroupHeaders = groupMode != 'none';
@@ -3700,19 +3990,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           style: const TextStyle(fontSize: 13),
                         ),
                       ),
-                      AnimatedPressScale(
-                        haptic: true,
-                        child: IconButton(
-                          tooltip: lib.t('New note', 'Новая заметка'),
-                          onPressed: newNote,
-                          icon: Icon(
-                            Icons.edit_square,
-                            color: cs.primary,
-                            size: 26,
+                      if (view == SystemFolders.deleted)
+                        const SizedBox(width: 48)
+                      else ...[
+                        AnimatedPressScale(
+                          haptic: true,
+                          child: IconButton(
+                            tooltip: lib.t('New note', 'Новая заметка'),
+                            onPressed: newNote,
+                            icon: FolioIcon(
+                              FolioGlyph.compose,
+                              size: 22,
+                              color: cs.primary,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
+                        const SizedBox(width: 8),
+                      ],
                     ],
                   ),
             ),
@@ -5010,71 +5304,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       }
                     },
                   ),
-                  const SizedBox(height: 17),
-                  const Divider(),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          lib.t('Keyboard shortcuts', 'Горячие клавиши'),
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                  if (!Platform.isAndroid) ...[
+                    const SizedBox(height: 17),
+                    const Divider(),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('open-shortcuts-dialog'),
+                        onPressed: () => _showShortcutsDialog(),
+                        icon: const Icon(Icons.keyboard_rounded, size: 18),
+                        label: Text(
+                          lib.t(
+                            'Keyboard shortcuts…',
+                            'Настройка горячих клавиш…',
+                          ),
                         ),
                       ),
-                      TextButton(
-                        onPressed: () async {
-                          await lib.resetShortcuts();
-                          update(() {});
-                        },
-                        child: Text(
-                          lib.t('Reset defaults', 'Сбросить'),
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  for (final spec in kShortcutSpecs)
-                    if (!spec.isGlobal || Platform.isWindows)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                lib.t(spec.en, spec.ru),
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                            ),
-                            OutlinedButton(
-                              key: ValueKey('shortcut-btn-${spec.id}'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                              ),
-                              onPressed: () async {
-                                final next = await _captureShortcutDialog(spec);
-                                if (next != null) {
-                                  await lib.setShortcut(spec.id, next);
-                                  update(() {});
-                                }
-                              },
-                              child: Text(
-                                lib.shortcutFor(spec.id).toLowerCase() == 'off'
-                                    ? lib.t('Disabled', 'Отключено')
-                                    : lib.shortcutFor(spec.id),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    ),
+                  ],
                   const SizedBox(height: 17),
                   const Divider(),
                   const SizedBox(height: 12),
@@ -5310,18 +5558,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     password.text,
                                   );
                                   if (mounted) setState(() => selected = null);
-                                  if (context.mounted)
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        duration: const Duration(seconds: 2),
-                                        content: Text(
-                                          lib.t(
-                                            'Library synchronized',
-                                            'Библиотека синхронизирована',
-                                          ),
-                                        ),
-                                      ),
-                                    );
                                 } catch (e) {
                                   error(e);
                                 }

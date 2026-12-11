@@ -13,6 +13,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        TaskbarIdentity.SetProcessAppId();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -358,7 +359,14 @@ internal sealed class FlutterWindow : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        TaskbarIdentity.ApplyWindowProperties(Handle);
         ApplyWindowCorners(rounded: !isFullscreen);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        TaskbarIdentity.ClearWindowProperties(Handle);
+        base.OnHandleDestroyed(e);
     }
 
     public void SendHostEvent(string payload)
@@ -862,4 +870,131 @@ internal static class Engine
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("shell32.dll")] internal static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+}
+
+/// Pins taskbar relaunch identity directly to MANGOnotes.exe (and its icon)
+/// instead of the embedded runtime\dotnet.exe child host.
+internal static class TaskbarIdentity
+{
+    internal const string AppUserModelId = "MANGOnotes.App";
+    static readonly Guid AppUserModelFmtId = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+    static readonly Guid IidPropertyStore = new("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+
+    static readonly PropertyKey PkeyRelaunchCommand = new() { fmtid = AppUserModelFmtId, pid = 2 };
+    static readonly PropertyKey PkeyRelaunchIcon = new() { fmtid = AppUserModelFmtId, pid = 3 };
+    static readonly PropertyKey PkeyRelaunchDisplayName = new() { fmtid = AppUserModelFmtId, pid = 4 };
+    static readonly PropertyKey PkeyAppUserModelId = new() { fmtid = AppUserModelFmtId, pid = 5 };
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropertyKey
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct PropVariant
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(2)] public ushort wReserved1;
+        [FieldOffset(4)] public ushort wReserved2;
+        [FieldOffset(6)] public ushort wReserved3;
+        [FieldOffset(8)] public IntPtr pwszVal;
+        [FieldOffset(16)] public IntPtr pad;
+    }
+
+    [ComImport]
+    [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint cProps);
+        [PreserveSig] int GetAt(uint iProp, out PropertyKey pkey);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant pv);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant pv);
+        [PreserveSig] int Commit();
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+    [DllImport("shell32.dll")]
+    static extern int SHGetPropertyStoreForWindow(
+        IntPtr hwnd,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IPropertyStore? propertyStore);
+
+    [DllImport("ole32.dll")]
+    static extern int PropVariantClear(ref PropVariant pvar);
+
+    internal static void SetProcessAppId()
+    {
+        try { SetCurrentProcessExplicitAppUserModelID(AppUserModelId); }
+        catch { }
+    }
+
+    static void SetStringProp(IPropertyStore store, PropertyKey key, string? value)
+    {
+        var pv = new PropVariant();
+        if (value != null)
+        {
+            pv.vt = 31; // VT_LPWSTR
+            pv.pwszVal = Marshal.StringToCoTaskMemUni(value);
+        }
+        try
+        {
+            store.SetValue(ref key, ref pv);
+        }
+        finally
+        {
+            PropVariantClear(ref pv);
+        }
+    }
+
+    internal static void ApplyWindowProperties(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        IPropertyStore? store = null;
+        try
+        {
+            var iid = IidPropertyStore;
+            if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return;
+
+            var exePath = Path.Combine(AppContext.BaseDirectory, "MANGOnotes.exe");
+            SetStringProp(store, PkeyAppUserModelId, AppUserModelId);
+            SetStringProp(store, PkeyRelaunchDisplayName, "MANGOnotes");
+            if (File.Exists(exePath))
+            {
+                SetStringProp(store, PkeyRelaunchCommand, $"\"{exePath}\"");
+                SetStringProp(store, PkeyRelaunchIcon, $"{exePath},0");
+            }
+            store.Commit();
+        }
+        catch { }
+        finally
+        {
+            if (store != null) Marshal.ReleaseComObject(store);
+        }
+    }
+
+    internal static void ClearWindowProperties(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        IPropertyStore? store = null;
+        try
+        {
+            var iid = IidPropertyStore;
+            if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return;
+            SetStringProp(store, PkeyAppUserModelId, null);
+            SetStringProp(store, PkeyRelaunchCommand, null);
+            SetStringProp(store, PkeyRelaunchDisplayName, null);
+            SetStringProp(store, PkeyRelaunchIcon, null);
+            store.Commit();
+        }
+        catch { }
+        finally
+        {
+            if (store != null) Marshal.ReleaseComObject(store);
+        }
+    }
 }

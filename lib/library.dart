@@ -130,7 +130,6 @@ class Library extends ChangeNotifier {
   Future<void> _queue = Future.value();
   Timer? _timer;
   Timer? _editSyncTimer;
-  Timer? _statusTimer;
   String webDavUrl = '';
   String webDavUser = '';
   String webDavPassword = '';
@@ -2361,21 +2360,6 @@ class Library extends ChangeNotifier {
     }
   }
 
-  void _setTransientStatus(
-    String message, {
-    Duration duration = const Duration(seconds: 2),
-  }) {
-    _statusTimer?.cancel();
-    status = message;
-    notifyListeners();
-    _statusTimer = Timer(duration, () {
-      if (!saveFailed && status == message) {
-        status = '';
-        notifyListeners();
-      }
-    });
-  }
-
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
     if (!hasWebDavConfig) return;
@@ -2385,10 +2369,8 @@ class Library extends ChangeNotifier {
     }
     try {
       await sync(webDavUrl, webDavUser, webDavPassword);
-      _setTransientStatus(t('Synced', 'Синхронизировано'));
     } catch (e) {
       lastSyncError = e.toString();
-      _setTransientStatus(e.toString());
     }
   }
 
@@ -2403,9 +2385,8 @@ class Library extends ChangeNotifier {
     _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
       try {
         await sync(endpoint, user, password);
-        _setTransientStatus(t('Synced', 'Синхронизировано'));
       } catch (e) {
-        _setTransientStatus(e.toString());
+        lastSyncError = e.toString();
       }
     });
   }
@@ -2421,7 +2402,6 @@ class Library extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _editSyncTimer?.cancel();
-    _statusTimer?.cancel();
     db.close();
     super.dispose();
   }

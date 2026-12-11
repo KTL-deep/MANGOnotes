@@ -604,11 +604,6 @@ class _TextSnippetDrag {
   });
 }
 
-class _BlockMoveDrag {
-  final String blockId;
-  const _BlockMoveDrag(this.blockId);
-}
-
 class NoteEditor extends StatefulWidget {
   final Note note;
   final Library lib;
@@ -718,6 +713,8 @@ class NoteEditorState extends State<NoteEditor> {
   late TextEditingController title, tags;
   final TextEditingController _tagInput = TextEditingController();
   late final FocusNode titleFocus;
+  final GlobalKey _titleKey = GlobalKey();
+  double _preferredCaretX = -1;
   List<String> _tagSuggestions = const [];
   List<String> _tagInputSuggestions = const [];
   List<LinkTarget> _linkSuggestions = const [];
@@ -765,14 +762,41 @@ class NoteEditorState extends State<NoteEditor> {
     titleFocus = FocusNode(
       debugLabel: 'note-title',
       onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final shift = HardwareKeyboard.instance.isShiftPressed;
+        final ctrl = HardwareKeyboard.instance.isControlPressed;
+        final alt = HardwareKeyboard.instance.isAltPressed;
         if (event is KeyDownEvent &&
             (event.logicalKey == LogicalKeyboardKey.enter ||
                 event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-            !HardwareKeyboard.instance.isShiftPressed &&
-            !HardwareKeyboard.instance.isControlPressed &&
-            !HardwareKeyboard.instance.isAltPressed) {
+            !shift &&
+            !ctrl &&
+            !alt) {
+          _preferredCaretX = -1;
           focusFirstBlock(atStart: true);
           return KeyEventResult.handled;
+        }
+        if (!ctrl && !alt && !shift) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+              event.logicalKey == LogicalKeyboardKey.arrowRight) {
+            if (_handleArrowNavigation(null, event.logicalKey)) {
+              return KeyEventResult.handled;
+            }
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+              event.logicalKey == LogicalKeyboardKey.arrowRight) {
+            _preferredCaretX = -1;
+          }
+        }
+        if (ctrl && !alt && !shift && event.logicalKey == LogicalKeyboardKey.end) {
+          final editable = _editableVisibleBlocks();
+          if (editable.isNotEmpty) {
+            _preferredCaretX = -1;
+            _focusEditableBlock(editable.last, fromAbove: true, atEnd: true);
+            return KeyEventResult.handled;
+          }
         }
         return KeyEventResult.ignored;
       },
@@ -1691,6 +1715,38 @@ class NoteEditorState extends State<NoteEditor> {
           }
         }
 
+        // Seamless document-wide arrow navigation across title, paragraphs,
+        // lists, checklists, quotes, and over non-text blocks.
+        if (!ctrl && !alt && !shift) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+              event.logicalKey == LogicalKeyboardKey.arrowDown ||
+              event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+              event.logicalKey == LogicalKeyboardKey.arrowRight) {
+            if (_handleArrowNavigation(b, event.logicalKey)) {
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+                event.logicalKey == LogicalKeyboardKey.arrowRight) {
+              _preferredCaretX = -1;
+            }
+          }
+        }
+        if (ctrl && !alt && !shift) {
+          if (event.logicalKey == LogicalKeyboardKey.home) {
+            _preferredCaretX = -1;
+            _focusTitleAt(toLastLine: false, toEnd: false);
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.end) {
+            final editable = _editableVisibleBlocks();
+            if (editable.isNotEmpty) {
+              _preferredCaretX = -1;
+              _focusEditableBlock(editable.last, fromAbove: true, atEnd: true);
+              return KeyEventResult.handled;
+            }
+          }
+        }
+
         // Backspace / Delete on empty blocks removes the empty line cleanly and
         // focuses the adjacent editable block. Backspace at offset 0 of a plain
         // text block merges it into the preceding plain text block.
@@ -1757,12 +1813,13 @@ class NoteEditorState extends State<NoteEditor> {
         c.text.isEmpty ||
         (sel.isValid && sel.isCollapsed && sel.baseOffset == c.text.length);
 
-    // 0. Backspace right after a divider or Delete right before a divider
-    // removes the divider line directly from the keyboard.
+    // 0. Backspace right after a non-text block (divider, image/file, drawing,
+    // link card, table) or Delete right before one removes it from keyboard.
+    const removableBlocks = {'divider', 'file', 'drawing', 'link', 'table'};
     if (backward &&
         atStart &&
         idx > 0 &&
-        note.blocks[idx - 1]['type'] == 'divider') {
+        removableBlocks.contains(note.blocks[idx - 1]['type'])) {
       setState(() {
         note.blocks.removeAt(idx - 1);
       });
@@ -1772,7 +1829,7 @@ class NoteEditorState extends State<NoteEditor> {
     if (!backward &&
         atEnd &&
         idx + 1 < note.blocks.length &&
-        note.blocks[idx + 1]['type'] == 'divider') {
+        removableBlocks.contains(note.blocks[idx + 1]['type'])) {
       setState(() {
         note.blocks.removeAt(idx + 1);
       });
@@ -1860,6 +1917,22 @@ class NoteEditorState extends State<NoteEditor> {
       return true;
     }
 
+    // 1.5. Backspace at offset 0 of a non-empty list, checklist, or quote block
+    // unwraps it into a plain text paragraph (keeping text & marks intact).
+    if (backward &&
+        atStart &&
+        (b['type'] == 'check' || b['list'] != null || b['quote'] == true)) {
+      setState(() {
+        b['type'] = 'text';
+        b.remove('done');
+        b.remove('list');
+        b.remove('indent');
+        b.remove('quote');
+      });
+      recordChange();
+      return true;
+    }
+
     // 2. Backspace at offset 0 of a plain text block -> merge with previous plain text block.
     if (backward &&
         b['type'] == 'text' &&
@@ -1898,10 +1971,12 @@ class NoteEditorState extends State<NoteEditor> {
         setState(() {
           note.blocks.removeAt(idx);
         });
-        controllers.remove(removedId)?.dispose();
-        focuses.remove(removedId)?.dispose();
+        final removedCtrl = controllers.remove(removedId);
+        final removedFocus = focuses.remove(removedId);
         recordChange();
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          removedCtrl?.dispose();
+          removedFocus?.dispose();
           if (!mounted) return;
           active = pc;
           activeId = prev['id'] as String;
@@ -1910,6 +1985,357 @@ class NoteEditorState extends State<NoteEditor> {
         return true;
       }
     }
+
+    // 3. Delete at the end of a plain text block -> merge the next plain text
+    // block upward into this block.
+    if (!backward &&
+        b['type'] == 'text' &&
+        b['list'] == null &&
+        b['quote'] != true &&
+        sel.isValid &&
+        sel.isCollapsed &&
+        sel.baseOffset == c.text.length &&
+        idx + 1 < note.blocks.length) {
+      final next = note.blocks[idx + 1];
+      if (next['type'] == 'text' &&
+          next['list'] == null &&
+          next['quote'] != true &&
+          SectionTree.levelOf(b) == 99 &&
+          SectionTree.levelOf(next) == 99) {
+        final nc = controller(next);
+        final joinOffset = c.text.length;
+        final mergedText = c.text + nc.text;
+        final mergedMarks = <Map<String, dynamic>>[
+          ...c.marks,
+          for (final m in nc.marks)
+            {
+              'a': ((m['a'] as num).toInt()) + joinOffset,
+              'b': ((m['b'] as num).toInt()) + joinOffset,
+              's': m['s'],
+            },
+        ];
+        final removedId = next['id'] as String;
+        b['text'] = mergedText;
+        b['marks'] = mergedMarks;
+        c.marks = mergedMarks;
+        c.value = TextEditingValue(
+          text: mergedText,
+          selection: TextSelection.collapsed(offset: joinOffset),
+        );
+        setState(() {
+          note.blocks.removeAt(idx + 1);
+        });
+        final removedCtrl = controllers.remove(removedId);
+        final removedFocus = focuses.remove(removedId);
+        recordChange();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          removedCtrl?.dispose();
+          removedFocus?.dispose();
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  List<Map<String, dynamic>> _editableVisibleBlocks() {
+    final hidden = SectionTree.compute(note.blocks).hiddenIds;
+    return [
+      for (final b in note.blocks)
+        if ((b['type'] == 'text' || b['type'] == 'check') &&
+            !hidden.contains(b['id']))
+          b,
+    ];
+  }
+
+  double _measureWidthForKey(GlobalKey? key, {double fallback = 520.0}) {
+    final box = key?.currentContext?.findRenderObject();
+    if (box is RenderBox && box.hasSize && box.size.width > 40) {
+      return box.size.width;
+    }
+    return fallback;
+  }
+
+  double _measureWidthForBlock(Map<String, dynamic> b) {
+    final raw = _measureWidthForKey(_blockKeys[b['id'] as String]);
+    final lead = (b['type'] == 'check' || b['list'] != null ? 28.0 : 0.0) +
+        (b['quote'] == true ? 30.0 : 0.0);
+    return (raw - lead).clamp(80.0, 2000.0);
+  }
+
+  TextStyle _titleTextStyle() {
+    final phone = MediaQuery.sizeOf(context).width < 700;
+    return TextStyle(
+      fontSize: phone ? 30 : 28,
+      fontWeight: FontWeight.w700,
+      height: 1.2,
+      letterSpacing: -.5,
+    );
+  }
+
+  TextStyle _blockMeasureStyle(Map<String, dynamic> b) {
+    final isListOrCheck = b['type'] == 'check' || b['list'] != null;
+    final isQuote = b['quote'] == true;
+    final lvl = SectionTree.levelOf(b);
+    final double fontSize = switch (lvl) {
+      0 => 26.0,
+      1 => 22.0,
+      2 => 19.0,
+      _ => 17.0,
+    };
+    return TextStyle(
+      fontSize: fontSize,
+      fontWeight: lvl <= 2 ? FontWeight.w700 : FontWeight.normal,
+      fontStyle: isQuote ? FontStyle.italic : null,
+      height: isListOrCheck
+          ? 1.25
+          : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
+                ? 1.32
+                : 1.38),
+    );
+  }
+
+  ({bool onFirstLine, bool onLastLine, double caretX}) _measureCaretLine(
+    TextEditingController ctrl, {
+    required TextStyle style,
+    required TextDirection dir,
+    required double maxWidth,
+  }) {
+    final text = ctrl.text;
+    if (text.isEmpty) {
+      return (onFirstLine: true, onLastLine: true, caretX: 0.0);
+    }
+    final offset = ctrl.selection.isValid
+        ? ctrl.selection.baseOffset.clamp(0, text.length)
+        : text.length;
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: dir,
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    try {
+      painter.layout(maxWidth: maxWidth);
+      final lines = painter.computeLineMetrics();
+      final caretPos = painter.getOffsetForCaret(
+        TextPosition(offset: offset),
+        Rect.zero,
+      );
+      if (lines.length <= 1) {
+        return (onFirstLine: true, onLastLine: true, caretX: caretPos.dx);
+      }
+      final firstLineHeight = lines.first.height;
+      final lastLineTop = painter.height - lines.last.height;
+      return (
+        onFirstLine: caretPos.dy < firstLineHeight - 1.0,
+        onLastLine: caretPos.dy >= lastLineTop - 1.0,
+        caretX: caretPos.dx,
+      );
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  int _offsetForVisualLine(
+    TextEditingController ctrl, {
+    required TextStyle style,
+    required TextDirection dir,
+    required double maxWidth,
+    required double targetX,
+    required bool toLastLine,
+  }) {
+    final text = ctrl.text;
+    if (text.isEmpty) return 0;
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: dir,
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    try {
+      painter.layout(maxWidth: maxWidth);
+      final y = toLastLine
+          ? (painter.height - 2.0).clamp(0.0, painter.height)
+          : 2.0;
+      final pos = painter.getPositionForOffset(Offset(targetX, y));
+      return pos.offset.clamp(0, text.length);
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  void _focusTitleAt({
+    required bool toLastLine,
+    double? targetX,
+    bool? toEnd,
+  }) {
+    final int offset;
+    if (toEnd == true) {
+      offset = title.text.length;
+    } else if (toEnd == false) {
+      offset = 0;
+    } else {
+      offset = _offsetForVisualLine(
+        title,
+        style: _titleTextStyle(),
+        dir: Directionality.of(context),
+        maxWidth: _measureWidthForKey(_titleKey),
+        targetX: targetX ?? 0.0,
+        toLastLine: toLastLine,
+      );
+    }
+    title.selection = TextSelection.collapsed(offset: offset);
+    titleFocus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _titleKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.1,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  void _focusEditableBlock(
+    Map<String, dynamic> target, {
+    required bool fromAbove,
+    double? targetX,
+    bool? atEnd,
+  }) {
+    final id = target['id'] as String;
+    final tc = controller(target);
+    final int offset;
+    if (atEnd == true) {
+      offset = tc.text.length;
+    } else if (atEnd == false) {
+      offset = 0;
+    } else {
+      final dir =
+          target['dir'] == 'rtl' ? TextDirection.rtl : TextDirection.ltr;
+      offset = _offsetForVisualLine(
+        tc,
+        style: _blockMeasureStyle(target),
+        dir: dir,
+        maxWidth: _measureWidthForBlock(target),
+        targetX: targetX ?? 0.0,
+        toLastLine: !fromAbove,
+      );
+    }
+    tc.selection = TextSelection.collapsed(offset: offset);
+    active = tc;
+    activeId = id;
+    focus(id).requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _blockKeys[id]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: fromAbove ? 0.88 : 0.12,
+          alignmentPolicy: fromAbove
+              ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+              : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  /// Moves caret seamlessly across Title and all visible editable blocks
+  /// (paragraphs, headings, lists, checklists, quotes) using arrow keys.
+  bool _handleArrowNavigation(
+    Map<String, dynamic>? currentBlock,
+    LogicalKeyboardKey key,
+  ) {
+    final editable = _editableVisibleBlocks();
+    if (currentBlock == null) {
+      // Currently focused in the Note Title field.
+      if (editable.isEmpty) return false;
+      final sel = title.selection;
+      if (!sel.isValid || !sel.isCollapsed) return false;
+      if (key == LogicalKeyboardKey.arrowRight) {
+        if (sel.baseOffset >= title.text.length) {
+          _preferredCaretX = -1;
+          _focusEditableBlock(editable.first, fromAbove: true, atEnd: false);
+          return true;
+        }
+        return false;
+      }
+      if (key == LogicalKeyboardKey.arrowDown) {
+        final metrics = _measureCaretLine(
+          title,
+          style: _titleTextStyle(),
+          dir: Directionality.of(context),
+          maxWidth: _measureWidthForKey(_titleKey),
+        );
+        if (!metrics.onLastLine) return false;
+        final x = _preferredCaretX >= 0 ? _preferredCaretX : metrics.caretX;
+        _preferredCaretX = x;
+        _focusEditableBlock(editable.first, fromAbove: true, targetX: x);
+        return true;
+      }
+      return false;
+    }
+
+    final pos = editable.indexWhere((x) => x['id'] == currentBlock['id']);
+    if (pos < 0) return false;
+    final c = controller(currentBlock);
+    final sel = c.selection;
+    if (!sel.isValid || !sel.isCollapsed) return false;
+
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (sel.baseOffset > 0) return false;
+      _preferredCaretX = -1;
+      if (pos > 0) {
+        _focusEditableBlock(editable[pos - 1], fromAbove: false, atEnd: true);
+      } else {
+        _focusTitleAt(toLastLine: true, toEnd: true);
+      }
+      return true;
+    }
+
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (sel.baseOffset < c.text.length) return false;
+      if (pos + 1 >= editable.length) return false;
+      _preferredCaretX = -1;
+      _focusEditableBlock(editable[pos + 1], fromAbove: true, atEnd: false);
+      return true;
+    }
+
+    final dir =
+        currentBlock['dir'] == 'rtl' ? TextDirection.rtl : TextDirection.ltr;
+    final metrics = _measureCaretLine(
+      c,
+      style: _blockMeasureStyle(currentBlock),
+      dir: dir,
+      maxWidth: _measureWidthForBlock(currentBlock),
+    );
+
+    if (key == LogicalKeyboardKey.arrowUp) {
+      if (!metrics.onFirstLine) return false;
+      final x = _preferredCaretX >= 0 ? _preferredCaretX : metrics.caretX;
+      _preferredCaretX = x;
+      if (pos > 0) {
+        _focusEditableBlock(editable[pos - 1], fromAbove: false, targetX: x);
+      } else {
+        _focusTitleAt(toLastLine: true, targetX: x);
+      }
+      return true;
+    }
+
+    if (key == LogicalKeyboardKey.arrowDown) {
+      if (!metrics.onLastLine) return false;
+      if (pos + 1 >= editable.length) return false;
+      final x = _preferredCaretX >= 0 ? _preferredCaretX : metrics.caretX;
+      _preferredCaretX = x;
+      _focusEditableBlock(editable[pos + 1], fromAbove: true, targetX: x);
+      return true;
+    }
+
     return false;
   }
 
@@ -1999,6 +2425,76 @@ class NoteEditorState extends State<NoteEditor> {
         activeId = nextBlock['id'] as String;
         focus(nextBlock['id'] as String).requestFocus();
       }
+    });
+    return true;
+  }
+
+  /// Handles quote exit from software keyboards (Android IME) via `onChanged`:
+  /// - Single Enter in an empty quote (`"\n"`) unwraps it to a normal paragraph.
+  /// - Double Enter (`"\n\n"` right before caret) cleanly exits the quote and
+  ///   creates a normal paragraph below, preserving marks before and after.
+  bool handleQuoteEnterFromInput(Map<String, dynamic> b, MarkController c) {
+    if (b['type'] != 'text' || b['quote'] != true) return false;
+    final text = c.text;
+    if (text == '\n') {
+      setState(() {
+        b.remove('quote');
+        b['text'] = '';
+        b['marks'] = <dynamic>[];
+      });
+      c.marks = <Map<String, dynamic>>[];
+      c.value = const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+      AppMotion.hapticSelection();
+      recordChange();
+      return true;
+    }
+    final sel = c.selection;
+    final caret = sel.isValid && sel.isCollapsed
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    if (caret < 2 || text.substring(caret - 2, caret) != '\n\n') {
+      return false;
+    }
+    final idx = note.blocks.indexOf(b);
+    if (idx < 0) return false;
+
+    final beforeEnd = caret - 2;
+    final beforeText = text.substring(0, beforeEnd);
+    final afterText = caret < text.length ? text.substring(caret) : '';
+    final beforeMarks = _sliceMarks(c.marks, 0, beforeEnd);
+    final afterMarks = afterText.isNotEmpty
+        ? _sliceMarks(c.marks, caret, text.length)
+        : <Map<String, dynamic>>[];
+
+    b['text'] = beforeText;
+    b['marks'] = beforeMarks;
+    c.marks = beforeMarks;
+    c.value = TextEditingValue(
+      text: beforeText,
+      selection: TextSelection.collapsed(offset: beforeText.length),
+    );
+
+    final nextBlock = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': afterText,
+      'marks': afterMarks,
+    };
+    setState(() {
+      note.blocks.insert(idx + 1, nextBlock);
+    });
+    AppMotion.hapticSelection();
+    recordChange();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final nc = controller(nextBlock);
+      nc.selection = const TextSelection.collapsed(offset: 0);
+      active = nc;
+      activeId = nextBlock['id'] as String;
+      focus(nextBlock['id'] as String).requestFocus();
     });
     return true;
   }
@@ -3442,6 +3938,150 @@ class NoteEditorState extends State<NoteEditor> {
     return true;
   }
 
+  List<Map<String, dynamic>> _sliceMarks(
+    List<Map<String, dynamic>> marks,
+    int start,
+    int end,
+  ) {
+    final out = <Map<String, dynamic>>[];
+    for (final m in marks) {
+      final a = (m['a'] as num).toInt();
+      final b = (m['b'] as num).toInt();
+      final ca = a < start ? start : a;
+      final cb = b > end ? end : b;
+      if (cb > ca) {
+        out.add({'a': ca - start, 'b': cb - start, 's': m['s']});
+      }
+    }
+    return out;
+  }
+
+  /// Automatically converts a line containing `---` into a native horizontal
+  /// divider block right as the third hyphen is typed, moving focus to the
+  /// writable text line immediately below it.
+  bool handleAutoDividerShortcut(Map<String, dynamic> b, MarkController c) {
+    if (b['type'] != 'text' || b['list'] != null || b['quote'] == true) {
+      return false;
+    }
+    final text = c.text;
+    if (text.length < 3) return false;
+    final caret = c.selection.isValid && c.selection.isCollapsed
+        ? c.selection.baseOffset.clamp(0, text.length)
+        : text.length;
+    final lineStart = caret > 0 ? text.lastIndexOf('\n', caret - 1) + 1 : 0;
+    final nextNl = text.indexOf('\n', lineStart);
+    final lineEnd = nextNl < 0 ? text.length : nextNl;
+    final line = text.substring(lineStart, lineEnd);
+    if (line != '---' || caret != lineEnd) return false;
+
+    final idx = note.blocks.indexOf(b);
+    if (idx < 0) return false;
+
+    final dividerBlock = <String, dynamic>{
+      'id': uid(),
+      'type': 'divider',
+    };
+    late Map<String, dynamic> focusTarget;
+    MarkController? ctrlToDispose;
+    FocusNode? focusToDispose;
+
+    if (lineStart == 0 && lineEnd == text.length) {
+      // Single-line block containing only "---": replace with divider and
+      // ensure a writable text block follows it.
+      final oldId = b['id'] as String;
+      setState(() {
+        note.blocks[idx] = dividerBlock;
+        if (idx + 1 < note.blocks.length &&
+            note.blocks[idx + 1]['type'] == 'text') {
+          focusTarget = note.blocks[idx + 1];
+        } else {
+          focusTarget = {
+            'id': uid(),
+            'type': 'text',
+            'text': '',
+            'marks': <dynamic>[],
+          };
+          note.blocks.insert(idx + 1, focusTarget);
+        }
+      });
+      ctrlToDispose = controllers.remove(oldId);
+      focusToDispose = focuses.remove(oldId);
+    } else if (lineStart == 0) {
+      // "---" on the first line of a multi-line block.
+      final afterStart = lineEnd + 1;
+      final afterText = text.substring(afterStart);
+      final afterMarks = _sliceMarks(c.marks, afterStart, text.length);
+      focusTarget = b;
+      setState(() {
+        b['text'] = afterText;
+        b['marks'] = afterMarks;
+        note.blocks.insert(idx, dividerBlock);
+      });
+      c.marks = afterMarks;
+      c.value = TextEditingValue(
+        text: afterText,
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    } else {
+      // "---" on the last or middle line of a multi-line block.
+      final beforeEnd = lineStart - 1;
+      final beforeText = text.substring(0, beforeEnd);
+      final beforeMarks = _sliceMarks(c.marks, 0, beforeEnd);
+      final hasAfter = lineEnd < text.length;
+      final afterStart = hasAfter ? lineEnd + 1 : text.length;
+      final afterText = hasAfter ? text.substring(afterStart) : '';
+      final afterMarks = hasAfter
+          ? _sliceMarks(c.marks, afterStart, text.length)
+          : <Map<String, dynamic>>[];
+
+      setState(() {
+        b['text'] = beforeText;
+        b['marks'] = beforeMarks;
+        note.blocks.insert(idx + 1, dividerBlock);
+        if (hasAfter) {
+          focusTarget = {
+            'id': uid(),
+            'type': 'text',
+            'text': afterText,
+            'marks': afterMarks,
+          };
+          note.blocks.insert(idx + 2, focusTarget);
+        } else if (idx + 2 < note.blocks.length &&
+            note.blocks[idx + 2]['type'] == 'text') {
+          focusTarget = note.blocks[idx + 2];
+        } else {
+          focusTarget = {
+            'id': uid(),
+            'type': 'text',
+            'text': '',
+            'marks': <dynamic>[],
+          };
+          note.blocks.insert(idx + 2, focusTarget);
+        }
+      });
+      c.marks = beforeMarks;
+      c.value = TextEditingValue(
+        text: beforeText,
+        selection: TextSelection.collapsed(offset: beforeText.length),
+      );
+    }
+
+    AppMotion.hapticSelection();
+    recordChange();
+    final target = focusTarget;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ctrlToDispose?.dispose();
+      focusToDispose?.dispose();
+      if (!mounted) return;
+      final tc = controller(target);
+      tc.selection = const TextSelection.collapsed(offset: 0);
+      active = tc;
+      activeId = target['id'] as String;
+      focus(target['id'] as String).requestFocus();
+    });
+    return true;
+  }
+
   void continueList(Map<String, dynamic> b, String value) {
     if (b['type'] != 'check' && b['list'] == null) return;
     if (_softBreakBlockId == b['id']) {
@@ -3676,16 +4316,9 @@ class NoteEditorState extends State<NoteEditor> {
           border: floatingPill
               ? Border.all(color: cs.outlineVariant.withValues(alpha: .45))
               : Border(
-                  bottom: phone
-                      ? BorderSide.none
-                      : BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: .4),
-                        ),
-                  top: phone
-                      ? BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: .4),
-                        )
-                      : BorderSide.none,
+                  top: BorderSide(
+                    color: cs.outlineVariant.withValues(alpha: .4),
+                  ),
                 ),
           boxShadow: floatingPill
               ? [
@@ -4038,7 +4671,6 @@ class NoteEditorState extends State<NoteEditor> {
       },
       child: Column(
         children: [
-          if (!phone) editingToolbar(phone: false),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -4190,8 +4822,10 @@ class NoteEditorState extends State<NoteEditor> {
                       ),
                       const SizedBox(height: 16),
                       TextField(
+                        key: _titleKey,
                         controller: title,
                         focusNode: titleFocus,
+                        onTap: () => _preferredCaretX = -1,
                         autofocus: note.title.isEmpty,
                         maxLines: null,
                         textInputAction: TextInputAction.next,
@@ -4266,46 +4900,6 @@ class NoteEditorState extends State<NoteEditor> {
                         Widget rowBody = Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (b['type'] == 'check' ||
-                                b['type'] == 'table' ||
-                                b['list'] != null)
-                              Draggable<_BlockMoveDrag>(
-                                data: _BlockMoveDrag(b['id'] as String),
-                                feedback: Material(
-                                  elevation: 6,
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 6,
-                                    ),
-                                    child: Text(
-                                      b['type'] == 'table'
-                                          ? lib.t('Table', 'Таблица')
-                                          : ((b['text'] as String?) ?? '')
-                                              .trim()
-                                              .isEmpty
-                                          ? lib.t('Item', 'Пункт')
-                                          : (b['text'] as String),
-                                      style: const TextStyle(fontSize: 13),
-                                    ),
-                                  ),
-                                ),
-                                child: SizedBox(
-                                  height: b['type'] == 'table' ? 28 : 24,
-                                  child: Center(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(right: 2),
-                                      child: Icon(
-                                        Icons.drag_indicator,
-                                        size: 15,
-                                        color: cs.onSurfaceVariant
-                                            .withValues(alpha: .42),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
                             if (isCollapsible)
                               AnimatedContainer(
                                 duration: const Duration(milliseconds: 140),
@@ -4349,50 +4943,6 @@ class NoteEditorState extends State<NoteEditor> {
                                 ),
                               ),
                             Expanded(child: block(b)),
-                            if (!['text', 'check', 'divider'].contains(
-                              b['type'],
-                            ))
-                              PopupMenuButton<String>(
-                                tooltip: lib.t(
-                                  'Block options',
-                                  'Действия с блоком',
-                                ),
-                                icon: Icon(
-                                  Icons.more_horiz,
-                                  size: 17,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                                onSelected: (v) {
-                                  final i = note.blocks.indexOf(b);
-                                  if (v == 'delete') {
-                                    note.blocks.removeAt(i);
-                                  } else if (v == 'up' && i > 0) {
-                                    note.blocks.removeAt(i);
-                                    note.blocks.insert(i - 1, b);
-                                  } else if (v == 'down' &&
-                                      i < note.blocks.length - 1) {
-                                    note.blocks.removeAt(i);
-                                    note.blocks.insert(i + 1, b);
-                                  }
-                                  recordChange();
-                                },
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: 'up',
-                                    child: Text(lib.t('Move up', 'Выше')),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'down',
-                                    child: Text(lib.t('Move down', 'Ниже')),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text(
-                                      lib.t('Remove block', 'Удалить блок'),
-                                    ),
-                                  ),
-                                ],
-                              ),
                           ],
                         );
 
@@ -4415,38 +4965,13 @@ class NoteEditorState extends State<NoteEditor> {
                           );
                         }
 
-                        return DragTarget<_BlockMoveDrag>(
+                        return Padding(
                           key: ValueKey(b['id']),
-                          onWillAcceptWithDetails: (d) =>
-                              d.data.blockId != b['id'],
-                          onAcceptWithDetails: (d) {
-                            final from = note.blocks.indexWhere(
-                              (x) => x['id'] == d.data.blockId,
-                            );
-                            final to = note.blocks.indexOf(b);
-                            if (from >= 0 && to >= 0 && from != to) {
-                              final moved = note.blocks.removeAt(from);
-                              note.blocks.insert(to, moved);
-                              recordChange();
-                            }
-                          },
-                          builder: (context, candidates, _) => Container(
-                            decoration: candidates.isNotEmpty
-                                ? BoxDecoration(
-                                    border: Border(
-                                      top: BorderSide(
-                                        color: cs.primary,
-                                        width: 2,
-                                      ),
-                                    ),
-                                  )
-                                : null,
-                            padding: EdgeInsets.only(
-                              bottom: bottomGap,
-                              left: (b['indent'] as int? ?? 0) * 20.0,
-                            ),
-                            child: rowBody,
+                          padding: EdgeInsets.only(
+                            bottom: bottomGap,
+                            left: (b['indent'] as int? ?? 0) * 20.0,
                           ),
+                          child: rowBody,
                         );
                       }(),
                   GestureDetector(
@@ -4470,7 +4995,7 @@ class NoteEditorState extends State<NoteEditor> {
               },
             ),
           ),
-          if (phone) editingToolbar(phone: true),
+          editingToolbar(phone: phone),
           AnimatedSize(
             duration: AppMotion.duration(context, const Duration(milliseconds: 250)),
             curve: AppMotion.iosCurve,
@@ -4812,6 +5337,7 @@ class NoteEditorState extends State<NoteEditor> {
         Widget field = TextField(
           controller: c,
           onTap: () {
+            _preferredCaretX = -1;
             if (HardwareKeyboard.instance.isControlPressed &&
                 c.selection.isValid) {
               final pos = c.selection.baseOffset;
@@ -4822,12 +5348,21 @@ class NoteEditorState extends State<NoteEditor> {
             }
           },
           onChanged: (v) {
+            _preferredCaretX = -1;
             c.maybeTransform(
               typography: lib.typographicReplacements,
               autoCorrect: lib.autoCorrect,
               ru: lib.ru,
             );
+            if (handleQuoteEnterFromInput(b, c)) {
+              _ensureActiveBlockVisible();
+              return;
+            }
             if (_handleHeadingEnter(b, c)) {
+              _ensureActiveBlockVisible();
+              return;
+            }
+            if (handleAutoDividerShortcut(b, c)) {
               _ensureActiveBlockVisible();
               return;
             }
