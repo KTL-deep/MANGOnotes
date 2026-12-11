@@ -6,7 +6,6 @@ import '../data/smart_search.dart';
 import '../library.dart';
 import '../models.dart';
 import 'icons.dart';
-import 'motion.dart';
 import 'theme.dart';
 
 class GlobalSearchSelection {
