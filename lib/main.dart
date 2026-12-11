@@ -442,13 +442,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// an existing note chosen by the user.
   Future<void> _handleDroppedFiles(List<Map<String, dynamic>> files) async {
     if (files.isEmpty || !mounted) return;
-    Note? target = selected;
-    if (target == null || target.deleted != null || target.purged || target.locked) {
+    final Note target;
+    final cur = selected;
+    if (cur == null || cur.deleted != null || cur.purged || cur.locked) {
       target = lib.create(view);
       setState(() {
         selected = target;
         mobilePage = 2;
       });
+    } else {
+      target = cur;
     }
     int added = 0;
     for (final file in files) {

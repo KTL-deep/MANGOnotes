@@ -411,25 +411,25 @@ class _DocumentScannerPageState extends State<_DocumentScannerPage> {
           slider(
             lib.t('Left', 'Слева'),
             item.crop.left,
-            (item.crop.right - 0.15).clamp(0.0, 0.45),
+            (item.crop.right - 0.15).clamp(0.01, 0.45),
             (v) => item.crop = item.crop.copyWith(left: v),
           ),
           slider(
             lib.t('Right', 'Справа'),
             1.0 - item.crop.right,
-            (0.85 - item.crop.left).clamp(0.0, 0.45),
+            (0.85 - item.crop.left).clamp(0.01, 0.45),
             (v) => item.crop = item.crop.copyWith(right: 1.0 - v),
           ),
           slider(
             lib.t('Top', 'Сверху'),
             item.crop.top,
-            (item.crop.bottom - 0.15).clamp(0.0, 0.45),
+            (item.crop.bottom - 0.15).clamp(0.01, 0.45),
             (v) => item.crop = item.crop.copyWith(top: v),
           ),
           slider(
             lib.t('Bottom', 'Снизу'),
             1.0 - item.crop.bottom,
-            (0.85 - item.crop.top).clamp(0.0, 0.45),
+            (0.85 - item.crop.top).clamp(0.01, 0.45),
             (v) => item.crop = item.crop.copyWith(bottom: 1.0 - v),
           ),
           TextButton(

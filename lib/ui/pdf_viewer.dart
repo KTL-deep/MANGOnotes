@@ -727,25 +727,25 @@ class _BuiltInPdfViewerPageState extends State<_BuiltInPdfViewerPage> {
           slider(
             lib.t('Left', 'Слева'),
             spec.crop.left,
-            (spec.crop.right - 0.15).clamp(0.0, 0.45),
+            (spec.crop.right - 0.15).clamp(0.01, 0.45),
             (v) => spec.crop = spec.crop.copyWith(left: v),
           ),
           slider(
             lib.t('Right', 'Справа'),
             1.0 - spec.crop.right,
-            (0.85 - spec.crop.left).clamp(0.0, 0.45),
+            (0.85 - spec.crop.left).clamp(0.01, 0.45),
             (v) => spec.crop = spec.crop.copyWith(right: 1.0 - v),
           ),
           slider(
             lib.t('Top', 'Сверху'),
             spec.crop.top,
-            (spec.crop.bottom - 0.15).clamp(0.0, 0.45),
+            (spec.crop.bottom - 0.15).clamp(0.01, 0.45),
             (v) => spec.crop = spec.crop.copyWith(top: v),
           ),
           slider(
             lib.t('Bottom', 'Снизу'),
             1.0 - spec.crop.bottom,
-            (0.85 - spec.crop.top).clamp(0.0, 0.45),
+            (0.85 - spec.crop.top).clamp(0.01, 0.45),
             (v) => spec.crop = spec.crop.copyWith(bottom: 1.0 - v),
           ),
           TextButton(

@@ -231,7 +231,7 @@ const List<ShortcutSpec> kShortcutSpecs = [
 /// physical key (e.g. `KeyB` works for both English `Ctrl+B` and Russian
 /// `Ctrl+И`), while also accepting [logicalKey] for synthetic events and
 /// keeping English display labels in Settings.
-class PhysicalShortcutActivator implements ShortcutActivator {
+class PhysicalShortcutActivator extends ShortcutActivator {
   final LogicalKeyboardKey logicalKey;
   final PhysicalKeyboardKey? physicalKey;
   final bool control;
@@ -250,8 +250,11 @@ class PhysicalShortcutActivator implements ShortcutActivator {
     this.includeRepeats = false,
   });
 
+  // Returning null ensures Flutter's ShortcutManager tests [accepts] on every
+  // key event regardless of OS keyboard layout (e.g. Russian Cyrillic logical
+  // keys matching physical KeyB/KeyN/KeyZ).
   @override
-  Iterable<LogicalKeyboardKey> get triggers => <LogicalKeyboardKey>[logicalKey];
+  Iterable<LogicalKeyboardKey>? get triggers => null;
 
   @override
   bool accepts(KeyEvent event, HardwareKeyboard state) {
