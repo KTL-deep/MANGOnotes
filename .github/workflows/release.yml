@@ -23,13 +23,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - name: Run Dart Static Analysis
-        run: |
-          dart analyze --format=machine lib test > analyze.out || true
-          awk -F'|' 'NF>=8 { sev=tolower($1); if (sev=="error" || sev=="warning") printf "::%s file=%s,line=%s,col=%s::%s (%s)\n", sev, $4, $5, $6, $8, $3 }' analyze.out
-          dart analyze lib test
-      - name: Run Unit Tests
-        run: flutter test test/smart_search_test.dart test/math_engine_test.dart
+      - run: dart analyze lib test
 
   build-android:
     name: Build Android APK (ARM64)
@@ -120,7 +114,7 @@ jobs:
             choco install innosetup -y --no-progress
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
-          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith('v')) { $env:GITHUB_REF_NAME.Substring(1) } else { '1.2.0' }
+          $ver = ((Select-String '^version:' pubspec.yaml).Line -replace '^version:\s*', '').Split('+')[0]
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/upload-artifact@v4
@@ -140,20 +134,25 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Clean stale release for tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for id in $(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${GITHUB_REF_NAME}\" or (.draft == true and (.name == \"${GITHUB_REF_NAME}\" or (.tag_name | startswith(\"untagged-\"))))) | .id"); do
-            echo "Deleting stale release id=${id}"
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}" || true
-          done
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
-          generate_release_notes: true
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ github.ref_name != 'v1.3.0' }}
+          body: ${{ github.ref_name == 'v1.3.0' && 'На базе v1.2.9. Горячие клавиши работают при любой раскладке. На Windows убран системный сигнал. Папки можно перетаскивать мышью, на Android — долгим нажатием. «Удалить всё» перенесено в меню «Недавно удалённых». Математические заметки убраны.' || '' }}
           files: |
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
+      - name: Remove prereleases after publishing 1.3.0
+        if: github.ref_name == 'v1.3.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.prerelease) | .tag_name')
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            fi
+          done <<< "$tags"

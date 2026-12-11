@@ -49,22 +49,10 @@ const List<ShortcutSpec> kShortcutSpecs = [
     defaultCombo: 'Ctrl+D',
   ),
   ShortcutSpec(
-    id: 'findInNote',
-    en: 'Find in note',
-    ru: 'Найти в заметке',
-    defaultCombo: 'Ctrl+F',
-  ),
-  ShortcutSpec(
     id: 'search',
-    en: 'Global search',
-    ru: 'Глобальный поиск',
-    defaultCombo: 'Ctrl+Shift+F',
-  ),
-  ShortcutSpec(
-    id: 'openAttachments',
-    en: 'Attachments browser',
-    ru: 'Браузер вложений',
-    defaultCombo: 'Ctrl+3',
+    en: 'Search notes',
+    ru: 'Поиск по заметкам',
+    defaultCombo: 'Ctrl+F',
   ),
   ShortcutSpec(
     id: 'toggleSidebar',
@@ -235,7 +223,7 @@ const List<ShortcutSpec> kShortcutSpecs = [
 
 /// Layout-independent [ShortcutActivator] that matches a shortcut by its
 /// physical key (e.g. `KeyB` works for both English `Ctrl+B` and Russian
-/// `Ctrl+И`), while also accepting [logicalKey] for synthetic events and
+/// `Ctrl+И`), using [logicalKey] for keys without a physical mapping and
 /// keeping English display labels in Settings.
 class PhysicalShortcutActivator extends ShortcutActivator {
   final LogicalKeyboardKey logicalKey;
@@ -273,9 +261,9 @@ class PhysicalShortcutActivator extends ShortcutActivator {
         state.isMetaPressed != meta) {
       return false;
     }
-    if (event.logicalKey == logicalKey) return true;
-    if (physicalKey != null && event.physicalKey == physicalKey) return true;
-    return false;
+    return physicalKey == null
+        ? event.logicalKey == logicalKey
+        : event.physicalKey == physicalKey;
   }
 
   @override

@@ -27,7 +27,6 @@ class AppIcons {
   static const IconData recent = Icons.schedule_rounded;
   static const IconData pinned = Icons.push_pin_rounded;
   static const IconData imported = Icons.download_done_rounded;
-  static const IconData math = Icons.functions_rounded;
   static const IconData call = Icons.call_rounded;
   static const IconData checklist = Icons.check_circle_outline_rounded;
   static const IconData attachments = Icons.attach_file_rounded;

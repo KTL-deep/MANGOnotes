@@ -7,12 +7,10 @@ import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'data/image_cache.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
-import 'data/smart_search.dart';
 import 'drawing.dart';
 import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
 import 'editor/list_table_utils.dart';
-import 'editor/math_engine.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
 import 'editor/table_block.dart';
@@ -36,8 +34,6 @@ class MarkController extends TextEditingController {
   TextSelection lastValidSelection = const TextSelection.collapsed(offset: 0);
   bool _preservingPending = false;
   List<({int start, int end})> misspelled = const [];
-  List<TextMatchRange> searchMatches = const [];
-  TextMatchRange? activeSearchMatch;
   bool _suppressTransform = false;
 
   MarkController(String text, List<dynamic> ranges)
@@ -482,14 +478,6 @@ class MarkController extends TextEditingController {
       cuts.add(sp.start.clamp(0, text.length));
       cuts.add(sp.end.clamp(0, text.length));
     }
-    for (final sm in searchMatches) {
-      cuts.add(sm.start.clamp(0, text.length));
-      cuts.add(sm.end.clamp(0, text.length));
-    }
-    if (activeSearchMatch != null) {
-      cuts.add(activeSearchMatch!.start.clamp(0, text.length));
-      cuts.add(activeSearchMatch!.end.clamp(0, text.length));
-    }
     if (withComposing &&
         value.isComposingRangeValid &&
         !value.composing.isCollapsed) {
@@ -518,35 +506,22 @@ class MarkController extends TextEditingController {
   }
 
   TextStyle? _overlayStyle(int pos, bool withComposing) {
-    TextStyle? overlay;
-    if (activeSearchMatch != null &&
-        activeSearchMatch!.start <= pos &&
-        pos < activeSearchMatch!.end) {
-      overlay = const TextStyle(
-        backgroundColor: Color(0xD9f97316),
-        color: Colors.white,
-      );
-    } else if (searchMatches.any((r) => r.start <= pos && pos < r.end)) {
-      overlay = const TextStyle(backgroundColor: Color(0x73fbbf24));
-    }
     if (withComposing &&
         value.isComposingRangeValid &&
         value.composing.start <= pos &&
         pos < value.composing.end) {
-      overlay = (overlay ?? const TextStyle()).copyWith(
-        decoration: TextDecoration.underline,
-      );
+      return const TextStyle(decoration: TextDecoration.underline);
     }
     for (final sp in misspelled) {
       if (sp.start <= pos && pos < sp.end) {
-        return (overlay ?? const TextStyle()).copyWith(
+        return const TextStyle(
           decoration: TextDecoration.underline,
           decorationStyle: TextDecorationStyle.wavy,
-          decorationColor: const Color(0xffef4444),
+          decorationColor: Color(0xffef4444),
         );
       }
     }
-    return overlay;
+    return null;
   }
 
   TextStyle _style(
@@ -630,64 +605,6 @@ class _TextSnippetDrag {
   });
 }
 
-class _SearchHighlightTitleController extends TextEditingController {
-  List<TextMatchRange> searchMatches = const [];
-  TextMatchRange? activeSearchMatch;
-
-  _SearchHighlightTitleController({super.text});
-
-  @override
-  TextSpan buildTextSpan({
-    required BuildContext context,
-    TextStyle? style,
-    required bool withComposing,
-  }) {
-    if (searchMatches.isEmpty && activeSearchMatch == null) {
-      return super.buildTextSpan(
-        context: context,
-        style: style,
-        withComposing: withComposing,
-      );
-    }
-    final cuts = <int>{0, text.length};
-    for (final r in searchMatches) {
-      cuts.add(r.start.clamp(0, text.length));
-      cuts.add(r.end.clamp(0, text.length));
-    }
-    if (activeSearchMatch != null) {
-      cuts.add(activeSearchMatch!.start.clamp(0, text.length));
-      cuts.add(activeSearchMatch!.end.clamp(0, text.length));
-    }
-    final sorted = cuts.toList()..sort();
-    return TextSpan(
-      style: style,
-      children: [
-        for (int i = 0; i < sorted.length - 1; i++)
-          TextSpan(
-            text: text.substring(sorted[i], sorted[i + 1]),
-            style: () {
-              final pos = sorted[i];
-              if (activeSearchMatch != null &&
-                  activeSearchMatch!.start <= pos &&
-                  pos < activeSearchMatch!.end) {
-                return (style ?? const TextStyle()).copyWith(
-                  backgroundColor: const Color(0xD9f97316),
-                  color: Colors.white,
-                );
-              }
-              if (searchMatches.any((r) => r.start <= pos && pos < r.end)) {
-                return (style ?? const TextStyle()).copyWith(
-                  backgroundColor: const Color(0x73fbbf24),
-                );
-              }
-              return style;
-            }(),
-          ),
-      ],
-    );
-  }
-}
-
 class NoteEditor extends StatefulWidget {
   final Note note;
   final Library lib;
@@ -738,33 +655,13 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _future = [];
   Timer? _spellTimer;
   List<String> _predictiveSuggestions = const [];
-  List<MathLineResult> _mathSuggestions = const [];
-  bool _applyingMath = false;
   String? _softBreakBlockId;
 
-  final Map<String, String> _inlineDataPool = {};
-
-  String document() {
-    final lightBlocks = <Map<String, dynamic>>[];
-    for (final b in note.blocks) {
-      final raw = b['data'];
-      if (raw is String && raw.length > 512) {
-        final key = (b['id'] as String?) ?? uid();
-        _inlineDataPool[key] = raw;
-        final copy = Map<String, dynamic>.from(b);
-        copy.remove('data');
-        copy['__dataRef'] = key;
-        lightBlocks.add(copy);
-      } else {
-        lightBlocks.add(b);
-      }
-    }
-    return jsonEncode({
-      'title': note.title,
-      'tags': note.tags,
-      'blocks': lightBlocks,
-    });
-  }
+  String document() => jsonEncode({
+    'title': note.title,
+    'tags': note.tags,
+    'blocks': note.blocks,
+  });
 
   void recordChange() {
     final snapshot = document();
@@ -774,9 +671,6 @@ class NoteEditorState extends State<NoteEditor> {
       _future.clear();
     }
     widget.changed();
-    if (_findOpen) {
-      _recomputeFindMatches(jumpToActive: false, notify: false);
-    }
     if (mounted) setState(() {});
   }
 
@@ -785,14 +679,9 @@ class NoteEditorState extends State<NoteEditor> {
     final saved = jsonDecode(snapshot);
     note.title = saved['title'];
     note.tags = saved['tags'];
-    note.blocks = (saved['blocks'] as List).map((raw) {
-      final map = Map<String, dynamic>.from(raw);
-      final ref = map.remove('__dataRef');
-      if (ref is String && _inlineDataPool.containsKey(ref)) {
-        map['data'] = _inlineDataPool[ref];
-      }
-      return map;
-    }).toList();
+    note.blocks = (saved['blocks'] as List)
+        .map((b) => Map<String, dynamic>.from(b))
+        .toList();
     _restoreVersion++;
     for (final c in controllers.values) {
       c.dispose();
@@ -822,17 +711,10 @@ class NoteEditorState extends State<NoteEditor> {
     restoreSnapshot(_history.last);
   }
 
-  late _SearchHighlightTitleController title;
-  late TextEditingController tags;
+  late TextEditingController title, tags;
   final TextEditingController _tagInput = TextEditingController();
   late final FocusNode titleFocus;
   final GlobalKey _titleKey = GlobalKey();
-  bool _findOpen = false;
-  bool _findCaseSensitive = false;
-  final TextEditingController _findCtrl = TextEditingController();
-  late final FocusNode _findFocus;
-  List<({String? blockId, int start, int end})> _findMatches = const [];
-  int _findCurrent = 0;
   double _preferredCaretX = -1;
   List<String> _tagSuggestions = const [];
   List<String> _tagInputSuggestions = const [];
@@ -941,50 +823,10 @@ class NoteEditorState extends State<NoteEditor> {
         return KeyEventResult.ignored;
       },
     );
-    final hasInternalLink = note.blocks.any(
-      (b) =>
-          b['type'] == 'link' ||
-          ((b['marks'] as List?)?.any(
-                (m) => m is Map && LinkUtils.isLinkStyle('${m['s'] ?? ''}'),
-              ) ??
-              false),
-    );
-    if (hasInternalLink) {
-      LinkUtils.syncNoteLinkTitles(note, lib.notes);
-    }
-    title = _SearchHighlightTitleController(text: note.title);
+    LinkUtils.syncNoteLinkTitles(note, lib.notes);
+    title = TextEditingController(text: note.title);
     tags = TextEditingController(text: note.tags);
-    _findFocus = FocusNode(
-      debugLabel: 'in-note-find',
-      onKeyEvent: (node, event) {
-        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-          return KeyEventResult.ignored;
-        }
-        if (event.logicalKey == LogicalKeyboardKey.escape) {
-          closeFindBar();
-          return KeyEventResult.handled;
-        }
-        if (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-          if (HardwareKeyboard.instance.isShiftPressed) {
-            prevFindMatch();
-          } else {
-            nextFindMatch();
-          }
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-    );
     _history.add(document());
-    if (lib.mathMode != 'off' &&
-        note.blocks.any(
-          (b) =>
-              (b['type'] == 'text' || b['type'] == 'check') &&
-              ((b['text'] as String?)?.contains('=') ?? false),
-        )) {
-      _refreshMathSuggestions(notify: false);
-    }
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         focusSection(widget.highlightSectionBlockId!);
@@ -3321,21 +3163,9 @@ class NoteEditorState extends State<NoteEditor> {
 
   Future<void> attach() async {
     try {
-      final files = await Native.pickMultiple();
-      if (files.isEmpty) return;
-      await attachFiles(files);
-    } catch (e) {
-      error(e);
-    }
-  }
-
-  Future<void> attachFiles(List<Map<String, dynamic>> files) async {
-    if (files.isEmpty) return;
-    int added = 0;
-    for (final file in files) {
-      final name = (file['name'] as String?) ?? 'file';
-      final data = (file['data'] as String?) ?? '';
-      if (data.isEmpty) continue;
+      final file = await Native.pick();
+      if (file == null) return;
+      final data = file['data'] as String;
       if (data.length > 35 * 1024 * 1024) {
         throw StateError(
           lib.t(
@@ -3344,763 +3174,26 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
       }
-      if (name.toLowerCase().endsWith('.folio')) {
+      if ((file['name'] as String).toLowerCase().endsWith('.folio')) {
         await lib.merge(
           Map<String, dynamic>.from(
             jsonDecode(utf8.decode(base64Decode(data))),
           ),
         );
-        continue;
+        return;
       }
-      note.blocks.add({
-        'id': uid(),
-        'type': 'file',
-        'name': name,
-        'data': data,
-      });
-      added++;
-    }
-    if (added > 0 && mounted) {
-      setState(() {});
+      setState(
+        () => note.blocks.add({
+          'id': uid(),
+          'type': 'file',
+          'name': file['name'],
+          'data': data,
+        }),
+      );
       recordChange();
-    }
-  }
-
-  Future<void> _renameAttachment(Map<String, dynamic> b) async {
-    final current = (b['name'] as String?) ?? 'file';
-    final ctrl = TextEditingController(text: current);
-    final nextName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(lib.t('Rename attachment', 'Переименовать вложение')),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: lib.t('File name', 'Имя файла'),
-          ),
-          onSubmitted: (v) {
-            if (v.trim().isNotEmpty) Navigator.pop(ctx, v.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(lib.t('Cancel', 'Отмена')),
-          ),
-          FilledButton(
-            onPressed: () {
-              final v = ctrl.text.trim();
-              if (v.isNotEmpty) Navigator.pop(ctx, v);
-            },
-            child: Text(lib.t('Save', 'Сохранить')),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (nextName == null || nextName == current || !mounted) return;
-    setState(() => b['name'] = nextName);
-    recordChange();
-  }
-
-  Future<void> _saveAttachmentToDownloads(String name, String rawData) async {
-    try {
-      final savedPath = await Native.saveToDownloads(name, rawData);
-      if (savedPath != null && mounted) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        final ctrl = messenger.showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 2),
-            behavior: SnackBarBehavior.floating,
-            content: Text(
-              lib.t('Saved to Downloads', 'Сохранено в Загрузки'),
-            ),
-          ),
-        );
-        Timer(const Duration(seconds: 2), () {
-          if (mounted) ctrl.close();
-        });
-      }
     } catch (e) {
       error(e);
     }
-  }
-
-  bool get isFindOpen => _findOpen;
-
-  void openFindBar({String? initialQuery}) {
-    if (!mounted) return;
-    setState(() {
-      _findOpen = true;
-      if (initialQuery != null && initialQuery.isNotEmpty) {
-        _findCtrl.text = initialQuery;
-        _findCtrl.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: initialQuery.length,
-        );
-      } else if (_findCtrl.text.isNotEmpty) {
-        _findCtrl.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: _findCtrl.text.length,
-        );
-      }
-    });
-    _recomputeFindMatches(jumpToActive: true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _findOpen) _findFocus.requestFocus();
-    });
-  }
-
-  void closeFindBar() {
-    if (!_findOpen) return;
-    _findOpen = false;
-    _findMatches = const [];
-    _findCurrent = 0;
-    title.searchMatches = const [];
-    title.activeSearchMatch = null;
-    for (final c in controllers.values) {
-      c.searchMatches = const [];
-      c.activeSearchMatch = null;
-    }
-    if (mounted) setState(() {});
-  }
-
-  void nextFindMatch() {
-    if (_findMatches.isEmpty) return;
-    _findCurrent = (_findCurrent + 1) % _findMatches.length;
-    _applyFindHighlightToControllers();
-    if (mounted) setState(() {});
-    _jumpToActiveFindMatch();
-  }
-
-  void prevFindMatch() {
-    if (_findMatches.isEmpty) return;
-    _findCurrent = (_findCurrent - 1 + _findMatches.length) % _findMatches.length;
-    _applyFindHighlightToControllers();
-    if (mounted) setState(() {});
-    _jumpToActiveFindMatch();
-  }
-
-  void _recomputeFindMatches({bool jumpToActive = false, bool notify = true}) {
-    final q = _findCtrl.text;
-    final matches = <({String? blockId, int start, int end})>[];
-    if (q.isNotEmpty) {
-      for (final r in SearchHighlightHelper.findRanges(
-        title.text,
-        [q],
-        caseSensitive: _findCaseSensitive,
-      )) {
-        matches.add((blockId: null, start: r.start, end: r.end));
-      }
-      for (final b in note.blocks) {
-        final id = b['id'] as String?;
-        if (id == null) continue;
-        final type = b['type'] as String? ?? 'text';
-        if (type == 'text' || type == 'check') {
-          final txt = controllers[id]?.text ?? (b['text'] as String? ?? '');
-          for (final r in SearchHighlightHelper.findRanges(
-            txt,
-            [q],
-            caseSensitive: _findCaseSensitive,
-          )) {
-            matches.add((blockId: id, start: r.start, end: r.end));
-          }
-        } else if (type == 'table') {
-          final cells = (b['cells'] as List? ?? const []);
-          for (final row in cells) {
-            if (row is! List) continue;
-            for (final cell in row) {
-              final s = '$cell';
-              for (final r in SearchHighlightHelper.findRanges(
-                s,
-                [q],
-                caseSensitive: _findCaseSensitive,
-              )) {
-                matches.add((blockId: id, start: r.start, end: r.end));
-              }
-            }
-          }
-        }
-      }
-    }
-    _findMatches = matches;
-    _findCurrent = matches.isEmpty
-        ? 0
-        : _findCurrent.clamp(0, matches.length - 1);
-    _applyFindHighlightToControllers();
-    if (notify && mounted) setState(() {});
-    if (jumpToActive && matches.isNotEmpty) {
-      _jumpToActiveFindMatch();
-    }
-  }
-
-  void _applyFindHighlightToControllers() {
-    final activeMatch =
-        _findMatches.isNotEmpty && _findCurrent < _findMatches.length
-        ? _findMatches[_findCurrent]
-        : null;
-
-    final titleRanges = <TextMatchRange>[];
-    final byBlock = <String, List<TextMatchRange>>{};
-    for (final m in _findMatches) {
-      final range = TextMatchRange(m.start, m.end);
-      if (m.blockId == null) {
-        titleRanges.add(range);
-      } else {
-        byBlock.putIfAbsent(m.blockId!, () => []).add(range);
-      }
-    }
-    title.searchMatches = titleRanges;
-    title.activeSearchMatch = activeMatch != null && activeMatch.blockId == null
-        ? TextMatchRange(activeMatch.start, activeMatch.end)
-        : null;
-
-    for (final c in controllers.values) {
-      c.searchMatches = const [];
-      c.activeSearchMatch = null;
-    }
-    for (final b in note.blocks) {
-      final id = b['id'] as String?;
-      if (id == null) continue;
-      final type = b['type'] as String? ?? 'text';
-      if (type != 'text' && type != 'check') continue;
-      final ranges = byBlock[id];
-      if (ranges != null && ranges.isNotEmpty) {
-        final c = controller(b);
-        c.searchMatches = ranges;
-        c.activeSearchMatch = activeMatch != null && activeMatch.blockId == id
-            ? TextMatchRange(activeMatch.start, activeMatch.end)
-            : null;
-      }
-    }
-  }
-
-  void _jumpToActiveFindMatch() {
-    if (_findMatches.isEmpty || _findCurrent >= _findMatches.length) return;
-    final match = _findMatches[_findCurrent];
-    if (match.blockId == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final ctx = _titleKey.currentContext;
-        if (ctx != null) {
-          Scrollable.ensureVisible(
-            ctx,
-            duration: AppMotion.duration(
-              context,
-              const Duration(milliseconds: 180),
-            ),
-            alignment: 0.15,
-          );
-        }
-      });
-      return;
-    }
-    final targetIdx = note.blocks.indexWhere((b) => b['id'] == match.blockId);
-    if (targetIdx >= 0) {
-      bool expanded = false;
-      for (int i = targetIdx - 1; i >= 0; i--) {
-        if (note.blocks[i]['collapsed'] == true) {
-          note.blocks[i]['collapsed'] = false;
-          expanded = true;
-        }
-      }
-      if (expanded && mounted) setState(() {});
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final ctx = _blockKeys[match.blockId]?.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          duration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 180),
-          ),
-          alignment: 0.28,
-        );
-      }
-    });
-  }
-
-  Widget _buildInNoteFindBar(ColorScheme cs) {
-    final counter = _findCtrl.text.isEmpty
-        ? ''
-        : (_findMatches.isEmpty
-              ? '0 / 0'
-              : '${_findCurrent + 1} / ${_findMatches.length}');
-    return AnimatedSize(
-      duration: AppMotion.duration(
-        context,
-        const Duration(milliseconds: 180),
-      ),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: !_findOpen
-          ? const SizedBox.shrink()
-          : Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Container(
-                key: const ValueKey('in-note-find-bar'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: AppRadii.brLg,
-                  border: Border.all(
-                    color: cs.outlineVariant.withValues(alpha: 0.55),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      AppIcons.search,
-                      size: 18,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        key: const ValueKey('in-note-find-input'),
-                        controller: _findCtrl,
-                        focusNode: _findFocus,
-                        onChanged: (_) =>
-                            _recomputeFindMatches(jumpToActive: true),
-                        style: const TextStyle(fontSize: 14.5),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: lib.t(
-                            'Find in note…',
-                            'Найти в заметке…',
-                          ),
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 6,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (counter.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          counter,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: _findMatches.isEmpty
-                                ? cs.error
-                                : cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    Tooltip(
-                      message: lib.t('Match case', 'Учитывать регистр'),
-                      child: InkWell(
-                        borderRadius: AppRadii.brSm,
-                        onTap: () {
-                          setState(
-                            () => _findCaseSensitive = !_findCaseSensitive,
-                          );
-                          _recomputeFindMatches(jumpToActive: true);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _findCaseSensitive
-                                ? cs.primary.withValues(alpha: 0.16)
-                                : Colors.transparent,
-                            borderRadius: AppRadii.brSm,
-                          ),
-                          child: Text(
-                            'Aa',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: _findCaseSensitive
-                                  ? cs.primary
-                                  : cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    IconButton(
-                      tooltip: lib.t(
-                        'Previous match (Shift+Enter)',
-                        'Предыдущее (Shift+Enter)',
-                      ),
-                      onPressed: _findMatches.isEmpty ? null : prevFindMatch,
-                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: lib.t(
-                        'Next match (Enter)',
-                        'Следующее (Enter)',
-                      ),
-                      onPressed: _findMatches.isEmpty ? null : nextFindMatch,
-                      icon: const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 20,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: lib.t('Close (Esc)', 'Закрыть (Esc)'),
-                      onPressed: closeFindBar,
-                      icon: const Icon(AppIcons.close, size: 18),
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-    );
-  }
-
-  Future<void> _showImageOcrDialog(Map<String, dynamic> b) async {
-    String text = lib.cachedOcrText(b) ?? '';
-    bool loading = text.isEmpty;
-    bool initialized = false;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) {
-          Future<void> runOcr({required bool force}) async {
-            setDlgState(() => loading = true);
-            try {
-              final res = await lib.recognizeAttachmentText(
-                note,
-                b,
-                force: force,
-              );
-              if (ctx.mounted) {
-                setDlgState(() {
-                  text = res.trim();
-                  loading = false;
-                });
-              }
-            } catch (_) {
-              if (ctx.mounted) {
-                setDlgState(() => loading = false);
-              }
-            }
-          }
-
-          if (!initialized) {
-            initialized = true;
-            if (loading) {
-              unawaited(runOcr(force: false));
-            }
-          }
-
-          final cs = Theme.of(ctx).colorScheme;
-          return AlertDialog(
-            title: Text(lib.t('Recognized Text (OCR)', 'Распознанный текст (OCR)')),
-            content: SizedBox(
-              width: 440,
-              child: loading
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2.2),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(lib.t('Recognizing text…', 'Распознаю текст…')),
-                        ],
-                      ),
-                    )
-                  : text.isEmpty
-                  ? Text(
-                      lib.t(
-                        'No readable text was detected on this image.',
-                        'На этом изображении текст не обнаружен.',
-                      ),
-                      style: TextStyle(color: cs.onSurfaceVariant),
-                    )
-                  : ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 320),
-                      child: SingleChildScrollView(
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerLow,
-                            borderRadius: AppRadii.brMd,
-                          ),
-                          child: SelectableText(
-                            text,
-                            style: const TextStyle(fontSize: 14.5, height: 1.45),
-                          ),
-                        ),
-                      ),
-                    ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: loading ? null : () => runOcr(force: true),
-                child: Text(lib.t('Re-run', 'Повторить')),
-              ),
-              if (text.isNotEmpty) ...[
-                TextButton(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: text));
-                    Navigator.pop(ctx);
-                  },
-                  child: Text(lib.t('Copy', 'Копировать')),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final idx = note.blocks.indexOf(b);
-                    final inserted = <String, dynamic>{
-                      'id': uid(),
-                      'type': 'text',
-                      'text': text,
-                      'marks': <dynamic>[],
-                    };
-                    setState(() {
-                      if (idx >= 0) {
-                        note.blocks.insert(idx + 1, inserted);
-                      } else {
-                        note.blocks.add(inserted);
-                      }
-                    });
-                    recordChange();
-                    Navigator.pop(ctx);
-                  },
-                  child: Text(lib.t('Insert into note', 'Вставить в заметку')),
-                ),
-              ] else
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text(lib.t('Close', 'Закрыть')),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  void _syncControllersToBlocks() {
-    for (final b in note.blocks) {
-      final id = b['id'] as String?;
-      if (id == null) continue;
-      final c = controllers[id];
-      if (c != null) b['text'] = c.text;
-    }
-  }
-
-  void _refreshMathSuggestions({bool notify = true}) {
-    if (lib.mathMode == 'off') {
-      if (_mathSuggestions.isNotEmpty) {
-        _mathSuggestions = const [];
-        if (notify && mounted) setState(() {});
-      }
-      return;
-    }
-    _syncControllersToBlocks();
-    final eval = MathEngine.evaluateNote(note);
-    final pending = <MathLineResult>[];
-    for (final line in eval.lines) {
-      if (!line.isValid) continue;
-      if (line.hasTrailingEquals) {
-        pending.add(line);
-      } else if (line.hasExistingResult &&
-          line.existingResultStart != null &&
-          line.existingResultEnd != null) {
-        final b = note.blocks
-            .where((x) => x['id'] == line.blockId)
-            .firstOrNull;
-        final txt = (b?['text'] as String?) ?? '';
-        final s = line.existingResultStart!.clamp(0, txt.length);
-        final e = line.existingResultEnd!.clamp(s, txt.length);
-        if (txt.substring(s, e).trim() != line.formattedValue) {
-          pending.add(line);
-        }
-      }
-    }
-    _mathSuggestions = pending;
-    if (notify && mounted) setState(() {});
-  }
-
-  void _applyMathSuggestion(MathLineResult m) {
-    final b = note.blocks.where((x) => x['id'] == m.blockId).firstOrNull;
-    if (b == null || m.existingResultStart == null || m.existingResultEnd == null) {
-      return;
-    }
-    final c = controller(b);
-    final txt = c.text;
-    final start = m.existingResultStart!.clamp(0, txt.length);
-    final end = m.existingResultEnd!.clamp(start, txt.length);
-    final insertion = ' ${m.formattedValue}';
-    final nextText = txt.replaceRange(start, end, insertion);
-    final nextCaret = start + insertion.length;
-    _applyingMath = true;
-    try {
-      b['text'] = nextText;
-      c.value = TextEditingValue(
-        text: nextText,
-        selection: TextSelection.collapsed(offset: nextCaret),
-      );
-      b['marks'] = c.marks;
-    } finally {
-      _applyingMath = false;
-    }
-    recordChange();
-    _refreshMathSuggestions();
-    if (lib.mathMode == 'auto') {
-      _recalculateDependentMathBlocks(excludeBlockId: null);
-    }
-  }
-
-  void _recalculateDependentMathBlocks({String? excludeBlockId}) {
-    if (_applyingMath || lib.mathMode != 'auto') return;
-    _syncControllersToBlocks();
-    final eval = MathEngine.evaluateNote(note);
-    bool anyUpdated = false;
-    _applyingMath = true;
-    try {
-      for (final entry in eval.byBlockId.entries) {
-        final blockId = entry.key;
-        final b = note.blocks.where((x) => x['id'] == blockId).firstOrNull;
-        if (b == null) continue;
-        final c = controllers[blockId];
-        var txt = c?.text ?? (b['text'] as String? ?? '');
-        final activeSel = (blockId == excludeBlockId && c != null)
-            ? c.selection
-            : null;
-
-        final updates = entry.value
-            .where(
-              (m) =>
-                  m.isValid &&
-                  m.hasExistingResult &&
-                  m.existingResultStart != null &&
-                  m.existingResultEnd != null,
-            )
-            .toList()
-          ..sort((a, b2) => b2.existingResultStart!.compareTo(a.existingResultStart!));
-
-        bool blockChanged = false;
-        for (final m in updates) {
-          final s = m.existingResultStart!.clamp(0, txt.length);
-          final e = m.existingResultEnd!.clamp(s, txt.length);
-          // Do not overwrite while the user's caret is actively editing this RHS result.
-          if (activeSel != null &&
-              activeSel.isValid &&
-              activeSel.baseOffset >= s &&
-              activeSel.baseOffset <= e) {
-            continue;
-          }
-          if (txt.substring(s, e).trim() == m.formattedValue) continue;
-          txt = txt.replaceRange(s, e, ' ${m.formattedValue}');
-          blockChanged = true;
-        }
-        if (blockChanged) {
-          b['text'] = txt;
-          if (c != null) {
-            final prevSel = c.selection;
-            final clampedOffset = prevSel.isValid
-                ? prevSel.extentOffset.clamp(0, txt.length)
-                : txt.length;
-            c.value = TextEditingValue(
-              text: txt,
-              selection: TextSelection.collapsed(offset: clampedOffset),
-            );
-            b['marks'] = c.marks;
-          }
-          anyUpdated = true;
-        }
-      }
-    } finally {
-      _applyingMath = false;
-    }
-    if (anyUpdated) {
-      recordChange();
-    }
-  }
-
-  void _handleMathAfterTextChange(
-    Map<String, dynamic> b,
-    MarkController c, {
-    required bool grew,
-  }) {
-    if (_applyingMath) return;
-    if (lib.mathMode == 'off') {
-      if (_mathSuggestions.isNotEmpty) {
-        setState(() => _mathSuggestions = const []);
-      }
-      return;
-    }
-    _syncControllersToBlocks();
-    final blockId = b['id'] as String? ?? '';
-    final mode = MathNotesMode.parse(lib.mathMode);
-
-    if (mode == MathNotesMode.auto && grew) {
-      final caret = c.selection.isValid ? c.selection.extentOffset : c.text.length;
-      final eval = MathEngine.evaluateNote(note);
-      final blockLines = eval.byBlockId[blockId] ?? const [];
-      for (final m in blockLines) {
-        if (!m.isValid ||
-            !m.hasTrailingEquals ||
-            m.existingResultStart == null ||
-            m.existingResultEnd == null) {
-          continue;
-        }
-        // Trigger auto-insert when caret is right at the end of a `expr =` line.
-        if (caret >= m.existingResultStart! && caret <= m.lineEndOffset) {
-          final start = m.existingResultStart!.clamp(0, c.text.length);
-          final end = m.existingResultEnd!.clamp(start, c.text.length);
-          final insertion = ' ${m.formattedValue}';
-          final nextText = c.text.replaceRange(start, end, insertion);
-          _applyingMath = true;
-          try {
-            b['text'] = nextText;
-            c.value = TextEditingValue(
-              text: nextText,
-              selection: TextSelection.collapsed(offset: start + insertion.length),
-            );
-            b['marks'] = c.marks;
-          } finally {
-            _applyingMath = false;
-          }
-          recordChange();
-          break;
-        }
-      }
-    }
-
-    if (mode == MathNotesMode.auto) {
-      _recalculateDependentMathBlocks(excludeBlockId: blockId);
-    }
-    _refreshMathSuggestions();
   }
 
   void error(Object e) {
@@ -5205,7 +4298,7 @@ class NoteEditorState extends State<NoteEditor> {
       case 'attach':
         return tool(
           AppIcons.attachments,
-          lib.t('Attach files', 'Прикрепить файлы'),
+          lib.t('Attach a file', 'Прикрепить файл'),
           attach,
         );
       case 'draw':
@@ -5393,41 +4486,9 @@ class NoteEditorState extends State<NoteEditor> {
                       await insertOrEditLink();
                     case 'paste_image':
                       await pasteClipboardImage(imageOnly: false);
-                    case 'find_in_note':
-                      openFindBar();
-                    case 'cycle_math_mode':
-                      final next = switch (lib.mathMode) {
-                        'auto' => 'suggest',
-                        'suggest' => 'off',
-                        _ => 'auto',
-                      };
-                      await lib.preference('mathMode', next);
-                      _refreshMathSuggestions();
                   }
                 },
                 itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'find_in_note',
-                    child: Text(
-                      lib.t('Find in note (Ctrl+F)', 'Найти в заметке (Ctrl+F)'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'cycle_math_mode',
-                    child: Text(
-                      switch (lib.mathMode) {
-                        'auto' => lib.t(
-                          'Math Notes: Auto insert',
-                          'Математика: автовывод',
-                        ),
-                        'suggest' => lib.t(
-                          'Math Notes: Suggest',
-                          'Математика: предложение',
-                        ),
-                        _ => lib.t('Math Notes: Off', 'Математика: выкл.'),
-                      },
-                    ),
-                  ),
                   PopupMenuItem(
                     value: 'insert_link',
                     child: Text(
@@ -5634,11 +4695,6 @@ class NoteEditorState extends State<NoteEditor> {
 
   Map<ShortcutActivator, VoidCallback> _buildEditorShortcuts() {
     final map = <ShortcutActivator, VoidCallback>{
-      ...() {
-        final act = ShortcutCodec.parse(lib.shortcutFor('findInNote'));
-        if (act == null) return <ShortcutActivator, VoidCallback>{};
-        return {act: openFindBar};
-      }(),
       const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyV,
         physicalKey: PhysicalKeyboardKey.keyV,
@@ -5721,51 +4777,7 @@ class NoteEditorState extends State<NoteEditor> {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (_mathSuggestions.isNotEmpty)
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Row(
-                      children: [
-                        for (final m in _mathSuggestions)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ActionChip(
-                              key: ValueKey(
-                                'math-suggest-${m.blockId}-${m.lineIndex}',
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              avatar: Icon(
-                                AppIcons.math,
-                                size: 15,
-                                color: cs.primary,
-                              ),
-                              backgroundColor: cs.primary.withValues(
-                                alpha: 0.13,
-                              ),
-                              side: BorderSide(
-                                color: cs.primary.withValues(alpha: 0.45),
-                              ),
-                              shape: const StadiumBorder(),
-                              label: Text(
-                                '= ${m.formattedValue}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: cs.primary,
-                                ),
-                              ),
-                              tooltip:
-                                  '${m.expression} = ${m.formattedValue}',
-                              onPressed: () => _applyMathSuggestion(m),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                )
-              else if (_linkSuggestions.isNotEmpty)
+              if (_linkSuggestions.isNotEmpty)
                 Expanded(
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -5855,7 +4867,6 @@ class NoteEditorState extends State<NoteEditor> {
               const SizedBox(width: 14),
             ],
           ),
-          _buildInNoteFindBar(cs),
           Expanded(
             child: Builder(
               builder: (context) {
@@ -5993,9 +5004,7 @@ class NoteEditorState extends State<NoteEditor> {
                                 isCollapsed);
 
                         Widget rowBody = Row(
-                          crossAxisAlignment: isCollapsible
-                              ? CrossAxisAlignment.center
-                              : CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (isCollapsible)
                               AnimatedContainer(
@@ -6010,7 +5019,10 @@ class NoteEditorState extends State<NoteEditor> {
                                   duration: const Duration(milliseconds: 120),
                                   opacity: showChevron ? 1 : 0,
                                   child: Padding(
-                                    padding: const EdgeInsets.only(right: 2),
+                                    padding: EdgeInsets.only(
+                                      top: alwaysShowChevron ? 4 : 5,
+                                      right: 2,
+                                    ),
                                     child: InkWell(
                                       key: ValueKey('collapse-${b['id']}'),
                                       borderRadius: BorderRadius.circular(8),
@@ -6241,16 +5253,14 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Text(
                       '#',
                       style: TextStyle(
                         fontSize: 13.5,
                         height: 1.2,
-                        leadingDistribution: TextLeadingDistribution.even,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         color: cs.primary,
                       ),
                     ),
@@ -6284,7 +5294,6 @@ class NoteEditorState extends State<NoteEditor> {
                           style: TextStyle(
                             fontSize: 13.5,
                             height: 1.2,
-                            leadingDistribution: TextLeadingDistribution.even,
                             color: cs.onSurface,
                           ),
                           decoration: InputDecoration(
@@ -6292,13 +5301,12 @@ class NoteEditorState extends State<NoteEditor> {
                             hintStyle: TextStyle(
                               fontSize: 13.5,
                               height: 1.2,
-                              leadingDistribution: TextLeadingDistribution.even,
                               color: cs.onSurfaceVariant.withValues(alpha: .75),
                             ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
-                            isCollapsed: true,
+                            isDense: true,
                             contentPadding: EdgeInsets.zero,
                           ),
                         ),
@@ -6446,8 +5454,6 @@ class NoteEditorState extends State<NoteEditor> {
             }
           },
           onChanged: (v) {
-            final prevLen = (b['text'] as String? ?? '').length;
-            final grew = v.length > prevLen;
             _preferredCaretX = -1;
             c.maybeTransform(
               typography: lib.typographicReplacements,
@@ -6471,7 +5477,6 @@ class NoteEditorState extends State<NoteEditor> {
               return;
             }
             continueList(b, c.text);
-            _handleMathAfterTextChange(b, c, grew: grew);
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
@@ -6761,17 +5766,8 @@ class NoteEditorState extends State<NoteEditor> {
           r'\.(png|jpe?g|gif|webp|bmp)$',
           caseSensitive: false,
         ).hasMatch(name);
-        final isPdf = name.toLowerCase().endsWith('.pdf');
-        final isScan = b['scan'] == true;
-        final isCompact = b['view'] == 'compact';
-        final sizePref = (b['size'] as String?) ?? 'full'; // 'small' | 'medium' | 'full'
         final cacheHint =
             (b['sha256'] ?? b['attachmentId'] ?? b['id'])?.toString();
-        final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);
-        final sizeLabel = bytes.length >= 1024 * 1024
-            ? '${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB'
-            : '${(bytes.length / 1024).ceil()} KB';
-
         if (image) {
           final provider = ImageByteCache.providerFor(
             rawData,
@@ -6812,216 +5808,8 @@ class NoteEditorState extends State<NoteEditor> {
             );
           }
 
-          Widget buildImageMenu({bool lightIcon = true}) => PopupMenuButton<String>(
-            key: ValueKey('img-menu-${b['id']}'),
-            tooltip: lib.t('Image actions', 'Действия с изображением'),
-            icon: Icon(
-              Icons.more_vert,
-              size: 18,
-              color: lightIcon ? Colors.white : cs.onSurfaceVariant,
-            ),
-            padding: const EdgeInsets.all(4),
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-            onSelected: (action) async {
-              switch (action) {
-                case 'open':
-                  openFullImage();
-                case 'toggle_view':
-                  setState(() {
-                    b['view'] = isCompact ? 'large' : 'compact';
-                  });
-                  recordChange();
-                case 'size_small':
-                case 'size_medium':
-                case 'size_full':
-                  setState(() {
-                    b['view'] = 'large';
-                    b['size'] = action.substring(5);
-                  });
-                  recordChange();
-                case 'rename':
-                  await _renameAttachment(b);
-                case 'ocr_text':
-                  await _showImageOcrDialog(b);
-                case 'copy_img':
-                  await Native.writeClipboardImage(rawData);
-                case 'download':
-                  await _saveAttachmentToDownloads(name, rawData);
-                case 'delete':
-                  setState(() => note.blocks.remove(b));
-                  recordChange();
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'open',
-                child: Row(
-                  children: [
-                    const Icon(Icons.fullscreen, size: 18),
-                    const SizedBox(width: 8),
-                    Text(lib.t('Open full size', 'Открыть полностью')),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'toggle_view',
-                child: Row(
-                  children: [
-                    Icon(
-                      isCompact
-                          ? Icons.photo_size_select_large_rounded
-                          : Icons.view_agenda_outlined,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      isCompact
-                          ? lib.t('Large view', 'Крупный вид')
-                          : lib.t('Compact view', 'Компактный вид'),
-                    ),
-                  ],
-                ),
-              ),
-              if (!isCompact) ...[
-                PopupMenuItem(
-                  value: 'size_small',
-                  child: Row(
-                    children: [
-                      Icon(
-                        sizePref == 'small' ? Icons.check_rounded : Icons.photo_size_select_small_rounded,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(lib.t('Size: Small', 'Размер: Маленький')),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'size_medium',
-                  child: Row(
-                    children: [
-                      Icon(
-                        sizePref == 'medium' ? Icons.check_rounded : Icons.photo_size_select_large_rounded,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(lib.t('Size: Medium', 'Размер: Средний')),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'size_full',
-                  child: Row(
-                    children: [
-                      Icon(
-                        sizePref == 'full' ? Icons.check_rounded : Icons.aspect_ratio_rounded,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(lib.t('Size: Large', 'Размер: Крупный')),
-                    ],
-                  ),
-                ),
-              ],
-              const PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'rename',
-                child: Row(
-                  children: [
-                    const Icon(AppIcons.rename, size: 18),
-                    const SizedBox(width: 8),
-                    Text(lib.t('Rename', 'Переименовать')),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'ocr_text',
-                child: Row(
-                  children: [
-                    const Icon(Icons.text_snippet_rounded, size: 18),
-                    const SizedBox(width: 8),
-                    Text(lib.t('Recognize text (OCR)', 'Распознать текст (OCR)')),
-                  ],
-                ),
-              ),
-              if (Platform.isWindows)
-                PopupMenuItem(
-                  value: 'copy_img',
-                  child: Row(
-                    children: [
-                      const Icon(Icons.copy_rounded, size: 18),
-                      const SizedBox(width: 8),
-                      Text(lib.t('Copy image', 'Копировать картинку')),
-                    ],
-                  ),
-                ),
-              PopupMenuItem(
-                value: 'download',
-                child: Row(
-                  children: [
-                    const Icon(Icons.download_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Text(lib.t('Save to Downloads', 'Скачать в Загрузки')),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'delete',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline, size: 18, color: cs.error),
-                    const SizedBox(width: 8),
-                    Text(
-                      lib.t('Delete', 'Удалить'),
-                      style: TextStyle(color: cs.error),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-
-          if (isCompact) {
-            return Container(
-              key: ValueKey('file-compact-${b['id']}'),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLow,
-                border: Border.all(color: cs.outlineVariant.withValues(alpha: .6)),
-                borderRadius: AppRadii.brMd,
-              ),
-              child: ListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
-                leading: ClipRRect(
-                  borderRadius: AppRadii.brSm,
-                  child: Image(
-                    image: provider,
-                    width: 40,
-                    height: 40,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                  ),
-                ),
-                title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(sizeLabel, style: const TextStyle(fontSize: 11)),
-                trailing: buildImageMenu(lightIcon: false),
-                onTap: openFullImage,
-              ),
-            );
-          }
-
-          final fullWidthDefault =
+          final fullWidthImage =
               Platform.isAndroid || MediaQuery.sizeOf(context).width < 600;
-          final double? maxImgWidth = switch (sizePref) {
-            'small' => 240.0,
-            'medium' => 420.0,
-            _ => null,
-          };
-          final double maxImgHeight = switch (sizePref) {
-            'small' => 200.0,
-            'medium' => 320.0,
-            _ => 420.0,
-          };
           return Align(
             alignment: Alignment.centerLeft,
             child: ClipRRect(
@@ -7030,7 +5818,7 @@ class NoteEditorState extends State<NoteEditor> {
                 children: [
                   GestureDetector(
                     onTap: openFullImage,
-                    child: (fullWidthDefault && maxImgWidth == null)
+                    child: fullWidthImage
                         ? SizedBox(
                             width: double.infinity,
                             child: Image(
@@ -7045,10 +5833,7 @@ class NoteEditorState extends State<NoteEditor> {
                             ),
                           )
                         : ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: maxImgWidth ?? double.infinity,
-                              maxHeight: maxImgHeight,
-                            ),
+                            constraints: const BoxConstraints(maxHeight: 360),
                             child: Image(
                               image: provider,
                               gaplessPlayback: true,
@@ -7066,7 +5851,102 @@ class NoteEditorState extends State<NoteEditor> {
                     child: Material(
                       color: Colors.black.withValues(alpha: 0.48),
                       shape: const CircleBorder(),
-                      child: buildImageMenu(lightIcon: true),
+                      child: PopupMenuButton<String>(
+                        key: ValueKey('img-menu-${b['id']}'),
+                        tooltip: lib.t('Image actions', 'Действия с изображением'),
+                        icon: const Icon(
+                          Icons.more_vert,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                        padding: const EdgeInsets.all(4),
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        onSelected: (action) async {
+                          if (action == 'open') {
+                            openFullImage();
+                          } else if (action == 'download') {
+                            try {
+                              final savedPath = await Native.saveToDownloads(
+                                name,
+                                rawData,
+                              );
+                              if (savedPath != null && mounted) {
+                                final messenger = ScaffoldMessenger.of(context);
+                                messenger.hideCurrentSnackBar();
+                                final ctrl = messenger.showSnackBar(
+                                  SnackBar(
+                                    duration: const Duration(seconds: 2),
+                                    behavior: SnackBarBehavior.floating,
+                                    content: Text(
+                                      lib.t(
+                                        'Saved to Downloads',
+                                        'Сохранено в Загрузки',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                                Timer(const Duration(seconds: 2), () {
+                                  if (mounted) ctrl.close();
+                                });
+                              }
+                            } catch (e) {
+                              error(e);
+                            }
+                          } else if (action == 'delete') {
+                            setState(() => note.blocks.remove(b));
+                            recordChange();
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'open',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.fullscreen, size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t('Open full size', 'Открыть полностью'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'download',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.download_outlined, size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t(
+                                    'Save to Downloads',
+                                    'Скачать в Загрузки',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: cs.error,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  lib.t('Delete', 'Удалить'),
+                                  style: TextStyle(color: cs.error),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -7074,183 +5954,33 @@ class NoteEditorState extends State<NoteEditor> {
             ),
           );
         }
-
-        Future<void> openFilePrimary() async {
-          try {
-            await Native.open(name, rawData);
-          } catch (e) {
-            error(e);
-          }
-        }
-
-        final fileMenu = PopupMenuButton<String>(
-          key: ValueKey('file-menu-${b['id']}'),
-          tooltip: lib.t('Attachment actions', 'Действия с вложением'),
-          icon: Icon(Icons.more_vert, size: 18, color: cs.onSurfaceVariant),
-          padding: const EdgeInsets.all(4),
-          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-          onSelected: (action) async {
-            switch (action) {
-              case 'open_ext':
-                try {
-                  await Native.open(name, rawData);
-                } catch (e) {
-                  error(e);
-                }
-              case 'toggle_view':
-                setState(() {
-                  b['view'] = isCompact ? 'large' : 'compact';
-                });
-                recordChange();
-              case 'rename':
-                await _renameAttachment(b);
-              case 'download':
-                await _saveAttachmentToDownloads(name, rawData);
-              case 'delete':
-                setState(() => note.blocks.remove(b));
-                recordChange();
-            }
-          },
-          itemBuilder: (_) => [
-            PopupMenuItem(
-              value: 'open_ext',
-              child: Row(
-                children: [
-                  const Icon(Icons.open_in_new_rounded, size: 18),
-                  const SizedBox(width: 8),
-                  Text(lib.t('Open', 'Открыть')),
-                ],
-              ),
-            ),
-            PopupMenuItem(
-              value: 'toggle_view',
-              child: Row(
-                children: [
-                  Icon(
-                    isCompact
-                        ? Icons.view_stream_outlined
-                        : Icons.view_headline_rounded,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    isCompact
-                        ? lib.t('Large card', 'Крупная карточка')
-                        : lib.t('Compact view', 'Компактный вид'),
-                  ),
-                ],
-              ),
-            ),
-            const PopupMenuDivider(),
-            PopupMenuItem(
-              value: 'rename',
-              child: Row(
-                children: [
-                  const Icon(AppIcons.rename, size: 18),
-                  const SizedBox(width: 8),
-                  Text(lib.t('Rename', 'Переименовать')),
-                ],
-              ),
-            ),
-            PopupMenuItem(
-              value: 'download',
-              child: Row(
-                children: [
-                  const Icon(Icons.download_outlined, size: 18),
-                  const SizedBox(width: 8),
-                  Text(lib.t('Save to Downloads', 'Скачать в Загрузки')),
-                ],
-              ),
-            ),
-            PopupMenuItem(
-              value: 'delete',
-              child: Row(
-                children: [
-                  Icon(Icons.delete_outline, size: 18, color: cs.error),
-                  const SizedBox(width: 8),
-                  Text(
-                    lib.t('Delete', 'Удалить'),
-                    style: TextStyle(color: cs.error),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-
-        final fileIcon = isScan
-            ? Icons.document_scanner_rounded
-            : isPdf
-            ? Icons.picture_as_pdf_rounded
-            : Icons.insert_drive_file_outlined;
-        final actionHint = isPdf
-            ? lib.t('Tap to preview PDF', 'Нажмите для просмотра PDF')
-            : lib.t('Tap to open', 'Нажмите, чтобы открыть');
-
-        if (isCompact) {
-          return Container(
-            key: ValueKey('file-compact-${b['id']}'),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerLow,
-              border: Border.all(color: cs.outlineVariant.withValues(alpha: .55)),
-              borderRadius: AppRadii.brMd,
-            ),
-            child: ListTile(
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              contentPadding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
-              leading: Icon(fileIcon, size: 19, color: cs.primary),
-              title: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    sizeLabel,
-                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                  ),
-                  fileMenu,
-                ],
-              ),
-              onTap: openFilePrimary,
-            ),
-          );
-        }
-
+        final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);
         return Container(
-          key: ValueKey('file-card-${b['id']}'),
           decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: .65)),
-            borderRadius: AppRadii.brMd,
+            border: Border.all(color: cs.outlineVariant),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: ListTile(
-            contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
-            leading: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: .12),
-                borderRadius: AppRadii.brSm,
-              ),
-              child: Icon(fileIcon, color: cs.primary, size: 22),
+            dense: true,
+            leading: Icon(
+              name.toLowerCase().endsWith('.pdf')
+                  ? Icons.picture_as_pdf_outlined
+                  : Icons.insert_drive_file_outlined,
+              color: cs.primary,
             ),
-            title: Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-            ),
+            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
-              '${isScan ? '${lib.t('Scan', 'Скан')} · ' : ''}$sizeLabel · $actionHint',
-              style: const TextStyle(fontSize: 11.5),
+              '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
+              style: const TextStyle(fontSize: 11),
             ),
-            trailing: fileMenu,
-            onTap: openFilePrimary,
+            trailing: const Icon(Icons.open_in_new, size: 16),
+            onTap: () async {
+              try {
+                await Native.open(name, rawData);
+              } catch (e) {
+                error(e);
+              }
+            },
           ),
         );
       default:
@@ -7682,8 +6412,6 @@ class NoteEditorState extends State<NoteEditor> {
   void dispose() {
     _spellTimer?.cancel();
     _scrollController.dispose();
-    _findCtrl.dispose();
-    _findFocus.dispose();
     title.dispose();
     titleFocus.dispose();
     tags.dispose();

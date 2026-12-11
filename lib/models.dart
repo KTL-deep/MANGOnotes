@@ -10,7 +10,6 @@ class SystemFolders {
   static const String notes = 'notes';
   static const String quickNotes = 'quick_notes';
   static const String imported = 'imported';
-  static const String mathNotes = 'math_notes';
   static const String callRecordings = 'call_recordings';
   static const String deleted = 'deleted';
   static const String recent = 'recent';
@@ -22,7 +21,6 @@ class SystemFolders {
     notes,
     quickNotes,
     imported,
-    mathNotes,
     callRecordings,
   };
 }
@@ -111,10 +109,14 @@ class Note {
 
   factory Note.from(Map<String, dynamic> j) => Note(
     id: j['id'],
-    folder: j['folder'] ?? 'notes',
+    folder: switch (j['folder']) {
+      null || 'math_notes' => SystemFolders.notes,
+      final String id => id,
+      _ => SystemFolders.notes,
+    },
     title: j['title'] ?? '',
     tags: j['tags'] ?? '',
-    source: j['source'] as String?,
+    source: j['source'] == 'math' ? null : j['source'] as String?,
     pinned: j['pinned'] ?? false,
     locked: j['locked'] ?? false,
     cipher: j['cipher'] ?? '',

@@ -17,7 +17,6 @@ import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
-import 'ui/global_search_dialog.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -35,7 +34,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.1-beta',
+  defaultValue: '1.3.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -395,15 +394,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (mounted) {
                 _openAndroidQuickNote();
               }
-            case 'droppedFiles':
-              final rawList = data['files'];
-              if (mounted && rawList is List && rawList.isNotEmpty) {
-                final files = rawList
-                    .whereType<Map>()
-                    .map((e) => Map<String, dynamic>.from(e))
-                    .toList();
-                await _handleDroppedFiles(files);
-              }
           }
         } catch (_) {}
       }
@@ -441,70 +431,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// Handles shared URLs/text from Android browsers (Auto Link Title style):
   /// creates a new note with site title + description + link, or inserts into
   /// an existing note chosen by the user.
-  Future<void> _handleDroppedFiles(List<Map<String, dynamic>> files) async {
-    if (files.isEmpty || !mounted) return;
-    final Note target;
-    final cur = selected;
-    if (cur == null || cur.deleted != null || cur.purged || cur.locked) {
-      target = lib.create(view);
-      setState(() {
-        selected = target;
-        mobilePage = 2;
-      });
-    } else {
-      target = cur;
-    }
-    int added = 0;
-    for (final file in files) {
-      final name = (file['name'] as String?) ?? 'file';
-      final data = (file['data'] as String?) ?? '';
-      if (data.isEmpty) continue;
-      if (name.toLowerCase().endsWith('.folio')) {
-        try {
-          await lib.merge(
-            Map<String, dynamic>.from(
-              jsonDecode(utf8.decode(base64Decode(data))),
-            ),
-          );
-          added++;
-        } catch (e) {
-          error(e);
-        }
-        continue;
-      }
-      target.blocks.add({
-        'id': uid(),
-        'type': 'file',
-        'name': name,
-        'data': data,
-      });
-      added++;
-    }
-    if (added > 0) {
-      lib.changed(target);
-      if (mounted) {
-        setState(() {});
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        final ctrl = messenger.showSnackBar(
-          SnackBar(
-            duration: const Duration(seconds: 2),
-            behavior: SnackBarBehavior.floating,
-            content: Text(
-              lib.t(
-                'Attached $added file(s)',
-                'Прикреплено файлов: $added',
-              ),
-            ),
-          ),
-        );
-        Timer(const Duration(seconds: 2), () {
-          if (mounted) ctrl.close();
-        });
-      }
-    }
-  }
-
   Future<void> _handleAndroidShare(String sharedText, String subject) async {
     final choice = await showShareLinkSheet(
       context: context,
@@ -732,38 +658,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> openGlobalSearch({String initialQuery = ''}) async {
-    final selection = await showGlobalSearchDialog(
-      context: context,
-      lib: lib,
-      initialQuery: initialQuery,
-    );
-    if (selection == null || !mounted) return;
-    final target = selection.note;
-    if (target.deleted != null) {
-      lib.ensureNoteAttachmentsLoaded(target);
-      setState(() {
-        view = SystemFolders.deleted;
-        selectedIds.clear();
-        selectMode = false;
-        selected = target;
-        _lastClickedNoteId = target.id;
-        mobilePage = 2;
-      });
-    } else {
-      navigateToNote(target.id);
-    }
-    if (selection.highlightQuery.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          editor.currentState?.openFindBar(
-            initialQuery: selection.highlightQuery,
-          );
-        }
-      });
-    }
-  }
-
   void navBack() {
     final prev = navHistory.back();
     if (prev != null) {
@@ -902,7 +796,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     SystemFolders.notes => lib.t('All Notes', 'Все заметки'),
     SystemFolders.quickNotes => lib.t('Quick Notes', 'Быстрые заметки'),
     SystemFolders.imported => lib.t('Imported Notes', 'Импортированные заметки'),
-    SystemFolders.mathNotes => lib.t('Math Notes', 'Математические заметки'),
     SystemFolders.callRecordings =>
       lib.t('Call Recordings', 'Записи разговоров'),
     _ =>
@@ -1301,7 +1194,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     SystemFolders.recent => lib.t('Recently Opened', 'Недавно открытые'),
     SystemFolders.pinned => lib.t('Pinned', 'Закреплённые'),
     SystemFolders.imported => lib.t('Imported Notes', 'Импортированные заметки'),
-    SystemFolders.mathNotes => lib.t('Math Notes', 'Математические заметки'),
     SystemFolders.callRecordings =>
       lib.t('Call Recordings', 'Записи разговоров'),
     SystemFolders.deleted => lib.t('Recently Deleted', 'Недавно удалённые'),
@@ -1638,9 +1530,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     bind('newNote', const _NewIntent());
     bind('newFolder', const _NewFolderIntent());
     bind('duplicateNote', const _DuplicateIntent());
-    bind('findInNote', const _FindInNoteIntent());
     bind('search', const _SearchIntent());
-    bind('openAttachments', const _OpenAttachmentsIntent());
     bind('settings', const _SettingsIntent());
     bind('closeWindow', const _CloseWindowIntent());
     bind('quickNote', const _QuickNoteIntent());
@@ -1943,26 +1833,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               return null;
             },
           ),
-          _FindInNoteIntent: CallbackAction<_FindInNoteIntent>(
-            onInvoke: (_) {
-              final cur = selected;
-              if (cur != null && (!cur.locked || lib.unlocked.contains(cur.id))) {
-                editor.currentState?.openFindBar();
-              } else {
-                unawaited(openGlobalSearch(initialQuery: query));
-              }
-              return null;
-            },
-          ),
           _SearchIntent: CallbackAction<_SearchIntent>(
             onInvoke: (_) {
-              unawaited(openGlobalSearch(initialQuery: query));
-              return null;
-            },
-          ),
-          _OpenAttachmentsIntent: CallbackAction<_OpenAttachmentsIntent>(
-            onInvoke: (_) {
-              choose(SystemFolders.attachments);
+              setState(() => mobilePage = 1);
+              searchFocus.requestFocus();
               return null;
             },
           ),
@@ -2028,9 +1902,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           _EscapeIntent: CallbackAction<_EscapeIntent>(
             onInvoke: (_) {
-              if (editor.currentState?.isFindOpen == true) {
-                editor.currentState?.closeFindBar();
-              } else if (isFullscreen) {
+              if (isFullscreen) {
                 Native.toggleFullscreen(enabled: false);
               } else if (selectedIds.isNotEmpty || selectMode) {
                 clearMultiSelection();
@@ -2638,7 +2510,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           _folderReorderSlot(null, i, 0),
                           folderRow(roots[i], 0),
                         ],
-                        if (roots.isNotEmpty)
+                        if (roots.isNotEmpty || _draggingFolderId != null)
                           _folderReorderSlot(null, roots.length, 0),
                       ];
                     }(),
@@ -2646,12 +2518,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       SystemFolders.imported,
                       AppIcons.imported,
                       lib.t('Imported Notes', 'Импортированные заметки'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.mathNotes,
-                      AppIcons.math,
-                      lib.t('Math Notes', 'Математические заметки'),
                       smart: true,
                     ),
                     if (lib.hasCallRecordings)
@@ -2818,12 +2684,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
                 const Spacer(),
                 IconButton(
-                  tooltip: lib.t(
-                    'Global search (Ctrl+Shift+F)',
-                    'Глобальный поиск (Ctrl+Shift+F)',
-                  ),
-                  onPressed: () => openGlobalSearch(initialQuery: query),
-                  icon: const Icon(AppIcons.search),
+                  tooltip: lib.t('Search notes', 'Поиск заметок'),
+                  onPressed: () {
+                    choose('all');
+                    searchFocus.requestFocus();
+                  },
+                  icon: const Icon(Icons.search),
                 ),
                 AnimatedPressScale(
                   haptic: true,
@@ -2883,7 +2749,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         final hovering = candidates.isNotEmpty;
         return AnimatedContainer(
           duration: AppMotion.duration(context, AppMotion.fast),
-          height: activeDrag ? (hovering ? 18 : 10) : 0,
+          height: activeDrag ? 18 : 0,
           margin: EdgeInsets.only(left: 16.0 + depth * 14.0, right: 16.0),
           alignment: Alignment.center,
           child: hovering
@@ -2986,6 +2852,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (touchFolders) {
         row = LongPressDraggable<_FolderDrag>(
           data: _FolderDrag(f.id),
+          maxSimultaneousDrags: 1,
           delay: const Duration(milliseconds: 260),
           hapticFeedbackOnStart: true,
           dragAnchorStrategy: pointerDragAnchorStrategy,
@@ -2997,7 +2864,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             setState(() => _draggingFolderId = f.id);
           },
           onDragUpdate: (details) {
-            _folderDragStart ??= details.globalPosition;
+            _folderDragStart ??= details.globalPosition - details.delta;
             if ((details.globalPosition - _folderDragStart!).distance > 12.0) {
               _folderDragMoved = true;
             }
@@ -3016,6 +2883,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       } else {
         row = Draggable<_FolderDrag>(
           data: _FolderDrag(f.id),
+          maxSimultaneousDrags: 1,
           dragAnchorStrategy: pointerDragAnchorStrategy,
           feedback: feedback,
           childWhenDragging: Opacity(opacity: .45, child: row),
@@ -3064,7 +2932,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final hideFolderDots = Platform.isAndroid || phone;
     final active = view == id;
-    final count = lib.countForView(id);
+    final count = lib.visible(id, '').length;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: GestureDetector(
@@ -3595,7 +3463,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               'Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
                             ),
                           )) {
-                            await lib.bulkPurge(notes);
+                            await lib.bulkPurge(
+                              lib.visible(SystemFolders.deleted, ''),
+                            );
                             if (mounted) {
                               setState(() {
                                 if (selected != null &&
@@ -3641,7 +3511,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   },
                   itemBuilder: (_) => [
-                    if (view == SystemFolders.deleted && notes.isNotEmpty) ...[
+                    if (view == SystemFolders.deleted &&
+                        lib.visible(SystemFolders.deleted, '').isNotEmpty) ...[
                       PopupMenuItem(
                         key: const ValueKey('trash-delete-all'),
                         value: 'trash_delete_all',
@@ -3833,29 +3704,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               decoration: InputDecoration(
                 hintText: lib.t('Search', 'Поиск'),
                 prefixIcon: const Icon(AppIcons.search, size: 21),
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (query.isNotEmpty)
-                      IconButton(
-                        tooltip: lib.t('Clear', 'Очистить'),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
                         onPressed: () {
                           search.clear();
                           setState(() => query = '');
                         },
                         icon: const Icon(AppIcons.clear, size: 18),
                       ),
-                    IconButton(
-                      key: const ValueKey('open-global-search-btn'),
-                      tooltip: lib.t(
-                        'Global search & filters (Ctrl+Shift+F)',
-                        'Глобальный поиск и фильтры (Ctrl+Shift+F)',
-                      ),
-                      onPressed: () => openGlobalSearch(initialQuery: query),
-                      icon: const Icon(Icons.tune_rounded, size: 19),
-                    ),
-                  ],
-                ),
                 filled: true,
                 fillColor: cs.surfaceContainer,
                 border: OutlineInputBorder(
@@ -3946,7 +3803,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                       () {
                                         final sf = subFolders[i];
                                         final sfCount =
-                                            lib.countForView(sf.id);
+                                            lib.visible(sf.id, '').length;
                                         return Material(
                                           color: Colors.transparent,
                                           child: InkWell(
@@ -4647,8 +4504,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.more, size: 20),
                   onSelected: (v) => guard(() async {
                     switch (v) {
-                      case 'find_in_note':
-                        editor.currentState?.openFindBar();
                       case 'pin':
                         n.pinned = !n.pinned;
                         lib.changed(n);
@@ -4673,17 +4528,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   }),
                   itemBuilder: (_) => [
-                    if (!n.locked || lib.unlocked.contains(n.id))
-                      PopupMenuItem(
-                        value: 'find_in_note',
-                        child: Row(
-                          children: [
-                            const Icon(AppIcons.search, size: 18),
-                            const SizedBox(width: 10),
-                            Text(lib.t('Find in note', 'Найти в заметке')),
-                          ],
-                        ),
-                      ),
                     PopupMenuItem(
                       value: 'pin',
                       child: Row(
@@ -4940,11 +4784,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     options.add((
       SystemFolders.quickNotes,
       lib.t('Quick Notes', 'Быстрые заметки'),
-      0,
-    ));
-    options.add((
-      SystemFolders.mathNotes,
-      lib.t('Math Notes', 'Математические заметки'),
       0,
     ));
 
@@ -5443,49 +5282,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     value: lib.autoSortChecklists,
                     onChanged: (v) async {
                       await lib.preference('autoSortChecklists', v.toString());
-                      update(() {});
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    lib.t('Math Notes', 'Математические заметки'),
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    lib.t(
-                      'Evaluate expressions, percentages, functions, and variables inline (e.g. price = 1500, price * 3 - 15% =)',
-                      'Вычисляйте формулы, проценты, функции и переменные прямо в тексте (например: цена = 1500, цена * 3 - 15% =)',
-                    ),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: [
-                      ButtonSegment(
-                        value: 'auto',
-                        label: Text(lib.t('Auto insert', 'Автовывод')),
-                      ),
-                      ButtonSegment(
-                        value: 'suggest',
-                        label: Text(lib.t('Suggest', 'Предлагать')),
-                      ),
-                      ButtonSegment(
-                        value: 'off',
-                        label: Text(lib.t('Off', 'Выкл.')),
-                      ),
-                    ],
-                    selected: {lib.mathMode},
-                    onSelectionChanged: (sel) async {
-                      if (sel.isEmpty) return;
-                      await lib.preference('mathMode', sel.first);
                       update(() {});
                     },
                   ),
@@ -6187,16 +5983,8 @@ class _DuplicateIntent extends Intent {
   const _DuplicateIntent();
 }
 
-class _FindInNoteIntent extends Intent {
-  const _FindInNoteIntent();
-}
-
 class _SearchIntent extends Intent {
   const _SearchIntent();
-}
-
-class _OpenAttachmentsIntent extends Intent {
-  const _OpenAttachmentsIntent();
 }
 
 class _SettingsIntent extends Intent {

@@ -159,7 +159,6 @@ class LinkUtils {
   /// Finds all auto-detected external URLs / app URIs in [text], trimming
   /// trailing sentence punctuation.
   static List<({int start, int end, String url})> findUrls(String text) {
-    if (!text.contains(':')) return const [];
     final hits = <({int start, int end, String url})>[];
     for (final m in urlPattern.allMatches(text)) {
       var end = m.end;

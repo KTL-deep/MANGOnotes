@@ -501,7 +501,7 @@ void main(List<String> args) async {
       'Folders support reparenting and prevent cyclic nesting',
     );
     await s2.moveFolder(fBeta, newParentId: null);
-    final reordered = await s2.reorderFolder(fBeta, -1);
+    final reordered = await s2.moveFolderToPosition(fBeta, parentId: null, targetIndex: 0);
     final rootOrder = s2
         .childFolders(null)
         .where((f) => f.id != 'notes')
@@ -514,13 +514,11 @@ void main(List<String> args) async {
 
     final qNote = s2.create(SystemFolders.quickNotes);
     final iNote = s2.create(SystemFolders.imported);
-    final mNote = s2.create(SystemFolders.mathNotes);
     check(
       !s2.hasCallRecordings &&
           s2.visible(SystemFolders.quickNotes, '').single.id == qNote.id &&
-          s2.visible(SystemFolders.imported, '').single.id == iNote.id &&
-          s2.visible(SystemFolders.mathNotes, '').single.id == mNote.id,
-      'System folders isolate Quick, Imported and Math notes; Call Recordings stays hidden when empty',
+          s2.visible(SystemFolders.imported, '').single.id == iNote.id,
+      'System folders isolate Quick and Imported notes; Call Recordings stays hidden when empty',
     );
     final callNote = s2.create(SystemFolders.callRecordings);
     check(
@@ -1535,7 +1533,6 @@ void main(List<String> args) async {
       find.text('Quick Notes').evaluate().isNotEmpty &&
           find.text('Recently Opened').evaluate().isNotEmpty &&
           find.text('Imported Notes').evaluate().isNotEmpty &&
-          find.text('Math Notes').evaluate().isNotEmpty &&
           find.text('Call Recordings').evaluate().isEmpty,
       'Sidebar displays all required system folders and hides empty Call Recordings',
     );

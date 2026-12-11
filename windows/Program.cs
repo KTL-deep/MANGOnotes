@@ -387,67 +387,6 @@ internal sealed class FlutterWindow : Form
         base.OnHandleCreated(e);
         TaskbarIdentity.ApplyWindowProperties(Handle);
         ApplyWindowCorners(rounded: !isFullscreen);
-        EnableFileDrop(Handle);
-    }
-
-    static void EnableFileDrop(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero) return;
-        try
-        {
-            Engine.DragAcceptFiles(hwnd, true);
-            Engine.ChangeWindowMessageFilterEx(hwnd, 0x0233, 1, IntPtr.Zero); // WM_DROPFILES
-            Engine.ChangeWindowMessageFilterEx(hwnd, 0x004A, 1, IntPtr.Zero); // WM_COPYDATA
-            Engine.ChangeWindowMessageFilterEx(hwnd, 0x0049, 1, IntPtr.Zero); // WM_COPYGLOBALDATA
-        }
-        catch { }
-    }
-
-    async void HandleDropFiles(IntPtr hDrop)
-    {
-        var paths = new List<string>();
-        try
-        {
-            uint count = Engine.DragQueryFileW(hDrop, 0xFFFFFFFFu, null, 0);
-            for (uint i = 0; i < count && i < 32; i++)
-            {
-                uint len = Engine.DragQueryFileW(hDrop, i, null, 0);
-                if (len == 0) continue;
-                var sb = new StringBuilder((int)len + 2);
-                Engine.DragQueryFileW(hDrop, i, sb, (uint)sb.Capacity);
-                var p = sb.ToString();
-                if (File.Exists(p)) paths.Add(p);
-            }
-        }
-        finally
-        {
-            Engine.DragFinish(hDrop);
-        }
-        if (paths.Count == 0 || IsDisposed || messenger == IntPtr.Zero) return;
-        try
-        {
-            var dropped = await Task.Run(() =>
-            {
-                var list = new List<object>();
-                foreach (var p in paths)
-                {
-                    var info = new FileInfo(p);
-                    long limit = (info.Extension.Equals(".folio", StringComparison.OrdinalIgnoreCase) ? 256 : 25) * 1024L * 1024L;
-                    if (info.Length <= 0 || info.Length > limit) continue;
-                    list.Add(new
-                    {
-                        name = info.Name,
-                        data = Convert.ToBase64String(File.ReadAllBytes(info.FullName)),
-                    });
-                }
-                return list;
-            });
-            if (dropped.Count > 0 && !IsDisposed)
-            {
-                SendHostEvent(JsonSerializer.Serialize(new { @event = "droppedFiles", files = dropped }));
-            }
-        }
-        catch { }
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -527,16 +466,9 @@ internal sealed class FlutterWindow : Form
     protected override void WndProc(ref Message m)
     {
         const int WM_CLOSE = 0x0010;
-        const int WM_DROPFILES = 0x0233;
         const int WM_MENUCHAR = 0x0120;
         const int WM_SYSCHAR = 0x0106;
         const int WM_CHAR = 0x0102;
-        if (m.Msg == WM_DROPFILES)
-        {
-            HandleDropFiles(m.WParam);
-            m.Result = IntPtr.Zero;
-            return;
-        }
         if (m.Msg == WM_MENUCHAR)
         {
             // Suppress Windows warning beep (MNC_CLOSE << 16) on Alt / Ctrl+Alt shortcuts.
@@ -596,32 +528,6 @@ internal sealed class FlutterWindow : Form
                             }
                         }
                         break;
-                    case "pickMultiple":
-                        using (var dialog = new OpenFileDialog { Title = "Add files", CheckFileExists = true, Multiselect = true })
-                        {
-                            if (dialog.ShowDialog(this) == DialogResult.OK)
-                            {
-                                var files = new List<object>();
-                                foreach (var fn in dialog.FileNames)
-                                {
-                                    var info = new FileInfo(fn);
-                                    long limit = (info.Extension.Equals(".folio", StringComparison.OrdinalIgnoreCase) ? 256 : 25) * 1024L * 1024L;
-                                    if (info.Length > limit)
-                                        throw new IOException($"File \"{info.Name}\" exceeds the import limit (25 MB per attachment, 256 MB per backup).");
-                                    files.Add(new { name = info.Name, data = Convert.ToBase64String(await File.ReadAllBytesAsync(info.FullName)) });
-                                }
-                                value = files;
-                            }
-                            else value = Array.Empty<object>();
-                        }
-                        break;
-                    case "ocrImage":
-                        {
-                            var imgBytes = Convert.FromBase64String(a.GetProperty("data").GetString() ?? "");
-                            string? prefLang = a.TryGetProperty("lang", out var lProp) ? lProp.GetString() : null;
-                            value = await OcrNative.RecognizeBytesAsync(imgBytes, prefLang);
-                            break;
-                        }
                     case "export":
                         using (var dialog = new SaveFileDialog { Title = "Export", FileName = SafeName(a.GetProperty("name").GetString()!), OverwritePrompt = true })
                         {
@@ -1013,10 +919,6 @@ internal static class Engine
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("dwmapi.dll")] internal static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
     [DllImport("shell32.dll")] internal static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
-    [DllImport("shell32.dll")] internal static extern void DragAcceptFiles(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fAccept);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] internal static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder? lpszFile, uint cch);
-    [DllImport("shell32.dll")] internal static extern void DragFinish(IntPtr hDrop);
-    [DllImport("user32.dll")] internal static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint message, uint action, IntPtr pChangeFilterStruct);
 }
 
 /// Pins taskbar relaunch identity directly to MANGOnotes.exe (and its icon)

@@ -218,7 +218,6 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
       (id: SystemFolders.notes, name: lib.t('Unfiled Notes', 'Без папки')),
       (id: SystemFolders.quickNotes, name: lib.t('Quick Notes', 'Быстрые заметки')),
       (id: SystemFolders.imported, name: lib.t('Imported Notes', 'Импортированные заметки')),
-      (id: SystemFolders.mathNotes, name: lib.t('Math Notes', 'Математические заметки')),
     ];
     for (final f in lib.folders) {
       if (!f.removed && f.rule == null && f.id != SystemFolders.notes) {

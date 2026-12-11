@@ -5,7 +5,7 @@ import 'attachment_store.dart';
 
 /// Transactional, zero-data-loss SQLite schema migrations driven by PRAGMA user_version.
 class DatabaseMigrations {
-  static const int currentVersion = 3;
+  static const int currentVersion = 2;
 
   static Future<int> run(
     NoteDatabase db,
@@ -115,27 +115,6 @@ class DatabaseMigrations {
         );
       }
 
-      if (startVersion < 3) {
-        await db.execute(
-          'CREATE TABLE IF NOT EXISTS ocr_cache ('
-          'sha256 TEXT PRIMARY KEY, '
-          'text TEXT NOT NULL, '
-          'lang TEXT NOT NULL, '
-          'updated_at INTEGER NOT NULL)',
-        );
-        await db.execute(
-          'CREATE TABLE IF NOT EXISTS search_history ('
-          'query TEXT PRIMARY KEY, '
-          'used_at INTEGER NOT NULL)',
-        );
-        await _createFtsTableSafe(db);
-        await _recordMigration(
-          db,
-          3,
-          'FTS5 full-text search index, OCR cache, and search history',
-        );
-      }
-
       await db.execute('PRAGMA user_version = $currentVersion');
       await db.execute('COMMIT');
     } catch (_) {
@@ -162,33 +141,6 @@ class DatabaseMigrations {
       'INSERT OR REPLACE INTO schema_migrations (version, applied_at, description) VALUES '
       '($version, $now, ${NoteDatabase.quote(description)})',
     );
-  }
-
-  static Future<void> _createFtsTableSafe(NoteDatabase db) async {
-    const candidates = [
-      "CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5("
-          "note_id UNINDEXED, title, body, tags, attachments, ocr_text, "
-          "tokenize='unicode61 remove_diacritics 2')",
-      "CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5("
-          "note_id UNINDEXED, title, body, tags, attachments, ocr_text, "
-          "tokenize='unicode61')",
-      "CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts4("
-          "note_id, title, body, tags, attachments, ocr_text, "
-          "tokenize=unicode61)",
-    ];
-    for (final sql in candidates) {
-      try {
-        await db.execute('SAVEPOINT sp_fts_init');
-        await db.execute(sql);
-        await db.execute('RELEASE sp_fts_init');
-        return;
-      } catch (_) {
-        try {
-          await db.execute('ROLLBACK TO sp_fts_init');
-          await db.execute('RELEASE sp_fts_init');
-        } catch (_) {}
-      }
-    }
   }
 
   static Future<void> _backupBeforeMigration(

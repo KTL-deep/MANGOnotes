@@ -85,27 +85,6 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
               } else if (captureClip) {
                 await _captureFromBrowserOrClipboard();
               }
-            case 'droppedFiles':
-              final rawList = data['files'];
-              if (mounted && !note.locked && rawList is List) {
-                bool added = false;
-                for (final item in rawList.whereType<Map>()) {
-                  final name = (item['name'] as String?) ?? 'file';
-                  final raw = (item['data'] as String?) ?? '';
-                  if (raw.isEmpty) continue;
-                  note.blocks.add({
-                    'id': uid(),
-                    'type': 'file',
-                    'name': name,
-                    'data': raw,
-                  });
-                  added = true;
-                }
-                if (added) {
-                  lib.changed(note);
-                  setState(() => _editorRev++);
-                }
-              }
           }
         } catch (_) {}
       }

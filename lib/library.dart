@@ -4,13 +4,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
-import 'data/search_index.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
-import 'data/smart_search.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
-import 'editor/math_engine.dart';
 import 'models.dart';
 import 'platform.dart';
 
@@ -94,8 +91,6 @@ class Library extends ChangeNotifier {
 
   final db = NoteDatabase();
   late AttachmentStore attachments;
-  SearchIndex? _searchIndex;
-  SearchIndex? get searchIndex => _searchIndex;
   String dataDirectory = '';
   bool portableMode = false;
   int schemaVersion = 0;
@@ -118,7 +113,6 @@ class Library extends ChangeNotifier {
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
-  String mathMode = 'auto'; // 'auto' | 'suggest' | 'off'
   String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
   bool quickNoteAlwaysOnTop = true;
   bool quickNoteResumeLast = true;
@@ -136,10 +130,6 @@ class Library extends ChangeNotifier {
   Future<void> _queue = Future.value();
   Timer? _timer;
   Timer? _editSyncTimer;
-  Timer? _markOpenedTimer;
-  final Map<String, ({int updated, bool hasMath})> _mathNoteCache = {};
-  final Map<String, int> _viewCountCache = {};
-  List<String>? _tagsCache;
   String webDavUrl = '';
   String webDavUser = '';
   String webDavPassword = '';
@@ -170,17 +160,13 @@ class Library extends ChangeNotifier {
   /// Returns all unique normalized tags currently used by active, unprotected notes
   /// (unused tags are automatically hidden).
   List<String> tags() {
-    final cached = _tagsCache;
-    if (cached != null) return cached;
     final found = <String>{};
     for (final n in notes) {
       if (!n.purged && n.deleted == null && !n.locked) {
         found.addAll(n.tagSet);
       }
     }
-    final list = found.toList()..sort();
-    _tagsCache = list;
-    return list;
+    return found.toList()..sort();
   }
 
   /// Finds the most recently edited unlocked Quick Note (when [forceNew] is false
@@ -394,7 +380,6 @@ class Library extends ChangeNotifier {
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
     autoSortChecklists =
         (await db.getSetting('autoSortChecklists') ?? 'false') == 'true';
-    mathMode = MathNotesMode.parse(await db.getSetting('mathMode')).storageKey;
     final tm = await db.getSetting('tagMatchMode');
     tagMatchMode = tm == 'any' ? 'any' : 'all';
     quickNoteAlwaysOnTop =
@@ -437,126 +422,7 @@ class Library extends ChangeNotifier {
         await _finishAttachmentCleanup();
       }
     }
-    _searchIndex = SearchIndex(
-      db: db,
-      attachments: attachments,
-      loadBlockBytes: loadAttachmentBlockBytes,
-      onIndexChanged: notifyListeners,
-    );
-    await _searchIndex!.init(notes);
-    Future<void>.delayed(
-      const Duration(milliseconds: 800),
-      () => _searchIndex?.scheduleBackgroundScan(notes),
-    );
     notifyListeners();
-  }
-
-  Future<Uint8List?> loadAttachmentBlockBytes(Map<String, dynamic> block) async {
-    final inline = block['data'];
-    if (inline is String && inline.isNotEmpty) {
-      try {
-        return base64Decode(inline);
-      } catch (_) {}
-    }
-    final rel = block['relPath'];
-    if (rel is String && rel.isNotEmpty) {
-      final b64 = await attachments.readBase64(rel);
-      if (b64 != null && b64.isNotEmpty) {
-        try {
-          return base64Decode(b64);
-        } catch (_) {}
-      }
-    }
-    return null;
-  }
-
-  /// Cached OCR text for an image attachment block, if available.
-  String? cachedOcrText(Map<String, dynamic> block) =>
-      _searchIndex?.cachedTextForBlock(block);
-
-  /// Explicitly runs (or re-runs) local OCR on an image attachment block.
-  Future<String> recognizeAttachmentText(
-    Note note,
-    Map<String, dynamic> block, {
-    bool force = false,
-  }) async {
-    final idx = _searchIndex;
-    if (idx == null) return '';
-    return idx.recognizeBlockNow(note, block, force: force);
-  }
-
-  /// Executes FTS5 + smart-filter global search across unlocked notes (optionally including Trash).
-  Future<List<SearchHit>> globalSearch(
-    String rawQuery, {
-    Set<SearchFilterKind> filters = const {},
-    bool includeTrash = true,
-  }) async {
-    final parsed = SmartSearchQuery.parse(
-      rawQuery,
-      explicitFilters: filters,
-      includeTrash: includeTrash,
-    );
-    final idx = _searchIndex;
-    if (idx != null) {
-      return idx.search(notes, parsed);
-    }
-    final hits = <SearchHit>[];
-    for (final n in notes) {
-      if (!parsed.matchesStructuredFilters(n)) continue;
-      if (parsed.terms.isNotEmpty) {
-        final low = n.plain.toLowerCase();
-        if (!parsed.terms.every((t) => low.contains(t.toLowerCase()))) continue;
-      }
-      hits.add(
-        SearchHit(
-          note: n,
-          score: n.updated.toDouble(),
-          snippet: SearchHighlightHelper.extractSnippet(n.previewText, parsed.terms),
-          matchSource: parsed.terms.isEmpty ? 'filter' : 'body',
-        ),
-      );
-    }
-    hits.sort((a, b) => b.note.updated.compareTo(a.note.updated));
-    return hits;
-  }
-
-  List<String> get recentSearchQueries =>
-      _searchIndex?.recentQueries ?? const [];
-
-  Future<void> recordSearchQuery(String q) async =>
-      _searchIndex?.recordSearchQuery(q);
-
-  Future<void> removeSearchQuery(String q) async =>
-      _searchIndex?.removeSearchQuery(q);
-
-  Future<void> clearSearchHistory() async =>
-      _searchIndex?.clearSearchHistory();
-
-  /// Human-readable source folder label for search result badges.
-  String folderLabelForNote(Note n) {
-    if (n.deleted != null) return t('Recently Deleted', 'Недавно удалённые');
-    if (n.folder == SystemFolders.quickNotes || n.source == 'quick') {
-      return t('Quick Notes', 'Быстрые заметки');
-    }
-    if (n.folder == SystemFolders.imported || n.source == 'imported') {
-      return t('Imported', 'Импортированные');
-    }
-    if (n.folder == SystemFolders.mathNotes || n.source == 'math') {
-      return t('Math Notes', 'Математические заметки');
-    }
-    if (n.folder == SystemFolders.callRecordings ||
-        n.source == 'call_recording') {
-      return t('Call Recordings', 'Записи звонков');
-    }
-    for (final f in folders) {
-      if (!f.removed && f.id == n.folder) {
-        if (f.id == SystemFolders.notes) {
-          return t('All Notes', 'Все заметки');
-        }
-        return f.name;
-      }
-    }
-    return t('All Notes', 'Все заметки');
   }
 
   Future<void> _hydrateAttachments(
@@ -883,88 +749,14 @@ class Library extends ChangeNotifier {
     return value;
   }
 
-  @override
-  void notifyListeners() {
-    _viewCountCache.clear();
-    _tagsCache = null;
-    super.notifyListeners();
-  }
-
-  /// O(1)-cached check whether [note] belongs to the Math Notes section.
-  bool noteHasMathCached(Note n) {
-    if (n.locked || n.purged) return false;
-    if (n.folder == SystemFolders.mathNotes || n.source == 'math') return true;
-    final cached = _mathNoteCache[n.id];
-    if (cached != null && cached.updated == n.updated) return cached.hasMath;
-    final has = MathEngine.noteHasMath(n);
-    _mathNoteCache[n.id] = (updated: n.updated, hasMath: has);
-    return has;
-  }
-
-  /// Fast O(1)-cached note count per sidebar view without sorting.
-  int countForView(String view) {
-    final hit = _viewCountCache[view];
-    if (hit != null) return hit;
-    Folder? folder;
-    for (final f in folders) {
-      if (f.id == view) {
-        folder = f;
-        break;
-      }
-    }
-    final descendants = folder?.rule != null ? folderDescendantMap() : null;
-    final parsedFolderRule =
-        folder?.rule != null ? SmartFolderRule.parse(folder!.rule!) : null;
-    int count = 0;
-    for (final n in notes) {
-      if (n.purged) continue;
-      if (view == SystemFolders.deleted) {
-        if (n.deleted != null) count++;
-        continue;
-      }
-      if (n.deleted != null) continue;
-      final matches = switch (view) {
-        SystemFolders.all => true,
-        SystemFolders.pinned => n.pinned,
-        SystemFolders.recent => n.openedAt != null,
-        SystemFolders.quickNotes =>
-          n.folder == SystemFolders.quickNotes || n.source == 'quick',
-        SystemFolders.imported =>
-          n.folder == SystemFolders.imported || n.source == 'imported',
-        SystemFolders.mathNotes => noteHasMathCached(n),
-        SystemFolders.callRecordings =>
-          n.folder == SystemFolders.callRecordings ||
-              n.source == 'call_recording',
-        SystemFolders.checklist => !n.locked && n.matchesRule('checklist'),
-        SystemFolders.attachments => !n.locked && n.matchesRule('attachments'),
-        _ =>
-          view.startsWith('#')
-              ? (!n.locked && n.tagSet.contains(view.toLowerCase()))
-              : (parsedFolderRule != null
-                    ? matchesSmartRule(
-                        n,
-                        parsedFolderRule,
-                        folderDescendants: descendants,
-                      )
-                    : n.folder == view),
-      };
-      if (matches) count++;
-    }
-    _viewCountCache[view] = count;
-    return count;
-  }
-
   Future<void> _enqueue(
     Future<void> Function() action, {
     bool affectSaveState = true,
-    bool silent = false,
   }) {
-    if (!silent) {
-      saving = true;
-      _pendingSaves++;
-      if (!saveFailed) status = '';
-      notifyListeners();
-    }
+    saving = true;
+    _pendingSaves++;
+    if (!saveFailed) status = '';
+    notifyListeners();
     final result = _queue.then((_) => action());
     _queue = result
         .catchError((Object e) {
@@ -974,10 +766,8 @@ class Library extends ChangeNotifier {
           }
         })
         .whenComplete(() {
-          if (!silent) {
-            saving = --_pendingSaves > 0;
-            notifyListeners();
-          }
+          saving = --_pendingSaves > 0;
+          notifyListeners();
         });
     return result;
   }
@@ -1035,10 +825,6 @@ class Library extends ChangeNotifier {
         } else {
           await db.put(target.id, 'note', toWrite);
         }
-        await _searchIndex?.indexNote(target);
-        if (!target.locked && !target.purged) {
-          _searchIndex?.enqueueNoteForOcr(target);
-        }
         _failedNoteIds.remove(target.id);
         if (_failedNoteIds.isEmpty && saveFailed) {
           saveFailed = false;
@@ -1057,27 +843,15 @@ class Library extends ChangeNotifier {
   void markOpened(Note note) {
     if (note.purged || note.deleted != null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final wasNeverOpened = note.openedAt == null;
     note.openedAt = now;
     lastOpenedNoteId = note.id;
-    if (wasNeverOpened) {
-      _viewCountCache.remove(SystemFolders.recent);
-    }
-    final noteId = note.id;
-    _markOpenedTimer?.cancel();
-    _markOpenedTimer = Timer(const Duration(milliseconds: 320), () {
-      _enqueue(
-        () async {
-          await db.execute(
-            'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
-            '(${NoteDatabase.quote(noteId)}, $now)',
-          );
-          await db.setting('lastOpenedNoteId', noteId);
-        },
-        affectSaveState: false,
-        silent: true,
+    _enqueue(() async {
+      await db.execute(
+        'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
+        '(${NoteDatabase.quote(note.id)}, $now)',
       );
-    });
+      await db.setting('lastOpenedNoteId', note.id);
+    }, affectSaveState: false);
   }
 
   /// Resolves the last opened active note (used for startup restore & Android left-swipe).
@@ -1220,7 +994,6 @@ class Library extends ChangeNotifier {
       _loadViewSorts(await db.getSetting('viewSorts'));
       _loadViewGroups(await db.getSetting('viewGroups'));
       _loadToolbarSetting(await db.getSetting('toolbarItems'));
-      await _searchIndex?.rebuildIndex(notes);
       notifyListeners();
     } catch (_) {
       // Ignore transient cross-window reload errors.
@@ -1233,7 +1006,6 @@ class Library extends ChangeNotifier {
         switch (folder) {
           SystemFolders.quickNotes => 'quick',
           SystemFolders.imported => 'imported',
-          SystemFolders.mathNotes => 'math',
           SystemFolders.callRecordings => 'call_recording',
           _ => null,
         };
@@ -1400,24 +1172,6 @@ class Library extends ChangeNotifier {
     return true;
   }
 
-  Future<bool> reorderFolder(Folder folder, int delta) async {
-    if (folder.id == 'notes') return false;
-    final siblings = childFolders(
-      folder.parent,
-    ).where((f) => f.id != 'notes').toList();
-    final idx = siblings.indexWhere((f) => f.id == folder.id);
-    if (idx < 0) return false;
-    final nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= siblings.length) return false;
-    final moved = siblings.removeAt(idx);
-    siblings.insert(nextIdx, moved);
-    for (int i = 0; i < siblings.length; i++) {
-      siblings[i].order = i + 1;
-      await folderSave(siblings[i]);
-    }
-    return true;
-  }
-
   /// Moves [folder] to [parentId] at sibling index [targetIndex] (0-based among
   /// non-system siblings) and persists contiguous order indices.
   Future<bool> moveFolderToPosition(
@@ -1425,7 +1179,7 @@ class Library extends ChangeNotifier {
     required String? parentId,
     required int targetIndex,
   }) async {
-    if (folder.id == 'notes') return false;
+    if (folder.id == SystemFolders.notes || folder.removed) return false;
     if (folder.rule != null && parentId != null) return false;
     if (parentId == folder.id) return false;
     if (parentId != null && isDescendantFolder(parentId, folder.id)) {
@@ -1821,7 +1575,6 @@ class Library extends ChangeNotifier {
       n.locked = false;
       unlocked.remove(n.id);
       n.updated = stamp;
-      await _searchIndex?.removeNote(n.id);
       await _finishAttachmentCleanup();
       await Native.notifyChanged(noteId: n.id);
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -1863,7 +1616,6 @@ class Library extends ChangeNotifier {
       n.locked = true;
       n.updated = stamp;
       unlocked.add(n.id);
-      await _searchIndex?.removeNote(n.id);
       await _finishAttachmentCleanup();
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       await db.execute('VACUUM');
@@ -2024,8 +1776,6 @@ class Library extends ChangeNotifier {
         autoCorrect = value != 'false';
       case 'autoSortChecklists':
         autoSortChecklists = value == 'true';
-      case 'mathMode':
-        mathMode = MathNotesMode.parse(value).storageKey;
       case 'defaultGroupBy':
         defaultGroupBy = const ['date', 'tags', 'none'].contains(value)
             ? value
@@ -2128,12 +1878,6 @@ class Library extends ChangeNotifier {
               .toSet();
     final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
     final q = query.toLowerCase().trim();
-    final parsedQuery = q.isEmpty
-        ? null
-        : SmartSearchQuery.parse(
-            query,
-            includeTrash: view == SystemFolders.deleted,
-          );
     final result = notes.where((n) {
       if (n.purged) return false;
       if (view == SystemFolders.deleted) return n.deleted != null;
@@ -2157,7 +1901,6 @@ class Library extends ChangeNotifier {
             n.folder == SystemFolders.quickNotes || n.source == 'quick',
           SystemFolders.imported =>
             n.folder == SystemFolders.imported || n.source == 'imported',
-          SystemFolders.mathNotes => noteHasMathCached(n),
           SystemFolders.callRecordings =>
             n.folder == SystemFolders.callRecordings ||
                 n.source == 'call_recording',
@@ -2176,22 +1919,12 @@ class Library extends ChangeNotifier {
                       : n.folder == view),
         };
       }
-      if (!inView) return false;
-      if (parsedQuery == null || parsedQuery.isEmpty) return true;
-      if (n.locked) return false;
-      if (!parsedQuery.matchesStructuredFilters(n)) return false;
-      if (parsedQuery.terms.isEmpty) return true;
-      final ocrJoined = n.blocks
-          .where((b) => b['type'] == 'file')
-          .map((b) => cachedOcrText(b) ?? '')
-          .where((s) => s.isNotEmpty)
-          .join(' ');
-      final haystack = ocrJoined.isEmpty
-          ? n.plain.toLowerCase()
-          : '${n.plain} $ocrJoined'.toLowerCase();
-      return parsedQuery.terms.every(
-        (word) => haystack.contains(word.toLowerCase()),
-      );
+      return inView &&
+          (q.isEmpty ||
+              (!n.locked &&
+                  q
+                      .split(RegExp(r'\s+'))
+                      .every((word) => n.plain.toLowerCase().contains(word))));
     }).toList();
 
     if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
@@ -2635,8 +2368,6 @@ class Library extends ChangeNotifier {
       }
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
-      await _searchIndex?.rebuildIndex(notes);
-      _searchIndex?.scheduleBackgroundScan(notes);
     } catch (e) {
       lastSyncError = e.toString();
       rethrow;
@@ -2701,8 +2432,6 @@ class Library extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _editSyncTimer?.cancel();
-    _markOpenedTimer?.cancel();
-    _searchIndex?.dispose();
     db.close();
     super.dispose();
   }

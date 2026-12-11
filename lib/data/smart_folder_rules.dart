@@ -443,14 +443,6 @@ class SmartFolderRule {
       'quick' => const SmartFolderRule(
         conditions: [SmartCondition(type: SmartConditionType.quickNote)],
       ),
-      'math' => const SmartFolderRule(
-        conditions: [
-          SmartCondition(
-            type: SmartConditionType.folder,
-            value: SystemFolders.mathNotes,
-          ),
-        ],
-      ),
       _ => SmartFolderRule(
         conditions: [
           SmartCondition(
@@ -525,7 +517,6 @@ class SmartFolderRule {
       }
       return null;
     }
-    if (block['scan'] == true) return 'scan';
     final name = ((block['name'] as String?) ?? '').toLowerCase();
     final ext = name.contains('.') ? name.split('.').last : '';
     if (const ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic', 'svg']

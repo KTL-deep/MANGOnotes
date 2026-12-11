@@ -28,7 +28,6 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
     with WidgetsBindingObserver {
   Library get lib => widget.lib;
   bool isFullscreen = false;
-  final GlobalKey<NoteEditorState> _editorKey = GlobalKey<NoteEditorState>();
 
   Note? get note =>
       lib.notes.where((n) => n.id == widget.noteId && !n.purged).firstOrNull;
@@ -62,28 +61,6 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
           case 'fullscreenChanged':
             if (mounted) {
               setState(() => isFullscreen = data['value'] == true);
-            }
-          case 'droppedFiles':
-            final n = note;
-            final rawList = data['files'];
-            if (mounted && n != null && !n.locked && rawList is List) {
-              bool added = false;
-              for (final item in rawList.whereType<Map>()) {
-                final name = (item['name'] as String?) ?? 'file';
-                final raw = (item['data'] as String?) ?? '';
-                if (raw.isEmpty) continue;
-                n.blocks.add({
-                  'id': uid(),
-                  'type': 'file',
-                  'name': name,
-                  'data': raw,
-                });
-                added = true;
-              }
-              if (added) {
-                lib.changed(n);
-                setState(() {});
-              }
             }
         }
       } catch (_) {}
@@ -154,18 +131,9 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
           physicalKey: PhysicalKeyboardKey.digit0,
           control: true,
         ): () => Native.focusMainWindow(),
-        const PhysicalShortcutActivator(
-          LogicalKeyboardKey.keyF,
-          physicalKey: PhysicalKeyboardKey.keyF,
-          control: true,
-        ): () => _editorKey.currentState?.openFindBar(),
         const SingleActivator(LogicalKeyboardKey.f11): _toggleFullscreen,
         const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_editorKey.currentState?.isFindOpen == true) {
-            _editorKey.currentState?.closeFindBar();
-          } else if (isFullscreen) {
-            Native.toggleFullscreen(enabled: false);
-          }
+          if (isFullscreen) Native.toggleFullscreen(enabled: false);
         },
       },
       child: Focus(
@@ -360,7 +328,9 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                           : AbsorbPointer(
                               absorbing: n.deleted != null,
                               child: NoteEditor(
-                                key: _editorKey,
+                                key: ValueKey(
+                                  'win-${n.id}-${lib.unlocked.contains(n.id)}',
+                                ),
                                 note: n,
                                 lib: lib,
                                 changed: () {

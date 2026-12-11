@@ -16,7 +16,6 @@ class Native {
   ]) async {
     final interactive = [
       'pick',
-      'pickMultiple',
       'export',
       'authenticate',
       'unprotect',
@@ -72,29 +71,6 @@ class Native {
   static Future<Map<String, dynamic>?> pick() async {
     final value = await call('pick');
     return value == null ? null : Map<String, dynamic>.from(value);
-  }
-
-  static Future<List<Map<String, dynamic>>> pickMultiple() async {
-    final value = await call('pickMultiple');
-    if (value is! List) return const [];
-    return value
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
-
-  /// Runs local on-device OCR (Windows.Media.Ocr on Windows / ML Kit on Android)
-  /// on an encoded image (PNG/JPEG/BMP/WebP) and returns `{text, lang}`.
-  static Future<Map<String, dynamic>> ocrImage(
-    String base64Data, {
-    String? lang,
-  }) async {
-    final value = await tryCall('ocrImage', {
-      'data': base64Data,
-      if (lang != null && lang.isNotEmpty) 'lang': lang,
-    });
-    if (value is Map) return Map<String, dynamic>.from(value);
-    return const {'text': '', 'lang': ''};
   }
 
   static Future<void> open(String name, String data) async =>
