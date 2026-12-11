@@ -76,7 +76,7 @@ class SmartSearchQuery {
     // Unchecked tasks (must precede general checklist patterns)
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?(?:с\s+)?(?:невыполненн\w*|незаверш[её]нн\w*|открыт\w*)\s+задач\w*(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?(?:с\s+)?(?:невыполненн\p{L}*|незаверш[её]нн\p{L}*|открыт\p{L}*)\s+задач\p{L}*(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -110,7 +110,7 @@ class SmartSearchQuery {
     // Documents / PDF
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?(?:с\s+документ\w*|с\s+pdf|с\s+пдф|документы)(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?(?:с\s+документ\p{L}*|с\s+pdf|с\s+пдф|документы)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -127,7 +127,7 @@ class SmartSearchQuery {
     // Images / photos
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?(?:с\s+изображен\w*|с\s+картинк\w*|с\s+фото\w*)(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?(?:с\s+изображен\p{L}*|с\s+картинк\p{L}*|с\s+фото\p{L}*)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -144,7 +144,7 @@ class SmartSearchQuery {
     // Attachments
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?(?:с\s+вложен\w*|с\s+файл\w*)(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?(?:с\s+вложен\p{L}*|с\s+файл\p{L}*)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -161,7 +161,7 @@ class SmartSearchQuery {
     // Tables
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?с\s+таблиц\w*(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?с\s+таблиц\p{L}*(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -178,7 +178,7 @@ class SmartSearchQuery {
     // Links
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?со?\s+ссылк\w*(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?со?\s+ссылк\p{L}*(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -195,7 +195,7 @@ class SmartSearchQuery {
     // Drawings
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:заметки\s+)?с\s+рисунк\w*(?=$|\s)',
+        r'(?:^|\s)(?:заметки\s+)?с\s+рисунк\p{L}*(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -212,7 +212,7 @@ class SmartSearchQuery {
     // Pinned
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:закрепл[её]нн\w*(?:\s+заметки)?|pinned(?:\s+notes)?)(?=$|\s)',
+        r'(?:^|\s)(?:закрепл[её]нн\p{L}*(?:\s+заметки)?|pinned(?:\s+notes)?)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -221,7 +221,7 @@ class SmartSearchQuery {
     // Dates: created today / updated today / today / yesterday / week / month
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:созданн\w*\s+сегодня|создано\s+сегодня|created\s+today)(?=$|\s)',
+        r'(?:^|\s)(?:созданн\p{L}*\s+сегодня|создано\s+сегодня|created\s+today)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -229,7 +229,7 @@ class SmartSearchQuery {
     ),
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:измен[её]нн\w*\s+сегодня|обновл[её]нн\w*\s+сегодня|(?:updated|edited|modified)\s+today)(?=$|\s)',
+        r'(?:^|\s)(?:измен[её]нн\p{L}*\s+сегодня|обновл[её]нн\p{L}*\s+сегодня|(?:updated|edited|modified)\s+today)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -245,7 +245,7 @@ class SmartSearchQuery {
     ),
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:созданн\w*\s+вчера|за\s+вчера|вчера|yesterday)(?=$|\s)',
+        r'(?:^|\s)(?:созданн\p{L}*\s+вчера|за\s+вчера|вчера|yesterday)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -253,7 +253,7 @@ class SmartSearchQuery {
     ),
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:за\s+(?:последн\w+\s+)?(?:7\s+дней|недел\w*)|на\s+этой\s+неделе|last\s+7\s+days|this\s+week|past\s+week)(?=$|\s)',
+        r'(?:^|\s)(?:за\s+(?:последн\p{L}+\s+)?(?:7\s+дней|недел\p{L}*)|на\s+этой\s+неделе|last\s+7\s+days|this\s+week|past\s+week)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -261,7 +261,7 @@ class SmartSearchQuery {
     ),
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:за\s+(?:последн\w+\s+)?(?:30\s+дней|месяц\w*)|в\s+этом\s+месяце|last\s+30\s+days|this\s+month|past\s+month)(?=$|\s)',
+        r'(?:^|\s)(?:за\s+(?:последн\p{L}+\s+)?(?:30\s+дней|месяц\p{L}*)|в\s+этом\s+месяце|last\s+30\s+days|this\s+month|past\s+month)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),
@@ -270,7 +270,7 @@ class SmartSearchQuery {
     // Trash / deleted
     _PhrasePattern(
       RegExp(
-        r'(?:^|\s)(?:в\s+корзине|недавно\s+удал[её]нн\w*|удал[её]нн\w*(?:\s+заметки)?|in\s+trash|recently\s+deleted|deleted(?:\s+notes)?)(?=$|\s)',
+        r'(?:^|\s)(?:в\s+корзине|недавно\s+удал[её]нн\p{L}*|удал[её]нн\p{L}*(?:\s+заметки)?|in\s+trash|recently\s+deleted|deleted(?:\s+notes)?)(?=$|\s)',
         caseSensitive: false,
         unicode: true,
       ),

@@ -412,7 +412,7 @@ class MathEngine {
     if (_numericTokenRe.hasMatch(trimmed)) return false;
     // Must contain at least one operator, paren, root, percent, or function call.
     return RegExp(r'[+\-*/×÷·^()%!√]').hasMatch(trimmed) ||
-        RegExp(r'\b(?:of|от)\b', caseSensitive: false, unicode: true)
+        RegExp(r'(?:^|\s)(?:of|от)(?=$|\s)', caseSensitive: false, unicode: true)
             .hasMatch(trimmed);
   }
 
