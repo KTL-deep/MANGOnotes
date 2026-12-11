@@ -32,6 +32,10 @@ import 'ui/theme.dart';
 import 'ui/toolbar_config.dart';
 
 final captureKey = GlobalKey();
+const String kAppVersion = String.fromEnvironment(
+  'APP_VERSION',
+  defaultValue: '1.2.8',
+);
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final captureIndex = args.indexOf('--screenshot');
@@ -5621,12 +5625,73 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ],
                   const SizedBox(height: 22),
-                  Text(
-                    '${lib.t('1.0 · Native Flutter · Offline first', '1.0 · Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  Container(
+                    key: const ValueKey('settings-version-card'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerLow,
+                      borderRadius: AppRadii.brMd,
+                      border: Border.all(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .outlineVariant
+                            .withValues(alpha: .45),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              'MANGOnotes',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .primary
+                                    .withValues(alpha: .14),
+                                borderRadius: AppRadii.brPill,
+                              ),
+                              child: Text(
+                                '${lib.t('Version', 'Версия')} $kAppVersion',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${lib.t('Native Flutter · Offline first', 'Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

@@ -731,11 +731,18 @@ class NoteEditorState extends State<NoteEditor> {
 
   void focusTitle() => titleFocus.requestFocus();
 
-  void focusFirstBlock({bool atStart = false}) {
-    var first = note.blocks
-        .where((b) => b['type'] == 'text' || b['type'] == 'check')
-        .firstOrNull;
-    if (first == null) {
+  void focusFirstBlock({
+    bool atStart = false,
+    bool insertBeforeSpecial = false,
+  }) {
+    final top = note.blocks.firstOrNull;
+    final topIsSpecial =
+        top != null &&
+        (top['type'] != 'text' ||
+            top['list'] != null ||
+            top['quote'] == true);
+    Map<String, dynamic>? first;
+    if (insertBeforeSpecial && topIsSpecial) {
       first = <String, dynamic>{
         'id': uid(),
         'type': 'text',
@@ -744,6 +751,20 @@ class NoteEditorState extends State<NoteEditor> {
       };
       setState(() => note.blocks.insert(0, first!));
       recordChange();
+    } else {
+      first = note.blocks
+          .where((b) => b['type'] == 'text' || b['type'] == 'check')
+          .firstOrNull;
+      if (first == null) {
+        first = <String, dynamic>{
+          'id': uid(),
+          'type': 'text',
+          'text': '',
+          'marks': <dynamic>[],
+        };
+        setState(() => note.blocks.insert(0, first!));
+        recordChange();
+      }
     }
     final target = first;
     final id = target['id'] as String;
@@ -775,7 +796,7 @@ class NoteEditorState extends State<NoteEditor> {
             !ctrl &&
             !alt) {
           _preferredCaretX = -1;
-          focusFirstBlock(atStart: true);
+          focusFirstBlock(atStart: true, insertBeforeSpecial: true);
           return KeyEventResult.handled;
         }
         if (!ctrl && !alt && !shift) {
@@ -852,6 +873,32 @@ class NoteEditorState extends State<NoteEditor> {
       text: before,
       selection: TextSelection.collapsed(offset: before.length),
     );
+    final top = note.blocks.firstOrNull;
+    final topIsSpecial =
+        top != null &&
+        (top['type'] != 'text' ||
+            top['list'] != null ||
+            top['quote'] == true);
+    if (topIsSpecial) {
+      final inserted = <String, dynamic>{
+        'id': uid(),
+        'type': 'text',
+        'text': after,
+        'marks': <dynamic>[],
+      };
+      setState(() => note.blocks.insert(0, inserted));
+      lib.syncInternalLinks();
+      recordChange();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final ic = controller(inserted);
+        ic.selection = TextSelection.collapsed(offset: after.length);
+        active = ic;
+        activeId = inserted['id'] as String;
+        focus(inserted['id'] as String).requestFocus();
+      });
+      return;
+    }
     if (after.isNotEmpty) {
       var first = note.blocks
           .where((b) => b['type'] == 'text' || b['type'] == 'check')
@@ -4106,6 +4153,57 @@ class NoteEditorState extends State<NoteEditor> {
       recordChange();
       return;
     }
+    if (lines.first.isEmpty && lines.length == 2 && lines.last.isNotEmpty) {
+      // Enter pressed at offset 0 of a non-empty list/checklist item:
+      // keep the item (and its marks/done state) intact and insert a new line
+      // directly ABOVE it. If it is the first item of the list (or start of
+      // the note), insert a plain text paragraph so the user can type above
+      // the list effortlessly.
+      final c = controller(b);
+      final shiftedMarks = _sliceMarks(c.marks, 1, value.length);
+      b['text'] = lines.last;
+      b['marks'] = shiftedMarks;
+      c.marks = shiftedMarks;
+      c.value = TextEditingValue(
+        text: lines.last,
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+      final prev = index > 0 ? note.blocks[index - 1] : null;
+      final isFirstInList =
+          prev == null ||
+          (b['type'] == 'check'
+              ? prev['type'] != 'check'
+              : prev['list'] != b['list']);
+      final insertedAbove = isFirstInList
+          ? <String, dynamic>{
+              'id': uid(),
+              'type': 'text',
+              'text': '',
+              'marks': <dynamic>[],
+            }
+          : <String, dynamic>{
+              'id': uid(),
+              'type': b['type'],
+              'list': b['list'],
+              'indent': b['indent'] ?? 0,
+              'text': '',
+              'marks': <dynamic>[],
+              if (b['type'] == 'check') 'done': false,
+            };
+      setState(() {
+        note.blocks.insert(index, insertedAbove);
+      });
+      recordChange();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final nc = controller(insertedAbove);
+        nc.selection = const TextSelection.collapsed(offset: 0);
+        active = nc;
+        activeId = insertedAbove['id'] as String;
+        focus(insertedAbove['id'] as String).requestFocus();
+      });
+      return;
+    }
     final c = controller(b);
     c.value = TextEditingValue(
       text: lines.first,
@@ -4829,7 +4927,10 @@ class NoteEditorState extends State<NoteEditor> {
                         autofocus: note.title.isEmpty,
                         maxLines: null,
                         textInputAction: TextInputAction.next,
-                        onSubmitted: (_) => focusFirstBlock(atStart: true),
+                        onSubmitted: (_) => focusFirstBlock(
+                          atStart: true,
+                          insertBeforeSpecial: true,
+                        ),
                         selectionControls: Platform.isAndroid
                             ? null
                             : CupertinoTextSelectionControls(),
