@@ -16,6 +16,8 @@ class Native {
   ]) async {
     final interactive = [
       'pick',
+      'pickMultiple',
+      'scanDocument',
       'export',
       'authenticate',
       'unprotect',
@@ -71,6 +73,38 @@ class Native {
   static Future<Map<String, dynamic>?> pick() async {
     final value = await call('pick');
     return value == null ? null : Map<String, dynamic>.from(value);
+  }
+
+  static Future<List<Map<String, dynamic>>> pickMultiple() async {
+    final value = await call('pickMultiple');
+    if (value is! List) return const [];
+    return value
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  static Future<Map<String, dynamic>?> scanDocument() async {
+    final value = await call('scanDocument');
+    return value == null ? null : Map<String, dynamic>.from(value);
+  }
+
+  static Future<Map<String, dynamic>> pdfInfo(String base64Data) async {
+    final value = await call('pdfInfo', {'data': base64Data});
+    return Map<String, dynamic>.from(value as Map);
+  }
+
+  static Future<Map<String, dynamic>> pdfRenderPage(
+    String base64Data,
+    int page, {
+    int width = 1200,
+  }) async {
+    final value = await call('pdfRenderPage', {
+      'data': base64Data,
+      'page': page,
+      'width': width,
+    });
+    return Map<String, dynamic>.from(value as Map);
   }
 
   static Future<void> open(String name, String data) async =>

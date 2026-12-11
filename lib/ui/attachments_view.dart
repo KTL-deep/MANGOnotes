@@ -7,6 +7,7 @@ import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
 import 'motion.dart';
+import 'pdf_viewer.dart';
 import 'theme.dart';
 
 /// Dedicated catalog view for the "Attachments" sidebar tab.
@@ -34,6 +35,7 @@ class AttachmentsCatalogView extends StatefulWidget {
 class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
   String _category = 'all'; // 'all' | 'image' | 'docs' | 'drawing' | 'link'
   String _query = '';
+  bool _compactList = false;
   final TextEditingController _search = TextEditingController();
   final Set<String> _hydratingIds = {};
 
@@ -119,10 +121,68 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
         );
         return;
       }
+      if (item.kind == 'pdf') {
+        if (!mounted) return;
+        await showBuiltInPdfViewer(
+          context: context,
+          lib: lib,
+          fileName: item.title,
+          base64Pdf: data,
+          onSaveModified: (updatedPdf) async {
+            item.block['data'] = updatedPdf;
+            item.block.remove('relPath');
+            item.block.remove('sha256');
+            lib.changed(item.note);
+            if (mounted) setState(() {});
+          },
+        );
+        return;
+      }
       await Native.open(item.title, data);
     } catch (e) {
       widget.onError(e);
     }
+  }
+
+  Future<void> _renameAttachment(AttachmentCatalogItem item) async {
+    if (item.kind != 'image' && item.kind != 'pdf' && item.kind != 'file') {
+      return;
+    }
+    final ctrl = TextEditingController(text: item.title);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(lib.t('Rename attachment', 'Переименовать вложение')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: lib.t('File name', 'Имя файла'),
+          ),
+          onSubmitted: (v) {
+            if (v.trim().isNotEmpty) Navigator.pop(ctx, v.trim());
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(lib.t('Cancel', 'Отмена')),
+          ),
+          FilledButton(
+            onPressed: () {
+              final v = ctrl.text.trim();
+              if (v.isNotEmpty) Navigator.pop(ctx, v);
+            },
+            child: Text(lib.t('Save', 'Сохранить')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (nextName == null || nextName == item.title || !mounted) return;
+    item.block['name'] = nextName;
+    lib.changed(item.note);
+    setState(() {});
   }
 
   Future<void> _downloadAttachment(AttachmentCatalogItem item) async {
@@ -185,6 +245,20 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                     ),
                   ),
                 const Spacer(),
+                IconButton(
+                  key: const ValueKey('att-view-toggle'),
+                  tooltip: _compactList
+                      ? lib.t('Grid view', 'Вид сеткой')
+                      : lib.t('Compact list', 'Компактный список'),
+                  onPressed: () => setState(() => _compactList = !_compactList),
+                  icon: Icon(
+                    _compactList
+                        ? Icons.grid_view_rounded
+                        : Icons.view_list_rounded,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 4),
                 Text(
                   '${items.length}',
                   style: TextStyle(
@@ -289,6 +363,15 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                         ),
                       ],
                     ),
+                  )
+                : _compactList
+                ? ListView.separated(
+                    physics: AppMotion.scrollPhysics(context),
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, index) =>
+                        _buildCompactRow(items[index], cs),
                   )
                 : LayoutBuilder(
                     builder: (context, constraints) {
@@ -418,13 +501,20 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                     ),
                     if (item.kind == 'image' ||
                         item.kind == 'pdf' ||
-                        item.kind == 'file')
+                        item.kind == 'file') ...[
+                      IconButton(
+                        tooltip: lib.t('Rename', 'Переименовать'),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _renameAttachment(item),
+                        icon: const Icon(AppIcons.rename, size: 16),
+                      ),
                       IconButton(
                         tooltip: lib.t('Save to Downloads', 'Скачать в Загрузки'),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => _downloadAttachment(item),
                         icon: const Icon(Icons.download_rounded, size: 17),
                       ),
+                    ],
                   ],
                 ),
                 if (item.subtitle.isNotEmpty)
@@ -480,6 +570,97 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCompactRow(AttachmentCatalogItem item, ColorScheme cs) {
+    _triggerLazyHydrate(item);
+    final noteLabel = item.note.effectiveTitle.isEmpty
+        ? lib.t('New Note', 'Новая заметка')
+        : item.note.effectiveTitle;
+    final icon = switch (item.kind) {
+      'image' => Icons.image_outlined,
+      'pdf' => Icons.picture_as_pdf_rounded,
+      'drawing' => AppIcons.draw,
+      'link' => AppIcons.link,
+      _ => Icons.insert_drive_file_rounded,
+    };
+    return Material(
+      color: cs.surfaceContainerLow,
+      borderRadius: AppRadii.brMd,
+      child: InkWell(
+        borderRadius: AppRadii.brMd,
+        onTap: () => _openAttachment(item),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: AppRadii.brMd,
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: .45)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: cs.primary.withValues(alpha: .12),
+                  borderRadius: AppRadii.brSm,
+                ),
+                child: Icon(icon, size: 19, color: cs.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${item.subtitle.isNotEmpty ? '${item.subtitle} · ' : ''}${lib.t('From', 'Из')}: $noteLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: lib.t('Open source note', 'Открыть заметку'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => widget.onOpenSourceNote(item.note),
+                icon: Icon(Icons.description_outlined, size: 17, color: cs.primary),
+              ),
+              if (item.kind == 'image' ||
+                  item.kind == 'pdf' ||
+                  item.kind == 'file') ...[
+                IconButton(
+                  tooltip: lib.t('Rename', 'Переименовать'),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _renameAttachment(item),
+                  icon: const Icon(AppIcons.rename, size: 16),
+                ),
+                IconButton(
+                  tooltip: lib.t('Save to Downloads', 'Скачать в Загрузки'),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _downloadAttachment(item),
+                  icon: const Icon(Icons.download_rounded, size: 17),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

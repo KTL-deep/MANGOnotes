@@ -34,7 +34,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.2.9',
+  defaultValue: '1.3.0-beta.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -317,6 +317,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _editingFolderHeading = false;
   final TextEditingController _folderHeadingCtrl = TextEditingController();
   late final FocusNode _folderHeadingFocus;
+  String? _draggingFolderId;
+  Offset? _folderDragStart;
+  bool _folderDragMoved = false;
   @override
   void initState() {
     super.initState();
@@ -391,6 +394,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (mounted) {
                 _openAndroidQuickNote();
               }
+            case 'droppedFiles':
+              final rawList = data['files'];
+              if (mounted && rawList is List && rawList.isNotEmpty) {
+                final files = rawList
+                    .whereType<Map>()
+                    .map((e) => Map<String, dynamic>.from(e))
+                    .toList();
+                await _handleDroppedFiles(files);
+              }
           }
         } catch (_) {}
       }
@@ -428,6 +440,67 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// Handles shared URLs/text from Android browsers (Auto Link Title style):
   /// creates a new note with site title + description + link, or inserts into
   /// an existing note chosen by the user.
+  Future<void> _handleDroppedFiles(List<Map<String, dynamic>> files) async {
+    if (files.isEmpty || !mounted) return;
+    Note? target = selected;
+    if (target == null || target.deleted != null || target.purged || target.locked) {
+      target = lib.create(view);
+      setState(() {
+        selected = target;
+        mobilePage = 2;
+      });
+    }
+    int added = 0;
+    for (final file in files) {
+      final name = (file['name'] as String?) ?? 'file';
+      final data = (file['data'] as String?) ?? '';
+      if (data.isEmpty) continue;
+      if (name.toLowerCase().endsWith('.folio')) {
+        try {
+          await lib.merge(
+            Map<String, dynamic>.from(
+              jsonDecode(utf8.decode(base64Decode(data))),
+            ),
+          );
+          added++;
+        } catch (e) {
+          error(e);
+        }
+        continue;
+      }
+      target.blocks.add({
+        'id': uid(),
+        'type': 'file',
+        'name': name,
+        'data': data,
+      });
+      added++;
+    }
+    if (added > 0) {
+      lib.changed(target);
+      if (mounted) {
+        setState(() {});
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        final ctrl = messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              lib.t(
+                'Attached $added file(s)',
+                'Прикреплено файлов: $added',
+              ),
+            ),
+          ),
+        );
+        Timer(const Duration(seconds: 2), () {
+          if (mounted) ctrl.close();
+        });
+      }
+    }
+  }
+
   Future<void> _handleAndroidShare(String sharedText, String subject) async {
     final choice = await showShareLinkSheet(
       context: context,
@@ -586,18 +659,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 onTap: () => Navigator.pop(ctx, 'convert_smart'),
               ),
             ],
-            ListTile(
-              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
-              leading: const Icon(Icons.arrow_upward_rounded),
-              title: Text(lib.t('Move up', 'Переместить выше')),
-              onTap: () => Navigator.pop(ctx, 'move_up'),
-            ),
-            ListTile(
-              shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
-              leading: const Icon(Icons.arrow_downward_rounded),
-              title: Text(lib.t('Move down', 'Переместить ниже')),
-              onTap: () => Navigator.pop(ctx, 'move_down'),
-            ),
             if (folder.parent != null && folder.rule == null)
               ListTile(
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
@@ -1433,10 +1494,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
       case 'nested':
         await newFolder(parent: folder.id);
-      case 'move_up':
-        await lib.reorderFolder(folder, -1);
-      case 'move_down':
-        await lib.reorderFolder(folder, 1);
       case 'move_root':
         await lib.moveFolder(folder, newParentId: null);
       case 'delete':
@@ -1512,14 +1569,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Map<ShortcutActivator, Intent> _buildShortcuts() {
     final map = <ShortcutActivator, Intent>{
-      const SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
-          const _SearchIntent(),
-      const SingleActivator(LogicalKeyboardKey.digit0, control: true):
-          const _FocusMainIntent(),
-      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
-          const _NavBackIntent(),
-      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
-          const _NavForwardIntent(),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyF,
+        physicalKey: PhysicalKeyboardKey.keyF,
+        control: true,
+        shift: true,
+      ): const _SearchIntent(),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.digit0,
+        physicalKey: PhysicalKeyboardKey.digit0,
+        control: true,
+      ): const _FocusMainIntent(),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.arrowLeft,
+        physicalKey: PhysicalKeyboardKey.arrowLeft,
+        alt: true,
+      ): const _NavBackIntent(),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.arrowRight,
+        physicalKey: PhysicalKeyboardKey.arrowRight,
+        alt: true,
+      ): const _NavForwardIntent(),
       const SingleActivator(LogicalKeyboardKey.f2): const _RenameIntent(),
       const SingleActivator(LogicalKeyboardKey.f6): const _CyclePaneIntent(),
       const SingleActivator(LogicalKeyboardKey.escape): const _EscapeIntent(),
@@ -1533,6 +1603,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     bind('newFolder', const _NewFolderIntent());
     bind('duplicateNote', const _DuplicateIntent());
     bind('search', const _SearchIntent());
+    bind('openAttachments', const _OpenAttachmentsIntent());
     bind('settings', const _SettingsIntent());
     bind('closeWindow', const _CloseWindowIntent());
     bind('quickNote', const _QuickNoteIntent());
@@ -1839,6 +1910,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             onInvoke: (_) {
               setState(() => mobilePage = 1);
               searchFocus.requestFocus();
+              return null;
+            },
+          ),
+          _OpenAttachmentsIntent: CallbackAction<_OpenAttachmentsIntent>(
+            onInvoke: (_) {
+              choose(SystemFolders.attachments);
               return null;
             },
           ),
@@ -2502,8 +2579,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ),
                   group([
-                    for (final f in lib.childFolders(null))
-                      if (f.id != SystemFolders.notes) folderRow(f, 0),
+                    ...() {
+                      final roots = lib
+                          .childFolders(null)
+                          .where((f) => f.id != SystemFolders.notes)
+                          .toList();
+                      return [
+                        for (int i = 0; i < roots.length; i++) ...[
+                          _folderReorderSlot(null, i, 0),
+                          folderRow(roots[i], 0),
+                        ],
+                        if (roots.isNotEmpty)
+                          _folderReorderSlot(null, roots.length, 0),
+                      ];
+                    }(),
                     nav(
                       SystemFolders.imported,
                       AppIcons.imported,
@@ -2708,6 +2797,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
+  Widget _folderReorderSlot(String? parentId, int insertIndex, int depth) {
+    final activeDrag = _draggingFolderId != null;
+    final cs = Theme.of(context).colorScheme;
+    return DragTarget<_FolderDrag>(
+      key: ValueKey('folder-slot-${parentId ?? 'root'}-$insertIndex'),
+      onWillAcceptWithDetails: (d) {
+        final dragged = lib.folders
+            .where((x) => x.id == d.data.folderId)
+            .firstOrNull;
+        if (dragged == null || dragged.id == 'notes') return false;
+        if (dragged.rule != null && parentId != null) return false;
+        if (parentId != null &&
+            (parentId == dragged.id ||
+                lib.isDescendantFolder(parentId, dragged.id))) {
+          return false;
+        }
+        return true;
+      },
+      onAcceptWithDetails: (d) {
+        final dragged = lib.folders
+            .where((x) => x.id == d.data.folderId)
+            .firstOrNull;
+        if (dragged != null) {
+          AppMotion.hapticSelection();
+          guard(
+            () => lib.moveFolderToPosition(
+              dragged,
+              parentId: parentId,
+              targetIndex: insertIndex,
+            ),
+          );
+        }
+      },
+      builder: (context, candidates, _) {
+        final hovering = candidates.isNotEmpty;
+        return AnimatedContainer(
+          duration: AppMotion.duration(context, AppMotion.fast),
+          height: activeDrag ? (hovering ? 18 : 10) : 0,
+          margin: EdgeInsets.only(left: 16.0 + depth * 14.0, right: 16.0),
+          alignment: Alignment.center,
+          child: hovering
+              ? Container(
+                  height: 3.5,
+                  decoration: BoxDecoration(
+                    color: cs.primary,
+                    borderRadius: AppRadii.brPill,
+                  ),
+                )
+              : null,
+        );
+      },
+    );
+  }
+
   Widget folderRow(Folder f, int depth) {
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final touchFolders = Platform.isAndroid || phone;
@@ -2718,8 +2861,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (f.rule != null) return false;
         if (d.data is _NoteDrag) return true;
         if (d.data is _FolderDrag) {
-          final draggedId = (d.data as _FolderDrag).folderId;
-          return draggedId != f.id && !lib.isDescendantFolder(f.id, draggedId);
+          final dragged = lib.folders
+              .where((x) => x.id == (d.data as _FolderDrag).folderId)
+              .firstOrNull;
+          if (dragged == null || dragged.rule != null) return false;
+          return dragged.id != f.id && !lib.isDescendantFolder(f.id, dragged.id);
         }
         return false;
       },
@@ -2734,7 +2880,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           final dragged = lib.folders
               .where((x) => x.id == (d.data as _FolderDrag).folderId)
               .firstOrNull;
-          if (dragged != null) {
+          if (dragged != null && dragged.rule == null) {
             collapsed.remove(f.id);
             guard(() => lib.moveFolder(dragged, newParentId: f.id));
           }
@@ -2763,33 +2909,74 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (f.id != 'notes' && f.rule == null && !touchFolders) {
+    if (f.id != 'notes') {
       final feedback = Material(
-        elevation: 6,
-        borderRadius: BorderRadius.circular(10),
+        elevation: 8,
+        borderRadius: AppRadii.brMd,
+        color: Theme.of(context).colorScheme.surface,
+        surfaceTintColor: Colors.transparent,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                AppIcons.folder,
+                f.rule != null ? AppIcons.smartFolder : AppIcons.folder,
                 size: 18,
                 color: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(width: 8),
-              Text(f.name),
+              Text(
+                f.name,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
             ],
           ),
         ),
       );
-      row = Draggable<_FolderDrag>(
-        data: _FolderDrag(f.id),
-        dragAnchorStrategy: pointerDragAnchorStrategy,
-        feedback: feedback,
-        childWhenDragging: Opacity(opacity: .45, child: row),
-        child: row,
-      );
+      if (touchFolders) {
+        row = LongPressDraggable<_FolderDrag>(
+          data: _FolderDrag(f.id),
+          delay: const Duration(milliseconds: 260),
+          hapticFeedbackOnStart: true,
+          dragAnchorStrategy: pointerDragAnchorStrategy,
+          feedback: feedback,
+          childWhenDragging: Opacity(opacity: .4, child: row),
+          onDragStarted: () {
+            _folderDragStart = null;
+            _folderDragMoved = false;
+            setState(() => _draggingFolderId = f.id);
+          },
+          onDragUpdate: (details) {
+            _folderDragStart ??= details.globalPosition;
+            if ((details.globalPosition - _folderDragStart!).distance > 12.0) {
+              _folderDragMoved = true;
+            }
+          },
+          onDragEnd: (details) {
+            final openMenu = !details.wasAccepted && !_folderDragMoved;
+            _folderDragStart = null;
+            _folderDragMoved = false;
+            if (mounted) setState(() => _draggingFolderId = null);
+            if (openMenu && mounted) {
+              _showFolderBottomSheet(f);
+            }
+          },
+          child: row,
+        );
+      } else {
+        row = Draggable<_FolderDrag>(
+          data: _FolderDrag(f.id),
+          dragAnchorStrategy: pointerDragAnchorStrategy,
+          feedback: feedback,
+          childWhenDragging: Opacity(opacity: .45, child: row),
+          onDragStarted: () => setState(() => _draggingFolderId = f.id),
+          onDragEnd: (_) {
+            if (mounted) setState(() => _draggingFolderId = null);
+          },
+          child: row,
+        );
+      }
     }
     return Column(
       children: [
@@ -2802,7 +2989,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final child in children) folderRow(child, depth + 1),
+                    for (int i = 0; i < children.length; i++) ...[
+                      _folderReorderSlot(f.id, i, depth + 1),
+                      folderRow(children[i], depth + 1),
+                    ],
+                    _folderReorderSlot(f.id, children.length, depth + 1),
                   ],
                 )
               : const SizedBox.shrink(),
@@ -2828,12 +3019,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: GestureDetector(
-        onLongPress: (folder != null && folder.id != 'notes')
-            ? () {
-                HapticFeedback.mediumImpact();
-                _showFolderBottomSheet(folder);
-              }
-            : null,
         onSecondaryTapDown: (folder != null && folder.id != 'notes')
             ? (d) async {
                 final action = await showMenu<String>(
@@ -2873,14 +3058,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                     ],
-                    PopupMenuItem(
-                      value: 'move_up',
-                      child: Text(lib.t('Move up', 'Переместить выше')),
-                    ),
-                    PopupMenuItem(
-                      value: 'move_down',
-                      child: Text(lib.t('Move down', 'Переместить ниже')),
-                    ),
                     if (folder.parent != null && folder.rule == null)
                       PopupMenuItem(
                         value: 'move_root',
@@ -3014,14 +3191,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                           ),
                         ],
-                        PopupMenuItem(
-                          value: 'move_up',
-                          child: Text(lib.t('Move up', 'Выше')),
-                        ),
-                        PopupMenuItem(
-                          value: 'move_down',
-                          child: Text(lib.t('Move down', 'Ниже')),
-                        ),
                         if (folder.parent != null && folder.rule == null)
                           PopupMenuItem(
                             value: 'move_root',
@@ -3236,7 +3405,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         if (searchFocus.hasFocus) return KeyEventResult.ignored;
         if (HardwareKeyboard.instance.isControlPressed &&
-            event.logicalKey == LogicalKeyboardKey.keyA &&
+            (event.logicalKey == LogicalKeyboardKey.keyA ||
+                event.physicalKey == PhysicalKeyboardKey.keyA) &&
             listFocus.hasPrimaryFocus) {
           setState(() {
             selectMode = true;
@@ -3364,7 +3534,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   tooltip: lib.t('List options', 'Параметры списка'),
                   icon: Icon(AppIcons.more, color: cs.primary),
                   onSelected: (v) async {
-                      if (v == 'toggle_select') {
+                      if (v == 'trash_delete_all') {
+                        await guard(() async {
+                          if (await confirm(
+                            lib.t(
+                              'Delete all notes forever?',
+                              'Удалить все заметки навсегда?',
+                            ),
+                            lib.t(
+                              'All notes in Recently Deleted will be permanently removed and cannot be recovered.',
+                              'Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
+                            ),
+                          )) {
+                            await lib.bulkPurge(notes);
+                            if (mounted) {
+                              setState(() {
+                                if (selected != null &&
+                                    selected!.deleted != null) {
+                                  selected = null;
+                                }
+                              });
+                              clearMultiSelection();
+                            }
+                          }
+                        });
+                      } else if (v == 'toggle_select') {
                         setState(() {
                           if (selectMode || selectedIds.isNotEmpty) {
                             selectMode = false;
@@ -3398,6 +3592,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   },
                   itemBuilder: (_) => [
+                    if (view == SystemFolders.deleted && notes.isNotEmpty) ...[
+                      PopupMenuItem(
+                        key: const ValueKey('trash-delete-all'),
+                        value: 'trash_delete_all',
+                        child: Row(
+                          children: [
+                            Icon(
+                              AppIcons.trashForever,
+                              size: 18,
+                              color: cs.error,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              lib.t('Delete All', 'Удалить всё'),
+                              style: TextStyle(
+                                color: cs.error,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuDivider(),
+                    ],
                     PopupMenuItem(
                       key: const ValueKey('menu-toggle-select-mode'),
                       value: 'toggle_select',
@@ -3596,61 +3814,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height: 22),
           if (view == SystemFolders.deleted)
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 12, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      lib.t(
-                        'Notes are kept here for 30 days.',
-                        'Заметки хранятся здесь 30 дней.',
-                      ),
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  if (notes.isNotEmpty)
-                    TextButton.icon(
-                      key: const ValueKey('trash-delete-all'),
-                      onPressed: () => guard(() async {
-                        if (await confirm(
-                          lib.t(
-                            'Delete all notes forever?',
-                            'Удалить все заметки навсегда?',
-                          ),
-                          lib.t(
-                            'All notes in Recently Deleted will be permanently removed and cannot be recovered.',
-                            'Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
-                          ),
-                        )) {
-                          await lib.bulkPurge(notes);
-                          if (mounted) {
-                            setState(() {
-                              if (selected != null &&
-                                  selected!.deleted != null) {
-                                selected = null;
-                              }
-                            });
-                            clearMultiSelection();
-                          }
-                        }
-                      }),
-                      icon: Icon(
-                        AppIcons.trashForever,
-                        size: 17,
-                        color: cs.error,
-                      ),
-                      label: Text(
-                        lib.t('Delete All', 'Удалить всё'),
-                        style: TextStyle(
-                          color: cs.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                ],
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+              child: Text(
+                lib.t(
+                  'Notes are kept here for 30 days.',
+                  'Заметки хранятся здесь 30 дней.',
+                ),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: cs.onSurfaceVariant,
+                ),
               ),
             ),
           Expanded(
@@ -5897,6 +6070,10 @@ class _DuplicateIntent extends Intent {
 
 class _SearchIntent extends Intent {
   const _SearchIntent();
+}
+
+class _OpenAttachmentsIntent extends Intent {
+  const _OpenAttachmentsIntent();
 }
 
 class _SettingsIntent extends Intent {

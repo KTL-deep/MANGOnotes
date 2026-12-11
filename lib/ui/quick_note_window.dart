@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import '../data/shortcut_config.dart';
 import '../editor.dart';
 import '../editor/link_utils.dart';
 import '../library.dart';
@@ -83,6 +84,27 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                 await _applyUriPayload(uri);
               } else if (captureClip) {
                 await _captureFromBrowserOrClipboard();
+              }
+            case 'droppedFiles':
+              final rawList = data['files'];
+              if (mounted && !note.locked && rawList is List) {
+                bool added = false;
+                for (final item in rawList.whereType<Map>()) {
+                  final name = (item['name'] as String?) ?? 'file';
+                  final raw = (item['data'] as String?) ?? '';
+                  if (raw.isEmpty) continue;
+                  note.blocks.add({
+                    'id': uid(),
+                    'type': 'file',
+                    'name': name,
+                    'data': raw,
+                  });
+                  added = true;
+                }
+                if (added) {
+                  lib.changed(note);
+                  setState(() => _editorRev++);
+                }
               }
           }
         } catch (_) {}
@@ -244,10 +266,16 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
           return CallbackShortcuts(
             bindings: {
               const SingleActivator(LogicalKeyboardKey.escape): _hideQuickNote,
-              const SingleActivator(LogicalKeyboardKey.keyW, control: true):
-                  _hideQuickNote,
-              const SingleActivator(LogicalKeyboardKey.keyN, control: true):
-                  () => setState(() {
+              const PhysicalShortcutActivator(
+                LogicalKeyboardKey.keyW,
+                physicalKey: PhysicalKeyboardKey.keyW,
+                control: true,
+              ): _hideQuickNote,
+              const PhysicalShortcutActivator(
+                LogicalKeyboardKey.keyN,
+                physicalKey: PhysicalKeyboardKey.keyN,
+                control: true,
+              ): () => setState(() {
                     note = lib.openOrCreateQuickNote(forceNew: true);
                     _editorRev++;
                   }),

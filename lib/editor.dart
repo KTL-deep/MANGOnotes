@@ -20,6 +20,8 @@ import 'platform.dart';
 import 'ui/icons.dart';
 import 'ui/link_dialog.dart';
 import 'ui/motion.dart';
+import 'ui/pdf_viewer.dart';
+import 'ui/scan_dialog.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
@@ -1736,7 +1738,8 @@ class NoteEditorState extends State<NoteEditor> {
 
         // Ctrl+V on Windows: paste image from clipboard if present, otherwise rich/plain text.
         if (Platform.isWindows &&
-            event.logicalKey == LogicalKeyboardKey.keyV &&
+            (event.logicalKey == LogicalKeyboardKey.keyV ||
+                event.physicalKey == PhysicalKeyboardKey.keyV) &&
             ctrl &&
             !shift &&
             !alt) {
@@ -3162,9 +3165,21 @@ class NoteEditorState extends State<NoteEditor> {
 
   Future<void> attach() async {
     try {
-      final file = await Native.pick();
-      if (file == null) return;
-      final data = file['data'] as String;
+      final files = await Native.pickMultiple();
+      if (files.isEmpty) return;
+      await attachFiles(files);
+    } catch (e) {
+      error(e);
+    }
+  }
+
+  Future<void> attachFiles(List<Map<String, dynamic>> files) async {
+    if (files.isEmpty) return;
+    int added = 0;
+    for (final file in files) {
+      final name = (file['name'] as String?) ?? 'file';
+      final data = (file['data'] as String?) ?? '';
+      if (data.isEmpty) continue;
       if (data.length > 35 * 1024 * 1024) {
         throw StateError(
           lib.t(
@@ -3173,26 +3188,128 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
       }
-      if ((file['name'] as String).toLowerCase().endsWith('.folio')) {
+      if (name.toLowerCase().endsWith('.folio')) {
         await lib.merge(
           Map<String, dynamic>.from(
             jsonDecode(utf8.decode(base64Decode(data))),
           ),
         );
-        return;
+        continue;
       }
-      setState(
-        () => note.blocks.add({
+      note.blocks.add({
+        'id': uid(),
+        'type': 'file',
+        'name': name,
+        'data': data,
+      });
+      added++;
+    }
+    if (added > 0 && mounted) {
+      setState(() {});
+      recordChange();
+    }
+  }
+
+  Future<void> scanDocument() async {
+    try {
+      final scanned = await showDocumentScanner(context: context, lib: lib);
+      if (scanned == null || !mounted) return;
+      setState(() {
+        note.blocks.add({
           'id': uid(),
           'type': 'file',
-          'name': file['name'],
-          'data': data,
-        }),
-      );
+          'name': scanned.name,
+          'data': scanned.data,
+          'scan': true,
+        });
+      });
       recordChange();
     } catch (e) {
       error(e);
     }
+  }
+
+  Future<void> _renameAttachment(Map<String, dynamic> b) async {
+    final current = (b['name'] as String?) ?? 'file';
+    final ctrl = TextEditingController(text: current);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(lib.t('Rename attachment', 'Переименовать вложение')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: lib.t('File name', 'Имя файла'),
+          ),
+          onSubmitted: (v) {
+            if (v.trim().isNotEmpty) Navigator.pop(ctx, v.trim());
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(lib.t('Cancel', 'Отмена')),
+          ),
+          FilledButton(
+            onPressed: () {
+              final v = ctrl.text.trim();
+              if (v.isNotEmpty) Navigator.pop(ctx, v);
+            },
+            child: Text(lib.t('Save', 'Сохранить')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (nextName == null || nextName == current || !mounted) return;
+    setState(() => b['name'] = nextName);
+    recordChange();
+  }
+
+  Future<void> _saveAttachmentToDownloads(String name, String rawData) async {
+    try {
+      final savedPath = await Native.saveToDownloads(name, rawData);
+      if (savedPath != null && mounted) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        final ctrl = messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              lib.t('Saved to Downloads', 'Сохранено в Загрузки'),
+            ),
+          ),
+        );
+        Timer(const Duration(seconds: 2), () {
+          if (mounted) ctrl.close();
+        });
+      }
+    } catch (e) {
+      error(e);
+    }
+  }
+
+  Future<void> _openPdfAttachment(Map<String, dynamic> b) async {
+    final name = (b['name'] as String?) ?? 'document.pdf';
+    final rawData = (b['data'] as String?) ?? '';
+    if (rawData.isEmpty) return;
+    await showBuiltInPdfViewer(
+      context: context,
+      lib: lib,
+      fileName: name,
+      base64Pdf: rawData,
+      onSaveModified: (updatedPdf) async {
+        if (!mounted) return;
+        setState(() {
+          b['data'] = updatedPdf;
+          b.remove('relPath');
+          b.remove('sha256');
+        });
+        recordChange();
+      },
+    );
   }
 
   void error(Object e) {
@@ -4295,10 +4412,20 @@ class NoteEditorState extends State<NoteEditor> {
           () => add('check'),
         );
       case 'attach':
-        return tool(
-          AppIcons.attachments,
-          lib.t('Attach a file', 'Прикрепить файл'),
-          attach,
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            tool(
+              AppIcons.attachments,
+              lib.t('Attach files', 'Прикрепить файлы'),
+              attach,
+            ),
+            tool(
+              Icons.document_scanner_outlined,
+              lib.t('Scan document', 'Сканировать документ'),
+              scanDocument,
+            ),
+          ],
         );
       case 'draw':
         return tool(
@@ -4485,6 +4612,8 @@ class NoteEditorState extends State<NoteEditor> {
                       await insertOrEditLink();
                     case 'paste_image':
                       await pasteClipboardImage(imageOnly: false);
+                    case 'scan_doc':
+                      await scanDocument();
                   }
                 },
                 itemBuilder: (_) => [
@@ -4492,6 +4621,12 @@ class NoteEditorState extends State<NoteEditor> {
                     value: 'insert_link',
                     child: Text(
                       lib.t('Add / Edit Link (Ctrl+K)', 'Ссылка (Ctrl+K)'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'scan_doc',
+                    child: Text(
+                      lib.t('Scan document (PDF)…', 'Сканировать документ (PDF)…'),
                     ),
                   ),
                   if (Platform.isWindows)
@@ -4694,30 +4829,43 @@ class NoteEditorState extends State<NoteEditor> {
 
   Map<ShortcutActivator, VoidCallback> _buildEditorShortcuts() {
     final map = <ShortcutActivator, VoidCallback>{
-      const SingleActivator(
+      const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyV,
+        physicalKey: PhysicalKeyboardKey.keyV,
         control: true,
         shift: true,
       ): () => pasteWithMode('plain'),
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): undo,
-      const SingleActivator(LogicalKeyboardKey.keyY, control: true): redo,
-      const SingleActivator(
+      const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyZ,
+        physicalKey: PhysicalKeyboardKey.keyZ,
+        control: true,
+      ): undo,
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyY,
+        physicalKey: PhysicalKeyboardKey.keyY,
+        control: true,
+      ): redo,
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyZ,
+        physicalKey: PhysicalKeyboardKey.keyZ,
         control: true,
         shift: true,
       ): redo,
-      const SingleActivator(
+      const PhysicalShortcutActivator(
         LogicalKeyboardKey.arrowUp,
+        physicalKey: PhysicalKeyboardKey.arrowUp,
         control: true,
         shift: true,
       ): () => moveActiveBlock(-1),
-      const SingleActivator(
+      const PhysicalShortcutActivator(
         LogicalKeyboardKey.arrowDown,
+        physicalKey: PhysicalKeyboardKey.arrowDown,
         control: true,
         shift: true,
       ): () => moveActiveBlock(1),
-      const SingleActivator(
+      const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyA,
+        physicalKey: PhysicalKeyboardKey.keyA,
         control: true,
         shift: true,
       ): attach,
@@ -4990,7 +5138,9 @@ class NoteEditorState extends State<NoteEditor> {
                                 isCollapsed);
 
                         Widget rowBody = Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: isCollapsible
+                              ? CrossAxisAlignment.center
+                              : CrossAxisAlignment.start,
                           children: [
                             if (isCollapsible)
                               AnimatedContainer(
@@ -5005,10 +5155,7 @@ class NoteEditorState extends State<NoteEditor> {
                                   duration: const Duration(milliseconds: 120),
                                   opacity: showChevron ? 1 : 0,
                                   child: Padding(
-                                    padding: EdgeInsets.only(
-                                      top: alwaysShowChevron ? 4 : 5,
-                                      right: 2,
-                                    ),
+                                    padding: const EdgeInsets.only(right: 2),
                                     child: InkWell(
                                       key: ValueKey('collapse-${b['id']}'),
                                       borderRadius: BorderRadius.circular(8),
@@ -5239,14 +5386,16 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
                   children: [
                     Text(
                       '#',
                       style: TextStyle(
                         fontSize: 13.5,
                         height: 1.2,
-                        fontWeight: FontWeight.w700,
+                        leadingDistribution: TextLeadingDistribution.even,
+                        fontWeight: FontWeight.w600,
                         color: cs.primary,
                       ),
                     ),
@@ -5280,6 +5429,7 @@ class NoteEditorState extends State<NoteEditor> {
                           style: TextStyle(
                             fontSize: 13.5,
                             height: 1.2,
+                            leadingDistribution: TextLeadingDistribution.even,
                             color: cs.onSurface,
                           ),
                           decoration: InputDecoration(
@@ -5287,12 +5437,13 @@ class NoteEditorState extends State<NoteEditor> {
                             hintStyle: TextStyle(
                               fontSize: 13.5,
                               height: 1.2,
+                              leadingDistribution: TextLeadingDistribution.even,
                               color: cs.onSurfaceVariant.withValues(alpha: .75),
                             ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
-                            isDense: true,
+                            isCollapsed: true,
                             contentPadding: EdgeInsets.zero,
                           ),
                         ),
@@ -5752,8 +5903,17 @@ class NoteEditorState extends State<NoteEditor> {
           r'\.(png|jpe?g|gif|webp|bmp)$',
           caseSensitive: false,
         ).hasMatch(name);
+        final isPdf = name.toLowerCase().endsWith('.pdf');
+        final isScan = b['scan'] == true;
+        final isCompact = b['view'] == 'compact';
+        final sizePref = (b['size'] as String?) ?? 'full'; // 'small' | 'medium' | 'full'
         final cacheHint =
             (b['sha256'] ?? b['attachmentId'] ?? b['id'])?.toString();
+        final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);
+        final sizeLabel = bytes.length >= 1024 * 1024
+            ? '${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB'
+            : '${(bytes.length / 1024).ceil()} KB';
+
         if (image) {
           final provider = ImageByteCache.providerFor(
             rawData,
@@ -5794,8 +5954,204 @@ class NoteEditorState extends State<NoteEditor> {
             );
           }
 
-          final fullWidthImage =
+          Widget buildImageMenu({bool lightIcon = true}) => PopupMenuButton<String>(
+            key: ValueKey('img-menu-${b['id']}'),
+            tooltip: lib.t('Image actions', 'Действия с изображением'),
+            icon: Icon(
+              Icons.more_vert,
+              size: 18,
+              color: lightIcon ? Colors.white : cs.onSurfaceVariant,
+            ),
+            padding: const EdgeInsets.all(4),
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            onSelected: (action) async {
+              switch (action) {
+                case 'open':
+                  openFullImage();
+                case 'toggle_view':
+                  setState(() {
+                    b['view'] = isCompact ? 'large' : 'compact';
+                  });
+                  recordChange();
+                case 'size_small':
+                case 'size_medium':
+                case 'size_full':
+                  setState(() {
+                    b['view'] = 'large';
+                    b['size'] = action.substring(5);
+                  });
+                  recordChange();
+                case 'rename':
+                  await _renameAttachment(b);
+                case 'copy_img':
+                  await Native.writeClipboardImage(rawData);
+                case 'download':
+                  await _saveAttachmentToDownloads(name, rawData);
+                case 'delete':
+                  setState(() => note.blocks.remove(b));
+                  recordChange();
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'open',
+                child: Row(
+                  children: [
+                    const Icon(Icons.fullscreen, size: 18),
+                    const SizedBox(width: 8),
+                    Text(lib.t('Open full size', 'Открыть полностью')),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'toggle_view',
+                child: Row(
+                  children: [
+                    Icon(
+                      isCompact
+                          ? Icons.photo_size_select_large_rounded
+                          : Icons.view_agenda_outlined,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      isCompact
+                          ? lib.t('Large view', 'Крупный вид')
+                          : lib.t('Compact view', 'Компактный вид'),
+                    ),
+                  ],
+                ),
+              ),
+              if (!isCompact) ...[
+                PopupMenuItem(
+                  value: 'size_small',
+                  child: Row(
+                    children: [
+                      Icon(
+                        sizePref == 'small' ? Icons.check_rounded : Icons.photo_size_select_small_rounded,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(lib.t('Size: Small', 'Размер: Маленький')),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'size_medium',
+                  child: Row(
+                    children: [
+                      Icon(
+                        sizePref == 'medium' ? Icons.check_rounded : Icons.photo_size_select_large_rounded,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(lib.t('Size: Medium', 'Размер: Средний')),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'size_full',
+                  child: Row(
+                    children: [
+                      Icon(
+                        sizePref == 'full' ? Icons.check_rounded : Icons.aspect_ratio_rounded,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(lib.t('Size: Large', 'Размер: Крупный')),
+                    ],
+                  ),
+                ),
+              ],
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'rename',
+                child: Row(
+                  children: [
+                    const Icon(AppIcons.rename, size: 18),
+                    const SizedBox(width: 8),
+                    Text(lib.t('Rename', 'Переименовать')),
+                  ],
+                ),
+              ),
+              if (Platform.isWindows)
+                PopupMenuItem(
+                  value: 'copy_img',
+                  child: Row(
+                    children: [
+                      const Icon(Icons.copy_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Text(lib.t('Copy image', 'Копировать картинку')),
+                    ],
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'download',
+                child: Row(
+                  children: [
+                    const Icon(Icons.download_outlined, size: 18),
+                    const SizedBox(width: 8),
+                    Text(lib.t('Save to Downloads', 'Скачать в Загрузки')),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'delete',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_outline, size: 18, color: cs.error),
+                    const SizedBox(width: 8),
+                    Text(
+                      lib.t('Delete', 'Удалить'),
+                      style: TextStyle(color: cs.error),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+          if (isCompact) {
+            return Container(
+              key: ValueKey('file-compact-${b['id']}'),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                border: Border.all(color: cs.outlineVariant.withValues(alpha: .6)),
+                borderRadius: AppRadii.brMd,
+              ),
+              child: ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+                leading: ClipRRect(
+                  borderRadius: AppRadii.brSm,
+                  child: Image(
+                    image: provider,
+                    width: 40,
+                    height: 40,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                  ),
+                ),
+                title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(sizeLabel, style: const TextStyle(fontSize: 11)),
+                trailing: buildImageMenu(lightIcon: false),
+                onTap: openFullImage,
+              ),
+            );
+          }
+
+          final fullWidthDefault =
               Platform.isAndroid || MediaQuery.sizeOf(context).width < 600;
+          final double? maxImgWidth = switch (sizePref) {
+            'small' => 240.0,
+            'medium' => 420.0,
+            _ => null,
+          };
+          final double maxImgHeight = switch (sizePref) {
+            'small' => 200.0,
+            'medium' => 320.0,
+            _ => 420.0,
+          };
           return Align(
             alignment: Alignment.centerLeft,
             child: ClipRRect(
@@ -5804,7 +6160,7 @@ class NoteEditorState extends State<NoteEditor> {
                 children: [
                   GestureDetector(
                     onTap: openFullImage,
-                    child: fullWidthImage
+                    child: (fullWidthDefault && maxImgWidth == null)
                         ? SizedBox(
                             width: double.infinity,
                             child: Image(
@@ -5819,7 +6175,10 @@ class NoteEditorState extends State<NoteEditor> {
                             ),
                           )
                         : ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 360),
+                            constraints: BoxConstraints(
+                              maxWidth: maxImgWidth ?? double.infinity,
+                              maxHeight: maxImgHeight,
+                            ),
                             child: Image(
                               image: provider,
                               gaplessPlayback: true,
@@ -5837,102 +6196,7 @@ class NoteEditorState extends State<NoteEditor> {
                     child: Material(
                       color: Colors.black.withValues(alpha: 0.48),
                       shape: const CircleBorder(),
-                      child: PopupMenuButton<String>(
-                        key: ValueKey('img-menu-${b['id']}'),
-                        tooltip: lib.t('Image actions', 'Действия с изображением'),
-                        icon: const Icon(
-                          Icons.more_vert,
-                          size: 18,
-                          color: Colors.white,
-                        ),
-                        padding: const EdgeInsets.all(4),
-                        constraints: const BoxConstraints(
-                          minWidth: 30,
-                          minHeight: 30,
-                        ),
-                        onSelected: (action) async {
-                          if (action == 'open') {
-                            openFullImage();
-                          } else if (action == 'download') {
-                            try {
-                              final savedPath = await Native.saveToDownloads(
-                                name,
-                                rawData,
-                              );
-                              if (savedPath != null && mounted) {
-                                final messenger = ScaffoldMessenger.of(context);
-                                messenger.hideCurrentSnackBar();
-                                final ctrl = messenger.showSnackBar(
-                                  SnackBar(
-                                    duration: const Duration(seconds: 2),
-                                    behavior: SnackBarBehavior.floating,
-                                    content: Text(
-                                      lib.t(
-                                        'Saved to Downloads',
-                                        'Сохранено в Загрузки',
-                                      ),
-                                    ),
-                                  ),
-                                );
-                                Timer(const Duration(seconds: 2), () {
-                                  if (mounted) ctrl.close();
-                                });
-                              }
-                            } catch (e) {
-                              error(e);
-                            }
-                          } else if (action == 'delete') {
-                            setState(() => note.blocks.remove(b));
-                            recordChange();
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem(
-                            value: 'open',
-                            child: Row(
-                              children: [
-                                const Icon(Icons.fullscreen, size: 18),
-                                const SizedBox(width: 8),
-                                Text(
-                                  lib.t('Open full size', 'Открыть полностью'),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'download',
-                            child: Row(
-                              children: [
-                                const Icon(Icons.download_outlined, size: 18),
-                                const SizedBox(width: 8),
-                                Text(
-                                  lib.t(
-                                    'Save to Downloads',
-                                    'Скачать в Загрузки',
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.delete_outline,
-                                  size: 18,
-                                  color: cs.error,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  lib.t('Delete', 'Удалить'),
-                                  style: TextStyle(color: cs.error),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                      child: buildImageMenu(lightIcon: true),
                     ),
                   ),
                 ],
@@ -5940,33 +6204,200 @@ class NoteEditorState extends State<NoteEditor> {
             ),
           );
         }
-        final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);
+
+        Future<void> openFilePrimary() async {
+          try {
+            if (isPdf) {
+              await _openPdfAttachment(b);
+            } else {
+              await Native.open(name, rawData);
+            }
+          } catch (e) {
+            error(e);
+          }
+        }
+
+        final fileMenu = PopupMenuButton<String>(
+          key: ValueKey('file-menu-${b['id']}'),
+          tooltip: lib.t('Attachment actions', 'Действия с вложением'),
+          icon: Icon(Icons.more_vert, size: 18, color: cs.onSurfaceVariant),
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+          onSelected: (action) async {
+            switch (action) {
+              case 'open_pdf':
+                await _openPdfAttachment(b);
+              case 'open_ext':
+                try {
+                  await Native.open(name, rawData);
+                } catch (e) {
+                  error(e);
+                }
+              case 'toggle_view':
+                setState(() {
+                  b['view'] = isCompact ? 'large' : 'compact';
+                });
+                recordChange();
+              case 'rename':
+                await _renameAttachment(b);
+              case 'download':
+                await _saveAttachmentToDownloads(name, rawData);
+              case 'delete':
+                setState(() => note.blocks.remove(b));
+                recordChange();
+            }
+          },
+          itemBuilder: (_) => [
+            if (isPdf)
+              PopupMenuItem(
+                value: 'open_pdf',
+                child: Row(
+                  children: [
+                    const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                    const SizedBox(width: 8),
+                    Text(lib.t('Open in PDF viewer', 'Открыть в просмотрщике PDF')),
+                  ],
+                ),
+              ),
+            PopupMenuItem(
+              value: 'open_ext',
+              child: Row(
+                children: [
+                  const Icon(Icons.open_in_new_rounded, size: 18),
+                  const SizedBox(width: 8),
+                  Text(lib.t('Open externally', 'Открыть во внешнем приложении')),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'toggle_view',
+              child: Row(
+                children: [
+                  Icon(
+                    isCompact
+                        ? Icons.view_stream_outlined
+                        : Icons.view_headline_rounded,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    isCompact
+                        ? lib.t('Large card', 'Крупная карточка')
+                        : lib.t('Compact view', 'Компактный вид'),
+                  ),
+                ],
+              ),
+            ),
+            const PopupMenuDivider(),
+            PopupMenuItem(
+              value: 'rename',
+              child: Row(
+                children: [
+                  const Icon(AppIcons.rename, size: 18),
+                  const SizedBox(width: 8),
+                  Text(lib.t('Rename', 'Переименовать')),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'download',
+              child: Row(
+                children: [
+                  const Icon(Icons.download_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  Text(lib.t('Save to Downloads', 'Скачать в Загрузки')),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'delete',
+              child: Row(
+                children: [
+                  Icon(Icons.delete_outline, size: 18, color: cs.error),
+                  const SizedBox(width: 8),
+                  Text(
+                    lib.t('Delete', 'Удалить'),
+                    style: TextStyle(color: cs.error),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+        final fileIcon = isScan
+            ? Icons.document_scanner_rounded
+            : isPdf
+            ? Icons.picture_as_pdf_rounded
+            : Icons.insert_drive_file_outlined;
+        final actionHint = isPdf
+            ? lib.t('Tap to preview PDF', 'Нажмите для просмотра PDF')
+            : lib.t('Tap to open', 'Нажмите, чтобы открыть');
+
+        if (isCompact) {
+          return Container(
+            key: ValueKey('file-compact-${b['id']}'),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow,
+              border: Border.all(color: cs.outlineVariant.withValues(alpha: .55)),
+              borderRadius: AppRadii.brMd,
+            ),
+            child: ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              contentPadding: const EdgeInsets.fromLTRB(10, 0, 4, 0),
+              leading: Icon(fileIcon, size: 19, color: cs.primary),
+              title: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    sizeLabel,
+                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                  ),
+                  fileMenu,
+                ],
+              ),
+              onTap: openFilePrimary,
+            ),
+          );
+        }
+
         return Container(
+          key: ValueKey('file-card-${b['id']}'),
           decoration: BoxDecoration(
-            border: Border.all(color: cs.outlineVariant),
-            borderRadius: BorderRadius.circular(10),
+            color: cs.surfaceContainerLow,
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: .65)),
+            borderRadius: AppRadii.brMd,
           ),
           child: ListTile(
-            dense: true,
-            leading: Icon(
-              name.toLowerCase().endsWith('.pdf')
-                  ? Icons.picture_as_pdf_outlined
-                  : Icons.insert_drive_file_outlined,
-              color: cs.primary,
+            contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+            leading: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: cs.primary.withValues(alpha: .12),
+                borderRadius: AppRadii.brSm,
+              ),
+              child: Icon(fileIcon, color: cs.primary, size: 22),
             ),
-            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+            ),
             subtitle: Text(
-              '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
-              style: const TextStyle(fontSize: 11),
+              '${isScan ? '${lib.t('Scan', 'Скан')} · ' : ''}$sizeLabel · $actionHint',
+              style: const TextStyle(fontSize: 11.5),
             ),
-            trailing: const Icon(Icons.open_in_new, size: 16),
-            onTap: () async {
-              try {
-                await Native.open(name, rawData);
-              } catch (e) {
-                error(e);
-              }
-            },
+            trailing: fileMenu,
+            onTap: openFilePrimary,
           ),
         );
       default:

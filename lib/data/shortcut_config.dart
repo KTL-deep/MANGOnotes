@@ -55,6 +55,12 @@ const List<ShortcutSpec> kShortcutSpecs = [
     defaultCombo: 'Ctrl+F',
   ),
   ShortcutSpec(
+    id: 'openAttachments',
+    en: 'Attachments browser',
+    ru: 'Браузер вложений',
+    defaultCombo: 'Ctrl+3',
+  ),
+  ShortcutSpec(
     id: 'toggleSidebar',
     en: 'Toggle sidebar',
     ru: 'Скрыть/показать боковую панель',
@@ -221,6 +227,84 @@ const List<ShortcutSpec> kShortcutSpecs = [
   ),
 ];
 
+/// Layout-independent [ShortcutActivator] that matches a shortcut by its
+/// physical key (e.g. `KeyB` works for both English `Ctrl+B` and Russian
+/// `Ctrl+И`), while also accepting [logicalKey] for synthetic events and
+/// keeping English display labels in Settings.
+class PhysicalShortcutActivator implements ShortcutActivator {
+  final LogicalKeyboardKey logicalKey;
+  final PhysicalKeyboardKey? physicalKey;
+  final bool control;
+  final bool shift;
+  final bool alt;
+  final bool meta;
+  final bool includeRepeats;
+
+  const PhysicalShortcutActivator(
+    this.logicalKey, {
+    this.physicalKey,
+    this.control = false,
+    this.shift = false,
+    this.alt = false,
+    this.meta = false,
+    this.includeRepeats = false,
+  });
+
+  @override
+  Iterable<LogicalKeyboardKey> get triggers => <LogicalKeyboardKey>[logicalKey];
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) {
+    if (event is! KeyDownEvent && (!includeRepeats || event is! KeyRepeatEvent)) {
+      return false;
+    }
+    if (state.isControlPressed != control ||
+        state.isShiftPressed != shift ||
+        state.isAltPressed != alt ||
+        state.isMetaPressed != meta) {
+      return false;
+    }
+    if (event.logicalKey == logicalKey) return true;
+    if (physicalKey != null && event.physicalKey == physicalKey) return true;
+    return false;
+  }
+
+  @override
+  String debugDescribeKeys() {
+    final parts = <String>[
+      if (control) 'Ctrl',
+      if (alt) 'Alt',
+      if (shift) 'Shift',
+      if (meta) 'Meta',
+      ShortcutCodec.nameForKey(logicalKey) ?? logicalKey.keyLabel,
+    ];
+    return parts.join('+');
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PhysicalShortcutActivator &&
+          other.logicalKey == logicalKey &&
+          other.physicalKey == physicalKey &&
+          other.control == control &&
+          other.shift == shift &&
+          other.alt == alt &&
+          other.meta == meta &&
+          other.includeRepeats == includeRepeats;
+
+  @override
+  int get hashCode => Object.hash(
+    logicalKey,
+    physicalKey,
+    control,
+    shift,
+    alt,
+    meta,
+    includeRepeats,
+  );
+}
+
 class ShortcutCodec {
   static final Map<String, LogicalKeyboardKey> _nameToKey = {
     'A': LogicalKeyboardKey.keyA,
@@ -293,8 +377,8 @@ class ShortcutCodec {
     for (final e in _nameToKey.entries) e.value: e.key,
   };
 
-  /// Fallback physical-key mapping so shortcut capture works seamlessly even
-  /// when the user's OS keyboard layout is Russian/Cyrillic.
+  /// Physical-key mapping so shortcuts fire and capture identically regardless
+  /// of active OS keyboard layout (e.g. Russian/Cyrillic vs English/US).
   static final Map<PhysicalKeyboardKey, String> _physicalToName = {
     PhysicalKeyboardKey.keyA: 'A',
     PhysicalKeyboardKey.keyB: 'B',
@@ -332,6 +416,18 @@ class ShortcutCodec {
     PhysicalKeyboardKey.digit7: '7',
     PhysicalKeyboardKey.digit8: '8',
     PhysicalKeyboardKey.digit9: '9',
+    PhysicalKeyboardKey.f1: 'F1',
+    PhysicalKeyboardKey.f2: 'F2',
+    PhysicalKeyboardKey.f3: 'F3',
+    PhysicalKeyboardKey.f4: 'F4',
+    PhysicalKeyboardKey.f5: 'F5',
+    PhysicalKeyboardKey.f6: 'F6',
+    PhysicalKeyboardKey.f7: 'F7',
+    PhysicalKeyboardKey.f8: 'F8',
+    PhysicalKeyboardKey.f9: 'F9',
+    PhysicalKeyboardKey.f10: 'F10',
+    PhysicalKeyboardKey.f11: 'F11',
+    PhysicalKeyboardKey.f12: 'F12',
     PhysicalKeyboardKey.backslash: '\\',
     PhysicalKeyboardKey.comma: ',',
     PhysicalKeyboardKey.period: '.',
@@ -344,7 +440,17 @@ class ShortcutCodec {
     PhysicalKeyboardKey.quote: "'",
     PhysicalKeyboardKey.backquote: '`',
     PhysicalKeyboardKey.space: 'Space',
+    PhysicalKeyboardKey.arrowLeft: 'Left',
+    PhysicalKeyboardKey.arrowRight: 'Right',
+    PhysicalKeyboardKey.arrowUp: 'Up',
+    PhysicalKeyboardKey.arrowDown: 'Down',
   };
+
+  static final Map<String, PhysicalKeyboardKey> _nameToPhysical = {
+    for (final e in _physicalToName.entries) e.value: e.key,
+  };
+
+  static String? nameForKey(LogicalKeyboardKey key) => _keyToName[key];
 
   static bool isModifierKey(LogicalKeyboardKey key) =>
       key == LogicalKeyboardKey.control ||
@@ -364,7 +470,9 @@ class ShortcutCodec {
     if (event is! KeyDownEvent) return null;
     final key = event.logicalKey;
     if (isModifierKey(key)) return null;
-    final name = _keyToName[key] ?? _physicalToName[event.physicalKey];
+    // Prefer physical key name so Settings always displays canonical English
+    // key labels even when captured on a Russian keyboard layout.
+    final name = _physicalToName[event.physicalKey] ?? _keyToName[key];
     if (name == null) return null;
     final ctrl = HardwareKeyboard.instance.isControlPressed;
     final alt = HardwareKeyboard.instance.isAltPressed;
@@ -380,13 +488,14 @@ class ShortcutCodec {
     return parts.join('+');
   }
 
-  static SingleActivator? parse(String? combo) {
+  static PhysicalShortcutActivator? parse(String? combo) {
     if (combo == null) return null;
     final trimmed = combo.trim();
     if (trimmed.isEmpty || trimmed.toLowerCase() == 'off') return null;
     bool ctrl = false;
     bool alt = false;
     bool shift = false;
+    String? canonicalName;
     LogicalKeyboardKey? key;
     for (final raw in trimmed.split('+')) {
       final p = raw.trim();
@@ -399,10 +508,21 @@ class ShortcutCodec {
       } else if (lower == 'shift') {
         shift = true;
       } else {
-        key = _nameToKey[p] ?? _nameToKey[p.toUpperCase()];
+        final matchKey = _nameToKey[p] ?? _nameToKey[p.toUpperCase()];
+        if (matchKey != null) {
+          key = matchKey;
+          canonicalName = _keyToName[matchKey];
+        }
       }
     }
     if (key == null) return null;
-    return SingleActivator(key, control: ctrl, alt: alt, shift: shift);
+    final phys = canonicalName != null ? _nameToPhysical[canonicalName] : null;
+    return PhysicalShortcutActivator(
+      key,
+      physicalKey: phys,
+      control: ctrl,
+      alt: alt,
+      shift: shift,
+    );
   }
 }

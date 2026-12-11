@@ -525,6 +525,7 @@ class SmartFolderRule {
       }
       return null;
     }
+    if (block['scan'] == true) return 'scan';
     final name = ((block['name'] as String?) ?? '').toLowerCase();
     final ext = name.contains('.') ? name.split('.').last : '';
     if (const ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic', 'svg']

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../data/shortcut_config.dart';
 import '../editor.dart';
 import '../library.dart';
 import '../models.dart';
@@ -61,6 +62,28 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
             if (mounted) {
               setState(() => isFullscreen = data['value'] == true);
             }
+          case 'droppedFiles':
+            final n = note;
+            final rawList = data['files'];
+            if (mounted && n != null && !n.locked && rawList is List) {
+              bool added = false;
+              for (final item in rawList.whereType<Map>()) {
+                final name = (item['name'] as String?) ?? 'file';
+                final raw = (item['data'] as String?) ?? '';
+                if (raw.isEmpty) continue;
+                n.blocks.add({
+                  'id': uid(),
+                  'type': 'file',
+                  'name': name,
+                  'data': raw,
+                });
+                added = true;
+              }
+              if (added) {
+                lib.changed(n);
+                setState(() {});
+              }
+            }
         }
       } catch (_) {}
     }
@@ -120,10 +143,16 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
     final n = note;
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
-            Native.closeWindow(),
-        const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
-            Native.focusMainWindow(),
+        const PhysicalShortcutActivator(
+          LogicalKeyboardKey.keyW,
+          physicalKey: PhysicalKeyboardKey.keyW,
+          control: true,
+        ): () => Native.closeWindow(),
+        const PhysicalShortcutActivator(
+          LogicalKeyboardKey.digit0,
+          physicalKey: PhysicalKeyboardKey.digit0,
+          control: true,
+        ): () => Native.focusMainWindow(),
         const SingleActivator(LogicalKeyboardKey.f11): _toggleFullscreen,
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (isFullscreen) Native.toggleFullscreen(enabled: false);

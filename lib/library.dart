@@ -1191,6 +1191,46 @@ class Library extends ChangeNotifier {
     return true;
   }
 
+  /// Moves [folder] to [parentId] at sibling index [targetIndex] (0-based among
+  /// non-system siblings) and persists contiguous order indices.
+  Future<bool> moveFolderToPosition(
+    Folder folder, {
+    required String? parentId,
+    required int targetIndex,
+  }) async {
+    if (folder.id == 'notes') return false;
+    if (folder.rule != null && parentId != null) return false;
+    if (parentId == folder.id) return false;
+    if (parentId != null && isDescendantFolder(parentId, folder.id)) {
+      return false;
+    }
+    if (parentId != null) {
+      final target = folders
+          .where((f) => f.id == parentId && !f.removed && f.rule == null)
+          .firstOrNull;
+      if (target == null) return false;
+    }
+    final siblings = childFolders(
+      parentId,
+    ).where((f) => f.id != 'notes').toList();
+    final oldIdx = siblings.indexWhere((f) => f.id == folder.id);
+    int insertAt = targetIndex;
+    if (oldIdx >= 0) {
+      if (oldIdx == targetIndex || oldIdx + 1 == targetIndex) return false;
+      siblings.removeAt(oldIdx);
+      if (oldIdx < insertAt) insertAt--;
+    } else {
+      folder.parent = parentId;
+    }
+    insertAt = insertAt.clamp(0, siblings.length);
+    siblings.insert(insertAt, folder);
+    for (int i = 0; i < siblings.length; i++) {
+      siblings[i].order = i + 1;
+      await folderSave(siblings[i]);
+    }
+    return true;
+  }
+
   Future<void> folderSave(Folder folder) async {
     folder.updated = DateTime.now().millisecondsSinceEpoch;
     await db.put(folder.id, 'folder', folder.json());
