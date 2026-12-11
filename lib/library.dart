@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
+import 'data/search_index.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
+import 'data/smart_search.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
 import 'models.dart';
@@ -91,6 +93,8 @@ class Library extends ChangeNotifier {
 
   final db = NoteDatabase();
   late AttachmentStore attachments;
+  SearchIndex? _searchIndex;
+  SearchIndex? get searchIndex => _searchIndex;
   String dataDirectory = '';
   bool portableMode = false;
   int schemaVersion = 0;
@@ -422,7 +426,126 @@ class Library extends ChangeNotifier {
         await _finishAttachmentCleanup();
       }
     }
+    _searchIndex = SearchIndex(
+      db: db,
+      attachments: attachments,
+      loadBlockBytes: loadAttachmentBlockBytes,
+      onIndexChanged: notifyListeners,
+    );
+    await _searchIndex!.init(notes);
+    Future<void>.delayed(
+      const Duration(milliseconds: 800),
+      () => _searchIndex?.scheduleBackgroundScan(notes),
+    );
     notifyListeners();
+  }
+
+  Future<Uint8List?> loadAttachmentBlockBytes(Map<String, dynamic> block) async {
+    final inline = block['data'];
+    if (inline is String && inline.isNotEmpty) {
+      try {
+        return base64Decode(inline);
+      } catch (_) {}
+    }
+    final rel = block['relPath'];
+    if (rel is String && rel.isNotEmpty) {
+      final b64 = await attachments.readBase64(rel);
+      if (b64 != null && b64.isNotEmpty) {
+        try {
+          return base64Decode(b64);
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  /// Cached OCR text for an image attachment block, if available.
+  String? cachedOcrText(Map<String, dynamic> block) =>
+      _searchIndex?.cachedTextForBlock(block);
+
+  /// Explicitly runs (or re-runs) local OCR on an image attachment block.
+  Future<String> recognizeAttachmentText(
+    Note note,
+    Map<String, dynamic> block, {
+    bool force = false,
+  }) async {
+    final idx = _searchIndex;
+    if (idx == null) return '';
+    return idx.recognizeBlockNow(note, block, force: force);
+  }
+
+  /// Executes FTS5 + smart-filter global search across unlocked notes (optionally including Trash).
+  Future<List<SearchHit>> globalSearch(
+    String rawQuery, {
+    Set<SearchFilterKind> filters = const {},
+    bool includeTrash = true,
+  }) async {
+    final parsed = SmartSearchQuery.parse(
+      rawQuery,
+      explicitFilters: filters,
+      includeTrash: includeTrash,
+    );
+    final idx = _searchIndex;
+    if (idx != null) {
+      return idx.search(notes, parsed);
+    }
+    final hits = <SearchHit>[];
+    for (final n in notes) {
+      if (!parsed.matchesStructuredFilters(n)) continue;
+      if (parsed.terms.isNotEmpty) {
+        final low = n.plain.toLowerCase();
+        if (!parsed.terms.every((t) => low.contains(t.toLowerCase()))) continue;
+      }
+      hits.add(
+        SearchHit(
+          note: n,
+          score: n.updated.toDouble(),
+          snippet: SearchHighlightHelper.extractSnippet(n.previewText, parsed.terms),
+          matchSource: parsed.terms.isEmpty ? 'filter' : 'body',
+        ),
+      );
+    }
+    hits.sort((a, b) => b.note.updated.compareTo(a.note.updated));
+    return hits;
+  }
+
+  List<String> get recentSearchQueries =>
+      _searchIndex?.recentQueries ?? const [];
+
+  Future<void> recordSearchQuery(String q) async =>
+      _searchIndex?.recordSearchQuery(q);
+
+  Future<void> removeSearchQuery(String q) async =>
+      _searchIndex?.removeSearchQuery(q);
+
+  Future<void> clearSearchHistory() async =>
+      _searchIndex?.clearSearchHistory();
+
+  /// Human-readable source folder label for search result badges.
+  String folderLabelForNote(Note n) {
+    if (n.deleted != null) return t('Recently Deleted', 'Недавно удалённые');
+    if (n.folder == SystemFolders.quickNotes || n.source == 'quick') {
+      return t('Quick Notes', 'Быстрые заметки');
+    }
+    if (n.folder == SystemFolders.imported || n.source == 'imported') {
+      return t('Imported', 'Импортированные');
+    }
+    if (n.folder == SystemFolders.mathNotes || n.source == 'math') {
+      return t('Math Notes', 'Математические заметки');
+    }
+    if (n.folder == SystemFolders.callRecordings ||
+        n.source == 'call_recording') {
+      return t('Call Recordings', 'Записи звонков');
+    }
+    for (final f in folders) {
+      if (!f.removed && f.id == n.folder) {
+        if (f.id == SystemFolders.notes) {
+          return t('All Notes', 'Все заметки');
+        }
+        return f.name;
+      }
+    }
+    return t('All Notes', 'Все заметки');
   }
 
   Future<void> _hydrateAttachments(
@@ -825,6 +948,10 @@ class Library extends ChangeNotifier {
         } else {
           await db.put(target.id, 'note', toWrite);
         }
+        await _searchIndex?.indexNote(target);
+        if (!target.locked && !target.purged) {
+          _searchIndex?.enqueueNoteForOcr(target);
+        }
         _failedNoteIds.remove(target.id);
         if (_failedNoteIds.isEmpty && saveFailed) {
           saveFailed = false;
@@ -994,6 +1121,7 @@ class Library extends ChangeNotifier {
       _loadViewSorts(await db.getSetting('viewSorts'));
       _loadViewGroups(await db.getSetting('viewGroups'));
       _loadToolbarSetting(await db.getSetting('toolbarItems'));
+      await _searchIndex?.rebuildIndex(notes);
       notifyListeners();
     } catch (_) {
       // Ignore transient cross-window reload errors.
@@ -1594,6 +1722,7 @@ class Library extends ChangeNotifier {
       n.locked = false;
       unlocked.remove(n.id);
       n.updated = stamp;
+      await _searchIndex?.removeNote(n.id);
       await _finishAttachmentCleanup();
       await Native.notifyChanged(noteId: n.id);
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -1635,6 +1764,7 @@ class Library extends ChangeNotifier {
       n.locked = true;
       n.updated = stamp;
       unlocked.add(n.id);
+      await _searchIndex?.removeNote(n.id);
       await _finishAttachmentCleanup();
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       await db.execute('VACUUM');
@@ -1897,6 +2027,12 @@ class Library extends ChangeNotifier {
               .toSet();
     final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
     final q = query.toLowerCase().trim();
+    final parsedQuery = q.isEmpty
+        ? null
+        : SmartSearchQuery.parse(
+            query,
+            includeTrash: view == SystemFolders.deleted,
+          );
     final result = notes.where((n) {
       if (n.purged) return false;
       if (view == SystemFolders.deleted) return n.deleted != null;
@@ -1940,12 +2076,22 @@ class Library extends ChangeNotifier {
                       : n.folder == view),
         };
       }
-      return inView &&
-          (q.isEmpty ||
-              (!n.locked &&
-                  q
-                      .split(RegExp(r'\s+'))
-                      .every((word) => n.plain.toLowerCase().contains(word))));
+      if (!inView) return false;
+      if (parsedQuery == null || parsedQuery.isEmpty) return true;
+      if (n.locked) return false;
+      if (!parsedQuery.matchesStructuredFilters(n)) return false;
+      if (parsedQuery.terms.isEmpty) return true;
+      final ocrJoined = n.blocks
+          .where((b) => b['type'] == 'file')
+          .map((b) => cachedOcrText(b) ?? '')
+          .where((s) => s.isNotEmpty)
+          .join(' ');
+      final haystack = ocrJoined.isEmpty
+          ? n.plain.toLowerCase()
+          : '${n.plain} $ocrJoined'.toLowerCase();
+      return parsedQuery.terms.every(
+        (word) => haystack.contains(word.toLowerCase()),
+      );
     }).toList();
 
     if (view == SystemFolders.recent && !viewSorts.containsKey(view)) {
@@ -2389,6 +2535,8 @@ class Library extends ChangeNotifier {
       }
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
+      await _searchIndex?.rebuildIndex(notes);
+      _searchIndex?.scheduleBackgroundScan(notes);
     } catch (e) {
       lastSyncError = e.toString();
       rethrow;
@@ -2453,6 +2601,7 @@ class Library extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _editSyncTimer?.cancel();
+    _searchIndex?.dispose();
     db.close();
     super.dispose();
   }

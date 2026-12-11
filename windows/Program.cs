@@ -615,23 +615,13 @@ internal sealed class FlutterWindow : Form
                             else value = Array.Empty<object>();
                         }
                         break;
-                    case "pdfInfo":
+                    case "ocrImage":
                         {
-                            var pdfBytes = Convert.FromBase64String(a.GetProperty("data").GetString() ?? "");
-                            value = await PdfNative.GetInfoAsync(pdfBytes);
+                            var imgBytes = Convert.FromBase64String(a.GetProperty("data").GetString() ?? "");
+                            string? prefLang = a.TryGetProperty("lang", out var lProp) ? lProp.GetString() : null;
+                            value = await OcrNative.RecognizeBytesAsync(imgBytes, prefLang);
                             break;
                         }
-                    case "pdfRenderPage":
-                        {
-                            var pdfBytes = Convert.FromBase64String(a.GetProperty("data").GetString() ?? "");
-                            int pageIdx = a.TryGetProperty("page", out var pgProp) ? pgProp.GetInt32() : 0;
-                            int widthPx = a.TryGetProperty("width", out var wProp) ? wProp.GetInt32() : 1200;
-                            value = await PdfNative.RenderPageAsync(pdfBytes, pageIdx, widthPx);
-                            break;
-                        }
-                    case "scanDocument":
-                        value = ScanNative.AcquireFromScanner();
-                        break;
                     case "export":
                         using (var dialog = new SaveFileDialog { Title = "Export", FileName = SafeName(a.GetProperty("name").GetString()!), OverwritePrompt = true })
                         {

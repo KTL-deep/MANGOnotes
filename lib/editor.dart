@@ -7,6 +7,7 @@ import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'data/image_cache.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
+import 'data/smart_search.dart';
 import 'drawing.dart';
 import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
@@ -20,8 +21,6 @@ import 'platform.dart';
 import 'ui/icons.dart';
 import 'ui/link_dialog.dart';
 import 'ui/motion.dart';
-import 'ui/pdf_viewer.dart';
-import 'ui/scan_dialog.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
@@ -36,6 +35,8 @@ class MarkController extends TextEditingController {
   TextSelection lastValidSelection = const TextSelection.collapsed(offset: 0);
   bool _preservingPending = false;
   List<({int start, int end})> misspelled = const [];
+  List<TextMatchRange> searchMatches = const [];
+  TextMatchRange? activeSearchMatch;
   bool _suppressTransform = false;
 
   MarkController(String text, List<dynamic> ranges)
@@ -480,6 +481,14 @@ class MarkController extends TextEditingController {
       cuts.add(sp.start.clamp(0, text.length));
       cuts.add(sp.end.clamp(0, text.length));
     }
+    for (final sm in searchMatches) {
+      cuts.add(sm.start.clamp(0, text.length));
+      cuts.add(sm.end.clamp(0, text.length));
+    }
+    if (activeSearchMatch != null) {
+      cuts.add(activeSearchMatch!.start.clamp(0, text.length));
+      cuts.add(activeSearchMatch!.end.clamp(0, text.length));
+    }
     if (withComposing &&
         value.isComposingRangeValid &&
         !value.composing.isCollapsed) {
@@ -508,22 +517,35 @@ class MarkController extends TextEditingController {
   }
 
   TextStyle? _overlayStyle(int pos, bool withComposing) {
+    TextStyle? overlay;
+    if (activeSearchMatch != null &&
+        activeSearchMatch!.start <= pos &&
+        pos < activeSearchMatch!.end) {
+      overlay = const TextStyle(
+        backgroundColor: Color(0xD9f97316),
+        color: Colors.white,
+      );
+    } else if (searchMatches.any((r) => r.start <= pos && pos < r.end)) {
+      overlay = const TextStyle(backgroundColor: Color(0x73fbbf24));
+    }
     if (withComposing &&
         value.isComposingRangeValid &&
         value.composing.start <= pos &&
         pos < value.composing.end) {
-      return const TextStyle(decoration: TextDecoration.underline);
+      overlay = (overlay ?? const TextStyle()).copyWith(
+        decoration: TextDecoration.underline,
+      );
     }
     for (final sp in misspelled) {
       if (sp.start <= pos && pos < sp.end) {
-        return const TextStyle(
+        return (overlay ?? const TextStyle()).copyWith(
           decoration: TextDecoration.underline,
           decorationStyle: TextDecorationStyle.wavy,
-          decorationColor: Color(0xffef4444),
+          decorationColor: const Color(0xffef4444),
         );
       }
     }
-    return null;
+    return overlay;
   }
 
   TextStyle _style(
@@ -607,6 +629,64 @@ class _TextSnippetDrag {
   });
 }
 
+class _SearchHighlightTitleController extends TextEditingController {
+  List<TextMatchRange> searchMatches = const [];
+  TextMatchRange? activeSearchMatch;
+
+  _SearchHighlightTitleController({super.text});
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    if (searchMatches.isEmpty && activeSearchMatch == null) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    final cuts = <int>{0, text.length};
+    for (final r in searchMatches) {
+      cuts.add(r.start.clamp(0, text.length));
+      cuts.add(r.end.clamp(0, text.length));
+    }
+    if (activeSearchMatch != null) {
+      cuts.add(activeSearchMatch!.start.clamp(0, text.length));
+      cuts.add(activeSearchMatch!.end.clamp(0, text.length));
+    }
+    final sorted = cuts.toList()..sort();
+    return TextSpan(
+      style: style,
+      children: [
+        for (int i = 0; i < sorted.length - 1; i++)
+          TextSpan(
+            text: text.substring(sorted[i], sorted[i + 1]),
+            style: () {
+              final pos = sorted[i];
+              if (activeSearchMatch != null &&
+                  activeSearchMatch!.start <= pos &&
+                  pos < activeSearchMatch!.end) {
+                return (style ?? const TextStyle()).copyWith(
+                  backgroundColor: const Color(0xD9f97316),
+                  color: Colors.white,
+                );
+              }
+              if (searchMatches.any((r) => r.start <= pos && pos < r.end)) {
+                return (style ?? const TextStyle()).copyWith(
+                  backgroundColor: const Color(0x73fbbf24),
+                );
+              }
+              return style;
+            }(),
+          ),
+      ],
+    );
+  }
+}
+
 class NoteEditor extends StatefulWidget {
   final Note note;
   final Library lib;
@@ -673,6 +753,9 @@ class NoteEditorState extends State<NoteEditor> {
       _future.clear();
     }
     widget.changed();
+    if (_findOpen) {
+      _recomputeFindMatches(jumpToActive: false, notify: false);
+    }
     if (mounted) setState(() {});
   }
 
@@ -713,10 +796,17 @@ class NoteEditorState extends State<NoteEditor> {
     restoreSnapshot(_history.last);
   }
 
-  late TextEditingController title, tags;
+  late _SearchHighlightTitleController title;
+  late TextEditingController tags;
   final TextEditingController _tagInput = TextEditingController();
   late final FocusNode titleFocus;
   final GlobalKey _titleKey = GlobalKey();
+  bool _findOpen = false;
+  bool _findCaseSensitive = false;
+  final TextEditingController _findCtrl = TextEditingController();
+  late final FocusNode _findFocus;
+  List<({String? blockId, int start, int end})> _findMatches = const [];
+  int _findCurrent = 0;
   double _preferredCaretX = -1;
   List<String> _tagSuggestions = const [];
   List<String> _tagInputSuggestions = const [];
@@ -826,8 +916,30 @@ class NoteEditorState extends State<NoteEditor> {
       },
     );
     LinkUtils.syncNoteLinkTitles(note, lib.notes);
-    title = TextEditingController(text: note.title);
+    title = _SearchHighlightTitleController(text: note.title);
     tags = TextEditingController(text: note.tags);
+    _findFocus = FocusNode(
+      debugLabel: 'in-note-find',
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.escape) {
+          closeFindBar();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+          if (HardwareKeyboard.instance.isShiftPressed) {
+            prevFindMatch();
+          } else {
+            nextFindMatch();
+          }
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+    );
     _history.add(document());
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3210,25 +3322,6 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  Future<void> scanDocument() async {
-    try {
-      final scanned = await showDocumentScanner(context: context, lib: lib);
-      if (scanned == null || !mounted) return;
-      setState(() {
-        note.blocks.add({
-          'id': uid(),
-          'type': 'file',
-          'name': scanned.name,
-          'data': scanned.data,
-          'scan': true,
-        });
-      });
-      recordChange();
-    } catch (e) {
-      error(e);
-    }
-  }
-
   Future<void> _renameAttachment(Map<String, dynamic> b) async {
     final current = (b['name'] as String?) ?? 'file';
     final ctrl = TextEditingController(text: current);
@@ -3291,24 +3384,481 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  Future<void> _openPdfAttachment(Map<String, dynamic> b) async {
-    final name = (b['name'] as String?) ?? 'document.pdf';
-    final rawData = (b['data'] as String?) ?? '';
-    if (rawData.isEmpty) return;
-    await showBuiltInPdfViewer(
-      context: context,
-      lib: lib,
-      fileName: name,
-      base64Pdf: rawData,
-      onSaveModified: (updatedPdf) async {
+  bool get isFindOpen => _findOpen;
+
+  void openFindBar({String? initialQuery}) {
+    if (!mounted) return;
+    setState(() {
+      _findOpen = true;
+      if (initialQuery != null && initialQuery.isNotEmpty) {
+        _findCtrl.text = initialQuery;
+        _findCtrl.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: initialQuery.length,
+        );
+      } else if (_findCtrl.text.isNotEmpty) {
+        _findCtrl.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _findCtrl.text.length,
+        );
+      }
+    });
+    _recomputeFindMatches(jumpToActive: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _findOpen) _findFocus.requestFocus();
+    });
+  }
+
+  void closeFindBar() {
+    if (!_findOpen) return;
+    _findOpen = false;
+    _findMatches = const [];
+    _findCurrent = 0;
+    title.searchMatches = const [];
+    title.activeSearchMatch = null;
+    for (final c in controllers.values) {
+      c.searchMatches = const [];
+      c.activeSearchMatch = null;
+    }
+    if (mounted) setState(() {});
+  }
+
+  void nextFindMatch() {
+    if (_findMatches.isEmpty) return;
+    _findCurrent = (_findCurrent + 1) % _findMatches.length;
+    _applyFindHighlightToControllers();
+    if (mounted) setState(() {});
+    _jumpToActiveFindMatch();
+  }
+
+  void prevFindMatch() {
+    if (_findMatches.isEmpty) return;
+    _findCurrent = (_findCurrent - 1 + _findMatches.length) % _findMatches.length;
+    _applyFindHighlightToControllers();
+    if (mounted) setState(() {});
+    _jumpToActiveFindMatch();
+  }
+
+  void _recomputeFindMatches({bool jumpToActive = false, bool notify = true}) {
+    final q = _findCtrl.text;
+    final matches = <({String? blockId, int start, int end})>[];
+    if (q.isNotEmpty) {
+      for (final r in SearchHighlightHelper.findRanges(
+        title.text,
+        [q],
+        caseSensitive: _findCaseSensitive,
+      )) {
+        matches.add((blockId: null, start: r.start, end: r.end));
+      }
+      for (final b in note.blocks) {
+        final id = b['id'] as String?;
+        if (id == null) continue;
+        final type = b['type'] as String? ?? 'text';
+        if (type == 'text' || type == 'check') {
+          final txt = controllers[id]?.text ?? (b['text'] as String? ?? '');
+          for (final r in SearchHighlightHelper.findRanges(
+            txt,
+            [q],
+            caseSensitive: _findCaseSensitive,
+          )) {
+            matches.add((blockId: id, start: r.start, end: r.end));
+          }
+        } else if (type == 'table') {
+          final cells = (b['cells'] as List? ?? const []);
+          for (final row in cells) {
+            if (row is! List) continue;
+            for (final cell in row) {
+              final s = '$cell';
+              for (final r in SearchHighlightHelper.findRanges(
+                s,
+                [q],
+                caseSensitive: _findCaseSensitive,
+              )) {
+                matches.add((blockId: id, start: r.start, end: r.end));
+              }
+            }
+          }
+        }
+      }
+    }
+    _findMatches = matches;
+    _findCurrent = matches.isEmpty
+        ? 0
+        : _findCurrent.clamp(0, matches.length - 1);
+    _applyFindHighlightToControllers();
+    if (notify && mounted) setState(() {});
+    if (jumpToActive && matches.isNotEmpty) {
+      _jumpToActiveFindMatch();
+    }
+  }
+
+  void _applyFindHighlightToControllers() {
+    final activeMatch =
+        _findMatches.isNotEmpty && _findCurrent < _findMatches.length
+        ? _findMatches[_findCurrent]
+        : null;
+
+    final titleRanges = <TextMatchRange>[];
+    final byBlock = <String, List<TextMatchRange>>{};
+    for (final m in _findMatches) {
+      final range = TextMatchRange(m.start, m.end);
+      if (m.blockId == null) {
+        titleRanges.add(range);
+      } else {
+        byBlock.putIfAbsent(m.blockId!, () => []).add(range);
+      }
+    }
+    title.searchMatches = titleRanges;
+    title.activeSearchMatch = activeMatch != null && activeMatch.blockId == null
+        ? TextMatchRange(activeMatch.start, activeMatch.end)
+        : null;
+
+    for (final c in controllers.values) {
+      c.searchMatches = const [];
+      c.activeSearchMatch = null;
+    }
+    for (final b in note.blocks) {
+      final id = b['id'] as String?;
+      if (id == null) continue;
+      final type = b['type'] as String? ?? 'text';
+      if (type != 'text' && type != 'check') continue;
+      final ranges = byBlock[id];
+      if (ranges != null && ranges.isNotEmpty) {
+        final c = controller(b);
+        c.searchMatches = ranges;
+        c.activeSearchMatch = activeMatch != null && activeMatch.blockId == id
+            ? TextMatchRange(activeMatch.start, activeMatch.end)
+            : null;
+      }
+    }
+  }
+
+  void _jumpToActiveFindMatch() {
+    if (_findMatches.isEmpty || _findCurrent >= _findMatches.length) return;
+    final match = _findMatches[_findCurrent];
+    if (match.blockId == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        setState(() {
-          b['data'] = updatedPdf;
-          b.remove('relPath');
-          b.remove('sha256');
-        });
-        recordChange();
-      },
+        final ctx = _titleKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: AppMotion.reduceMotion(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            alignment: 0.15,
+          );
+        }
+      });
+      return;
+    }
+    final targetIdx = note.blocks.indexWhere((b) => b['id'] == match.blockId);
+    if (targetIdx >= 0) {
+      bool expanded = false;
+      for (int i = targetIdx - 1; i >= 0; i--) {
+        if (note.blocks[i]['collapsed'] == true) {
+          note.blocks[i]['collapsed'] = false;
+          expanded = true;
+        }
+      }
+      if (expanded && mounted) setState(() {});
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _blockKeys[match.blockId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: AppMotion.reduceMotion(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          alignment: 0.28,
+        );
+      }
+    });
+  }
+
+  Widget _buildInNoteFindBar(ColorScheme cs) {
+    final reduceMotion = AppMotion.reduceMotion(context);
+    final counter = _findCtrl.text.isEmpty
+        ? ''
+        : (_findMatches.isEmpty
+              ? '0 / 0'
+              : '${_findCurrent + 1} / ${_findMatches.length}');
+    return AnimatedSize(
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: !_findOpen
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Container(
+                key: const ValueKey('in-note-find-bar'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: AppRadii.brLg,
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      AppIcons.search,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('in-note-find-input'),
+                        controller: _findCtrl,
+                        focusNode: _findFocus,
+                        onChanged: (_) =>
+                            _recomputeFindMatches(jumpToActive: true),
+                        style: const TextStyle(fontSize: 14.5),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: lib.t(
+                            'Find in note…',
+                            'Найти в заметке…',
+                          ),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 6,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (counter.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          counter,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _findMatches.isEmpty
+                                ? cs.error
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    Tooltip(
+                      message: lib.t('Match case', 'Учитывать регистр'),
+                      child: InkWell(
+                        borderRadius: AppRadii.brSm,
+                        onTap: () {
+                          setState(
+                            () => _findCaseSensitive = !_findCaseSensitive,
+                          );
+                          _recomputeFindMatches(jumpToActive: true);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _findCaseSensitive
+                                ? cs.primary.withValues(alpha: 0.16)
+                                : Colors.transparent,
+                            borderRadius: AppRadii.brSm,
+                          ),
+                          child: Text(
+                            'Aa',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _findCaseSensitive
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    IconButton(
+                      tooltip: lib.t(
+                        'Previous match (Shift+Enter)',
+                        'Предыдущее (Shift+Enter)',
+                      ),
+                      onPressed: _findMatches.isEmpty ? null : prevFindMatch,
+                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: lib.t(
+                        'Next match (Enter)',
+                        'Следующее (Enter)',
+                      ),
+                      onPressed: _findMatches.isEmpty ? null : nextFindMatch,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 20,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: lib.t('Close (Esc)', 'Закрыть (Esc)'),
+                      onPressed: closeFindBar,
+                      icon: const Icon(AppIcons.close, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+
+  Future<void> _showImageOcrDialog(Map<String, dynamic> b) async {
+    String text = lib.cachedOcrText(b) ?? '';
+    bool loading = text.isEmpty;
+    bool initialized = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          Future<void> runOcr({required bool force}) async {
+            setDlgState(() => loading = true);
+            try {
+              final res = await lib.recognizeAttachmentText(
+                note,
+                b,
+                force: force,
+              );
+              if (ctx.mounted) {
+                setDlgState(() {
+                  text = res.trim();
+                  loading = false;
+                });
+              }
+            } catch (_) {
+              if (ctx.mounted) {
+                setDlgState(() => loading = false);
+              }
+            }
+          }
+
+          if (!initialized) {
+            initialized = true;
+            if (loading) {
+              unawaited(runOcr(force: false));
+            }
+          }
+
+          final cs = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: Text(lib.t('Recognized Text (OCR)', 'Распознанный текст (OCR)')),
+            content: SizedBox(
+              width: 440,
+              child: loading
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          ),
+                          const SizedBox(width: 12),
+                          Text(lib.t('Recognizing text…', 'Распознаю текст…')),
+                        ],
+                      ),
+                    )
+                  : text.isEmpty
+                  ? Text(
+                      lib.t(
+                        'No readable text was detected on this image.',
+                        'На этом изображении текст не обнаружен.',
+                      ),
+                      style: TextStyle(color: cs.onSurfaceVariant),
+                    )
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 320),
+                      child: SingleChildScrollView(
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerLow,
+                            borderRadius: AppRadii.brMd,
+                          ),
+                          child: SelectableText(
+                            text,
+                            style: const TextStyle(fontSize: 14.5, height: 1.45),
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: loading ? null : () => runOcr(force: true),
+                child: Text(lib.t('Re-run', 'Повторить')),
+              ),
+              if (text.isNotEmpty) ...[
+                TextButton(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: text));
+                    Navigator.pop(ctx);
+                  },
+                  child: Text(lib.t('Copy', 'Копировать')),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final idx = note.blocks.indexOf(b);
+                    final inserted = <String, dynamic>{
+                      'id': uid(),
+                      'type': 'text',
+                      'text': text,
+                      'marks': <dynamic>[],
+                    };
+                    setState(() {
+                      if (idx >= 0) {
+                        note.blocks.insert(idx + 1, inserted);
+                      } else {
+                        note.blocks.add(inserted);
+                      }
+                    });
+                    recordChange();
+                    Navigator.pop(ctx);
+                  },
+                  child: Text(lib.t('Insert into note', 'Вставить в заметку')),
+                ),
+              ] else
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(lib.t('Close', 'Закрыть')),
+                ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -4412,20 +4962,10 @@ class NoteEditorState extends State<NoteEditor> {
           () => add('check'),
         );
       case 'attach':
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            tool(
-              AppIcons.attachments,
-              lib.t('Attach files', 'Прикрепить файлы'),
-              attach,
-            ),
-            tool(
-              Icons.document_scanner_outlined,
-              lib.t('Scan document', 'Сканировать документ'),
-              scanDocument,
-            ),
-          ],
+        return tool(
+          AppIcons.attachments,
+          lib.t('Attach files', 'Прикрепить файлы'),
+          attach,
         );
       case 'draw':
         return tool(
@@ -4612,21 +5152,21 @@ class NoteEditorState extends State<NoteEditor> {
                       await insertOrEditLink();
                     case 'paste_image':
                       await pasteClipboardImage(imageOnly: false);
-                    case 'scan_doc':
-                      await scanDocument();
+                    case 'find_in_note':
+                      openFindBar();
                   }
                 },
                 itemBuilder: (_) => [
                   PopupMenuItem(
-                    value: 'insert_link',
+                    value: 'find_in_note',
                     child: Text(
-                      lib.t('Add / Edit Link (Ctrl+K)', 'Ссылка (Ctrl+K)'),
+                      lib.t('Find in note (Ctrl+F)', 'Найти в заметке (Ctrl+F)'),
                     ),
                   ),
                   PopupMenuItem(
-                    value: 'scan_doc',
+                    value: 'insert_link',
                     child: Text(
-                      lib.t('Scan document (PDF)…', 'Сканировать документ (PDF)…'),
+                      lib.t('Add / Edit Link (Ctrl+K)', 'Ссылка (Ctrl+K)'),
                     ),
                   ),
                   if (Platform.isWindows)
@@ -4829,6 +5369,11 @@ class NoteEditorState extends State<NoteEditor> {
 
   Map<ShortcutActivator, VoidCallback> _buildEditorShortcuts() {
     final map = <ShortcutActivator, VoidCallback>{
+      ...() {
+        final act = ShortcutCodec.parse(lib.shortcutFor('findInNote'));
+        if (act == null) return <ShortcutActivator, VoidCallback>{};
+        return {act: openFindBar};
+      }(),
       const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyV,
         physicalKey: PhysicalKeyboardKey.keyV,
@@ -5001,6 +5546,7 @@ class NoteEditorState extends State<NoteEditor> {
               const SizedBox(width: 14),
             ],
           ),
+          _buildInNoteFindBar(cs),
           Expanded(
             child: Builder(
               builder: (context) {
@@ -5983,6 +6529,8 @@ class NoteEditorState extends State<NoteEditor> {
                   recordChange();
                 case 'rename':
                   await _renameAttachment(b);
+                case 'ocr_text':
+                  await _showImageOcrDialog(b);
                 case 'copy_img':
                   await Native.writeClipboardImage(rawData);
                 case 'download':
@@ -6071,6 +6619,16 @@ class NoteEditorState extends State<NoteEditor> {
                     const Icon(AppIcons.rename, size: 18),
                     const SizedBox(width: 8),
                     Text(lib.t('Rename', 'Переименовать')),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'ocr_text',
+                child: Row(
+                  children: [
+                    const Icon(Icons.text_snippet_rounded, size: 18),
+                    const SizedBox(width: 8),
+                    Text(lib.t('Recognize text (OCR)', 'Распознать текст (OCR)')),
                   ],
                 ),
               ),
@@ -6207,11 +6765,7 @@ class NoteEditorState extends State<NoteEditor> {
 
         Future<void> openFilePrimary() async {
           try {
-            if (isPdf) {
-              await _openPdfAttachment(b);
-            } else {
-              await Native.open(name, rawData);
-            }
+            await Native.open(name, rawData);
           } catch (e) {
             error(e);
           }
@@ -6225,8 +6779,6 @@ class NoteEditorState extends State<NoteEditor> {
           constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
           onSelected: (action) async {
             switch (action) {
-              case 'open_pdf':
-                await _openPdfAttachment(b);
               case 'open_ext':
                 try {
                   await Native.open(name, rawData);
@@ -6248,24 +6800,13 @@ class NoteEditorState extends State<NoteEditor> {
             }
           },
           itemBuilder: (_) => [
-            if (isPdf)
-              PopupMenuItem(
-                value: 'open_pdf',
-                child: Row(
-                  children: [
-                    const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                    const SizedBox(width: 8),
-                    Text(lib.t('Open in PDF viewer', 'Открыть в просмотрщике PDF')),
-                  ],
-                ),
-              ),
             PopupMenuItem(
               value: 'open_ext',
               child: Row(
                 children: [
                   const Icon(Icons.open_in_new_rounded, size: 18),
                   const SizedBox(width: 8),
-                  Text(lib.t('Open externally', 'Открыть во внешнем приложении')),
+                  Text(lib.t('Open', 'Открыть')),
                 ],
               ),
             ),
@@ -6829,6 +7370,8 @@ class NoteEditorState extends State<NoteEditor> {
   void dispose() {
     _spellTimer?.cancel();
     _scrollController.dispose();
+    _findCtrl.dispose();
+    _findFocus.dispose();
     title.dispose();
     titleFocus.dispose();
     tags.dispose();

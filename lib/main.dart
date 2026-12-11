@@ -17,6 +17,7 @@ import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
+import 'ui/global_search_dialog.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -34,7 +35,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.0-beta.1',
+  defaultValue: '1.3.0-beta.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -727,6 +728,38 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (sectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         editor.currentState?.focusSection(sectionBlockId);
+      });
+    }
+  }
+
+  Future<void> openGlobalSearch({String initialQuery = ''}) async {
+    final selection = await showGlobalSearchDialog(
+      context: context,
+      lib: lib,
+      initialQuery: initialQuery,
+    );
+    if (selection == null || !mounted) return;
+    final target = selection.note;
+    if (target.deleted != null) {
+      lib.ensureNoteAttachmentsLoaded(target);
+      setState(() {
+        view = SystemFolders.deleted;
+        selectedIds.clear();
+        selectMode = false;
+        selected = target;
+        _lastClickedNoteId = target.id;
+        mobilePage = 2;
+      });
+    } else {
+      navigateToNote(target.id);
+    }
+    if (selection.highlightQuery.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          editor.currentState?.openFindBar(
+            initialQuery: selection.highlightQuery,
+          );
+        }
       });
     }
   }
@@ -1605,6 +1638,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     bind('newNote', const _NewIntent());
     bind('newFolder', const _NewFolderIntent());
     bind('duplicateNote', const _DuplicateIntent());
+    bind('findInNote', const _FindInNoteIntent());
     bind('search', const _SearchIntent());
     bind('openAttachments', const _OpenAttachmentsIntent());
     bind('settings', const _SettingsIntent());
@@ -1909,10 +1943,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               return null;
             },
           ),
+          _FindInNoteIntent: CallbackAction<_FindInNoteIntent>(
+            onInvoke: (_) {
+              final cur = selected;
+              if (cur != null && (!cur.locked || lib.unlocked.contains(cur.id))) {
+                editor.currentState?.openFindBar();
+              } else {
+                unawaited(openGlobalSearch(initialQuery: query));
+              }
+              return null;
+            },
+          ),
           _SearchIntent: CallbackAction<_SearchIntent>(
             onInvoke: (_) {
-              setState(() => mobilePage = 1);
-              searchFocus.requestFocus();
+              unawaited(openGlobalSearch(initialQuery: query));
               return null;
             },
           ),
@@ -1984,7 +2028,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           _EscapeIntent: CallbackAction<_EscapeIntent>(
             onInvoke: (_) {
-              if (isFullscreen) {
+              if (editor.currentState?.isFindOpen == true) {
+                editor.currentState?.closeFindBar();
+              } else if (isFullscreen) {
                 Native.toggleFullscreen(enabled: false);
               } else if (selectedIds.isNotEmpty || selectMode) {
                 clearMultiSelection();
@@ -2772,12 +2818,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
                 const Spacer(),
                 IconButton(
-                  tooltip: lib.t('Search notes', 'Поиск заметок'),
-                  onPressed: () {
-                    choose('all');
-                    searchFocus.requestFocus();
-                  },
-                  icon: const Icon(Icons.search),
+                  tooltip: lib.t(
+                    'Global search (Ctrl+Shift+F)',
+                    'Глобальный поиск (Ctrl+Shift+F)',
+                  ),
+                  onPressed: () => openGlobalSearch(initialQuery: query),
+                  icon: const Icon(AppIcons.search),
                 ),
                 AnimatedPressScale(
                   haptic: true,
@@ -3787,15 +3833,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               decoration: InputDecoration(
                 hintText: lib.t('Search', 'Поиск'),
                 prefixIcon: const Icon(AppIcons.search, size: 21),
-                suffixIcon: query.isEmpty
-                    ? null
-                    : IconButton(
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (query.isNotEmpty)
+                      IconButton(
+                        tooltip: lib.t('Clear', 'Очистить'),
                         onPressed: () {
                           search.clear();
                           setState(() => query = '');
                         },
                         icon: const Icon(AppIcons.clear, size: 18),
                       ),
+                    IconButton(
+                      key: const ValueKey('open-global-search-btn'),
+                      tooltip: lib.t(
+                        'Global search & filters (Ctrl+Shift+F)',
+                        'Глобальный поиск и фильтры (Ctrl+Shift+F)',
+                      ),
+                      onPressed: () => openGlobalSearch(initialQuery: query),
+                      icon: const Icon(Icons.tune_rounded, size: 19),
+                    ),
+                  ],
+                ),
                 filled: true,
                 fillColor: cs.surfaceContainer,
                 border: OutlineInputBorder(
@@ -4587,6 +4647,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.more, size: 20),
                   onSelected: (v) => guard(() async {
                     switch (v) {
+                      case 'find_in_note':
+                        editor.currentState?.openFindBar();
                       case 'pin':
                         n.pinned = !n.pinned;
                         lib.changed(n);
@@ -4611,6 +4673,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   }),
                   itemBuilder: (_) => [
+                    if (!n.locked || lib.unlocked.contains(n.id))
+                      PopupMenuItem(
+                        value: 'find_in_note',
+                        child: Row(
+                          children: [
+                            const Icon(AppIcons.search, size: 18),
+                            const SizedBox(width: 10),
+                            Text(lib.t('Find in note', 'Найти в заметке')),
+                          ],
+                        ),
+                      ),
                     PopupMenuItem(
                       value: 'pin',
                       child: Row(
@@ -6069,6 +6142,10 @@ class _NewFolderIntent extends Intent {
 
 class _DuplicateIntent extends Intent {
   const _DuplicateIntent();
+}
+
+class _FindInNoteIntent extends Intent {
+  const _FindInNoteIntent();
 }
 
 class _SearchIntent extends Intent {

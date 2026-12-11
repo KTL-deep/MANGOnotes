@@ -38,8 +38,8 @@ android {
         applicationId = "studio.folio.app"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 14
-        versionName = "1.3.0-beta.1"
+        versionCode = 15
+        versionName = "1.3.0-beta.2"
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -61,6 +61,10 @@ android {
             }
         }
     }
+}
+
+dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 
 flutter { source = "../.." }

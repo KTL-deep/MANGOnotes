@@ -49,10 +49,16 @@ const List<ShortcutSpec> kShortcutSpecs = [
     defaultCombo: 'Ctrl+D',
   ),
   ShortcutSpec(
-    id: 'search',
-    en: 'Search notes',
-    ru: 'Поиск по заметкам',
+    id: 'findInNote',
+    en: 'Find in note',
+    ru: 'Найти в заметке',
     defaultCombo: 'Ctrl+F',
+  ),
+  ShortcutSpec(
+    id: 'search',
+    en: 'Global search',
+    ru: 'Глобальный поиск',
+    defaultCombo: 'Ctrl+Shift+F',
   ),
   ShortcutSpec(
     id: 'openAttachments',

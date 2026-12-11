@@ -17,7 +17,6 @@ class Native {
     final interactive = [
       'pick',
       'pickMultiple',
-      'scanDocument',
       'export',
       'authenticate',
       'unprotect',
@@ -84,27 +83,18 @@ class Native {
         .toList();
   }
 
-  static Future<Map<String, dynamic>?> scanDocument() async {
-    final value = await call('scanDocument');
-    return value == null ? null : Map<String, dynamic>.from(value);
-  }
-
-  static Future<Map<String, dynamic>> pdfInfo(String base64Data) async {
-    final value = await call('pdfInfo', {'data': base64Data});
-    return Map<String, dynamic>.from(value as Map);
-  }
-
-  static Future<Map<String, dynamic>> pdfRenderPage(
-    String base64Data,
-    int page, {
-    int width = 1200,
+  /// Runs local on-device OCR (Windows.Media.Ocr on Windows / ML Kit on Android)
+  /// on an encoded image (PNG/JPEG/BMP/WebP) and returns `{text, lang}`.
+  static Future<Map<String, dynamic>> ocrImage(
+    String base64Data, {
+    String? lang,
   }) async {
-    final value = await call('pdfRenderPage', {
+    final value = await tryCall('ocrImage', {
       'data': base64Data,
-      'page': page,
-      'width': width,
+      if (lang != null && lang.isNotEmpty) 'lang': lang,
     });
-    return Map<String, dynamic>.from(value as Map);
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return const {'text': '', 'lang': ''};
   }
 
   static Future<void> open(String name, String data) async =>

@@ -7,7 +7,6 @@ import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
 import 'motion.dart';
-import 'pdf_viewer.dart';
 import 'theme.dart';
 
 /// Dedicated catalog view for the "Attachments" sidebar tab.
@@ -118,23 +117,6 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
               ),
             ),
           ),
-        );
-        return;
-      }
-      if (item.kind == 'pdf') {
-        if (!mounted) return;
-        await showBuiltInPdfViewer(
-          context: context,
-          lib: lib,
-          fileName: item.title,
-          base64Pdf: data,
-          onSaveModified: (updatedPdf) async {
-            item.block['data'] = updatedPdf;
-            item.block.remove('relPath');
-            item.block.remove('sha256');
-            lib.changed(item.note);
-            if (mounted) setState(() {});
-          },
         );
         return;
       }
