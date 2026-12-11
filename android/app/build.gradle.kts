@@ -39,7 +39,7 @@ android {
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
         versionCode = 15
-        versionName = "1.3.0-beta.2"
+        versionName = "1.3.0-beta.1"
     }
     signingConfigs {
         if (hasReleaseSigning) {

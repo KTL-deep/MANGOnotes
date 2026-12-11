@@ -26,7 +26,7 @@ Future<GlobalSearchSelection?> showGlobalSearchDialog({
   String initialQuery = '',
 }) {
   final phone = MediaQuery.sizeOf(context).width < 600;
-  final reduceMotion = AppMotion.reduceMotion(context);
+  final reduceMotion = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<GlobalSearchSelection>(
     context: context,
     barrierDismissible: true,
@@ -716,7 +716,7 @@ class _GlobalSearchOverlayState extends State<_GlobalSearchOverlay> {
                                             children: [
                                               if (note.pinned) ...[
                                                 Icon(
-                                                  AppIcons.pin,
+                                                  AppIcons.pinned,
                                                   size: 14,
                                                   color: cs.primary,
                                                 ),

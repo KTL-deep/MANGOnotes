@@ -10,6 +10,7 @@ import 'data/smart_folder_rules.dart';
 import 'data/smart_search.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
+import 'editor/math_engine.dart';
 import 'models.dart';
 import 'platform.dart';
 
@@ -117,6 +118,7 @@ class Library extends ChangeNotifier {
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
+  String mathMode = 'auto'; // 'auto' | 'suggest' | 'off'
   String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
   bool quickNoteAlwaysOnTop = true;
   bool quickNoteResumeLast = true;
@@ -384,6 +386,7 @@ class Library extends ChangeNotifier {
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
     autoSortChecklists =
         (await db.getSetting('autoSortChecklists') ?? 'false') == 'true';
+    mathMode = MathNotesMode.parse(await db.getSetting('mathMode')).storageKey;
     final tm = await db.getSetting('tagMatchMode');
     tagMatchMode = tm == 'any' ? 'any' : 'all';
     quickNoteAlwaysOnTop =
@@ -1925,6 +1928,8 @@ class Library extends ChangeNotifier {
         autoCorrect = value != 'false';
       case 'autoSortChecklists':
         autoSortChecklists = value == 'true';
+      case 'mathMode':
+        mathMode = MathNotesMode.parse(value).storageKey;
       case 'defaultGroupBy':
         defaultGroupBy = const ['date', 'tags', 'none'].contains(value)
             ? value
@@ -2056,8 +2061,7 @@ class Library extends ChangeNotifier {
             n.folder == SystemFolders.quickNotes || n.source == 'quick',
           SystemFolders.imported =>
             n.folder == SystemFolders.imported || n.source == 'imported',
-          SystemFolders.mathNotes =>
-            n.folder == SystemFolders.mathNotes || n.source == 'math',
+          SystemFolders.mathNotes => MathEngine.noteHasMath(n),
           SystemFolders.callRecordings =>
             n.folder == SystemFolders.callRecordings ||
                 n.source == 'call_recording',

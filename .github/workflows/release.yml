@@ -29,7 +29,7 @@ jobs:
           awk -F'|' 'NF>=8 { sev=tolower($1); if (sev=="error" || sev=="warning") printf "::%s file=%s,line=%s,col=%s::%s (%s)\n", sev, $4, $5, $6, $8, $3 }' analyze.out
           dart analyze lib test
       - name: Run Unit Tests
-        run: flutter test test/smart_search_test.dart
+        run: flutter test test/smart_search_test.dart test/math_engine_test.dart
 
   build-android:
     name: Build Android APK (ARM64)

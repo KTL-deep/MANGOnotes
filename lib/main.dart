@@ -35,7 +35,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.0-beta.2',
+  defaultValue: '1.3.0-beta.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -5443,6 +5443,49 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     value: lib.autoSortChecklists,
                     onChanged: (v) async {
                       await lib.preference('autoSortChecklists', v.toString());
+                      update(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    lib.t('Math Notes', 'Математические заметки'),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    lib.t(
+                      'Evaluate expressions, percentages, functions, and variables inline (e.g. price = 1500, price * 3 - 15% =)',
+                      'Вычисляйте формулы, проценты, функции и переменные прямо в тексте (например: цена = 1500, цена * 3 - 15% =)',
+                    ),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(
+                        value: 'auto',
+                        label: Text(lib.t('Auto insert', 'Автовывод')),
+                      ),
+                      ButtonSegment(
+                        value: 'suggest',
+                        label: Text(lib.t('Suggest', 'Предлагать')),
+                      ),
+                      ButtonSegment(
+                        value: 'off',
+                        label: Text(lib.t('Off', 'Выкл.')),
+                      ),
+                    ],
+                    selected: {lib.mathMode},
+                    onSelectionChanged: (sel) async {
+                      if (sel.isEmpty) return;
+                      await lib.preference('mathMode', sel.first);
                       update(() {});
                     },
                   ),

@@ -12,6 +12,7 @@ import 'drawing.dart';
 import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
 import 'editor/list_table_utils.dart';
+import 'editor/math_engine.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
 import 'editor/table_block.dart';
@@ -737,6 +738,8 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _future = [];
   Timer? _spellTimer;
   List<String> _predictiveSuggestions = const [];
+  List<MathLineResult> _mathSuggestions = const [];
+  bool _applyingMath = false;
   String? _softBreakBlockId;
 
   String document() => jsonEncode({
@@ -941,6 +944,7 @@ class NoteEditorState extends State<NoteEditor> {
       },
     );
     _history.add(document());
+    _refreshMathSuggestions(notify: false);
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         focusSection(widget.highlightSectionBlockId!);
@@ -3543,9 +3547,10 @@ class NoteEditorState extends State<NoteEditor> {
         if (ctx != null) {
           Scrollable.ensureVisible(
             ctx,
-            duration: AppMotion.reduceMotion(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 180),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 180),
+            ),
             alignment: 0.15,
           );
         }
@@ -3569,9 +3574,10 @@ class NoteEditorState extends State<NoteEditor> {
       if (ctx != null) {
         Scrollable.ensureVisible(
           ctx,
-          duration: AppMotion.reduceMotion(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           alignment: 0.28,
         );
       }
@@ -3579,16 +3585,16 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   Widget _buildInNoteFindBar(ColorScheme cs) {
-    final reduceMotion = AppMotion.reduceMotion(context);
     final counter = _findCtrl.text.isEmpty
         ? ''
         : (_findMatches.isEmpty
               ? '0 / 0'
               : '${_findCurrent + 1} / ${_findMatches.length}');
     return AnimatedSize(
-      duration: reduceMotion
-          ? Duration.zero
-          : const Duration(milliseconds: 180),
+      duration: AppMotion.duration(
+        context,
+        const Duration(milliseconds: 180),
+      ),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
       child: !_findOpen
@@ -3860,6 +3866,201 @@ class NoteEditorState extends State<NoteEditor> {
         },
       ),
     );
+  }
+
+  void _syncControllersToBlocks() {
+    for (final b in note.blocks) {
+      final id = b['id'] as String?;
+      if (id == null) continue;
+      final c = controllers[id];
+      if (c != null) b['text'] = c.text;
+    }
+  }
+
+  void _refreshMathSuggestions({bool notify = true}) {
+    if (lib.mathMode == 'off') {
+      if (_mathSuggestions.isNotEmpty) {
+        _mathSuggestions = const [];
+        if (notify && mounted) setState(() {});
+      }
+      return;
+    }
+    _syncControllersToBlocks();
+    final eval = MathEngine.evaluateNote(note);
+    final pending = <MathLineResult>[];
+    for (final line in eval.lines) {
+      if (!line.isValid) continue;
+      if (line.hasTrailingEquals) {
+        pending.add(line);
+      } else if (line.hasExistingResult &&
+          line.existingResultStart != null &&
+          line.existingResultEnd != null) {
+        final b = note.blocks
+            .where((x) => x['id'] == line.blockId)
+            .firstOrNull;
+        final txt = (b?['text'] as String?) ?? '';
+        final s = line.existingResultStart!.clamp(0, txt.length);
+        final e = line.existingResultEnd!.clamp(s, txt.length);
+        if (txt.substring(s, e).trim() != line.formattedValue) {
+          pending.add(line);
+        }
+      }
+    }
+    _mathSuggestions = pending;
+    if (notify && mounted) setState(() {});
+  }
+
+  void _applyMathSuggestion(MathLineResult m) {
+    final b = note.blocks.where((x) => x['id'] == m.blockId).firstOrNull;
+    if (b == null || m.existingResultStart == null || m.existingResultEnd == null) {
+      return;
+    }
+    final c = controller(b);
+    final txt = c.text;
+    final start = m.existingResultStart!.clamp(0, txt.length);
+    final end = m.existingResultEnd!.clamp(start, txt.length);
+    final insertion = ' ${m.formattedValue}';
+    final nextText = txt.replaceRange(start, end, insertion);
+    final nextCaret = start + insertion.length;
+    _applyingMath = true;
+    try {
+      b['text'] = nextText;
+      c.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextCaret),
+      );
+      b['marks'] = c.marks;
+    } finally {
+      _applyingMath = false;
+    }
+    recordChange();
+    _refreshMathSuggestions();
+    if (lib.mathMode == 'auto') {
+      _recalculateDependentMathBlocks(excludeBlockId: null);
+    }
+  }
+
+  void _recalculateDependentMathBlocks({String? excludeBlockId}) {
+    if (_applyingMath || lib.mathMode != 'auto') return;
+    _syncControllersToBlocks();
+    final eval = MathEngine.evaluateNote(note);
+    bool anyUpdated = false;
+    _applyingMath = true;
+    try {
+      for (final entry in eval.byBlockId.entries) {
+        final blockId = entry.key;
+        final b = note.blocks.where((x) => x['id'] == blockId).firstOrNull;
+        if (b == null) continue;
+        final c = controllers[blockId];
+        var txt = c?.text ?? (b['text'] as String? ?? '');
+        final activeSel = (blockId == excludeBlockId && c != null)
+            ? c.selection
+            : null;
+
+        final updates = entry.value
+            .where(
+              (m) =>
+                  m.isValid &&
+                  m.hasExistingResult &&
+                  m.existingResultStart != null &&
+                  m.existingResultEnd != null,
+            )
+            .toList()
+          ..sort((a, b2) => b2.existingResultStart!.compareTo(a.existingResultStart!));
+
+        bool blockChanged = false;
+        for (final m in updates) {
+          final s = m.existingResultStart!.clamp(0, txt.length);
+          final e = m.existingResultEnd!.clamp(s, txt.length);
+          // Do not overwrite while the user's caret is actively editing this RHS result.
+          if (activeSel != null &&
+              activeSel.isValid &&
+              activeSel.baseOffset >= s &&
+              activeSel.baseOffset <= e) {
+            continue;
+          }
+          if (txt.substring(s, e).trim() == m.formattedValue) continue;
+          txt = txt.replaceRange(s, e, ' ${m.formattedValue}');
+          blockChanged = true;
+        }
+        if (blockChanged) {
+          b['text'] = txt;
+          if (c != null) {
+            final prevSel = c.selection;
+            final clampedOffset = prevSel.isValid
+                ? prevSel.extentOffset.clamp(0, txt.length)
+                : txt.length;
+            c.value = TextEditingValue(
+              text: txt,
+              selection: TextSelection.collapsed(offset: clampedOffset),
+            );
+            b['marks'] = c.marks;
+          }
+          anyUpdated = true;
+        }
+      }
+    } finally {
+      _applyingMath = false;
+    }
+    if (anyUpdated) {
+      recordChange();
+    }
+  }
+
+  void _handleMathAfterTextChange(
+    Map<String, dynamic> b,
+    MarkController c, {
+    required bool grew,
+  }) {
+    if (_applyingMath) return;
+    if (lib.mathMode == 'off') {
+      if (_mathSuggestions.isNotEmpty) {
+        setState(() => _mathSuggestions = const []);
+      }
+      return;
+    }
+    _syncControllersToBlocks();
+    final blockId = b['id'] as String? ?? '';
+    final mode = MathNotesMode.parse(lib.mathMode);
+
+    if (mode == MathNotesMode.auto && grew) {
+      final caret = c.selection.isValid ? c.selection.extentOffset : c.text.length;
+      final eval = MathEngine.evaluateNote(note);
+      final blockLines = eval.byBlockId[blockId] ?? const [];
+      for (final m in blockLines) {
+        if (!m.isValid ||
+            !m.hasTrailingEquals ||
+            m.existingResultStart == null ||
+            m.existingResultEnd == null) {
+          continue;
+        }
+        // Trigger auto-insert when caret is right at the end of a `expr =` line.
+        if (caret >= m.existingResultStart! && caret <= m.lineEndOffset) {
+          final start = m.existingResultStart!.clamp(0, c.text.length);
+          final end = m.existingResultEnd!.clamp(start, c.text.length);
+          final insertion = ' ${m.formattedValue}';
+          final nextText = c.text.replaceRange(start, end, insertion);
+          _applyingMath = true;
+          try {
+            b['text'] = nextText;
+            c.value = TextEditingValue(
+              text: nextText,
+              selection: TextSelection.collapsed(offset: start + insertion.length),
+            );
+            b['marks'] = c.marks;
+          } finally {
+            _applyingMath = false;
+          }
+          recordChange();
+          break;
+        }
+      }
+    }
+
+    if (mode == MathNotesMode.auto) {
+      _recalculateDependentMathBlocks(excludeBlockId: blockId);
+    }
+    _refreshMathSuggestions();
   }
 
   void error(Object e) {
@@ -5154,6 +5355,14 @@ class NoteEditorState extends State<NoteEditor> {
                       await pasteClipboardImage(imageOnly: false);
                     case 'find_in_note':
                       openFindBar();
+                    case 'cycle_math_mode':
+                      final next = switch (lib.mathMode) {
+                        'auto' => 'suggest',
+                        'suggest' => 'off',
+                        _ => 'auto',
+                      };
+                      await lib.preference('mathMode', next);
+                      _refreshMathSuggestions();
                   }
                 },
                 itemBuilder: (_) => [
@@ -5161,6 +5370,22 @@ class NoteEditorState extends State<NoteEditor> {
                     value: 'find_in_note',
                     child: Text(
                       lib.t('Find in note (Ctrl+F)', 'Найти в заметке (Ctrl+F)'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'cycle_math_mode',
+                    child: Text(
+                      switch (lib.mathMode) {
+                        'auto' => lib.t(
+                          'Math Notes: Auto insert',
+                          'Математика: автовывод',
+                        ),
+                        'suggest' => lib.t(
+                          'Math Notes: Suggest',
+                          'Математика: предложение',
+                        ),
+                        _ => lib.t('Math Notes: Off', 'Математика: выкл.'),
+                      },
                     ),
                   ),
                   PopupMenuItem(
@@ -5456,7 +5681,51 @@ class NoteEditorState extends State<NoteEditor> {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (_linkSuggestions.isNotEmpty)
+              if (_mathSuggestions.isNotEmpty)
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(left: 16),
+                    child: Row(
+                      children: [
+                        for (final m in _mathSuggestions)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ActionChip(
+                              key: ValueKey(
+                                'math-suggest-${m.blockId}-${m.lineIndex}',
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(
+                                AppIcons.math,
+                                size: 15,
+                                color: cs.primary,
+                              ),
+                              backgroundColor: cs.primary.withValues(
+                                alpha: 0.13,
+                              ),
+                              side: BorderSide(
+                                color: cs.primary.withValues(alpha: 0.45),
+                              ),
+                              shape: const StadiumBorder(),
+                              label: Text(
+                                '= ${m.formattedValue}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: cs.primary,
+                                ),
+                              ),
+                              tooltip:
+                                  '${m.expression} = ${m.formattedValue}',
+                              onPressed: () => _applyMathSuggestion(m),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+              else if (_linkSuggestions.isNotEmpty)
                 Expanded(
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -6137,6 +6406,8 @@ class NoteEditorState extends State<NoteEditor> {
             }
           },
           onChanged: (v) {
+            final prevLen = (b['text'] as String? ?? '').length;
+            final grew = v.length > prevLen;
             _preferredCaretX = -1;
             c.maybeTransform(
               typography: lib.typographicReplacements,
@@ -6160,6 +6431,7 @@ class NoteEditorState extends State<NoteEditor> {
               return;
             }
             continueList(b, c.text);
+            _handleMathAfterTextChange(b, c, grew: grew);
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
