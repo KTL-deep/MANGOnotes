@@ -26,16 +26,11 @@ Future<({String name, String data})?> showDocumentScanner({
 
 class _ScanPageItem {
   final Uint8List rawBytes;
-  int quarterTurns;
-  NormalizedCrop crop;
-  ScanColorFilter filter;
+  int quarterTurns = 0;
+  NormalizedCrop crop = NormalizedCrop.full;
+  ScanColorFilter filter = ScanColorFilter.original;
 
-  _ScanPageItem({
-    required this.rawBytes,
-    this.quarterTurns = 0,
-    this.crop = NormalizedCrop.full,
-    this.filter = ScanColorFilter.original,
-  });
+  _ScanPageItem({required this.rawBytes});
 }
 
 class _DocumentScannerPage extends StatefulWidget {

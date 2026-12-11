@@ -34,14 +34,10 @@ Future<void> showBuiltInPdfViewer({
 
 class _PdfPageSpec {
   final int originalIndex;
-  int quarterTurns;
-  NormalizedCrop crop;
+  int quarterTurns = 0;
+  NormalizedCrop crop = NormalizedCrop.full;
 
-  _PdfPageSpec({
-    required this.originalIndex,
-    this.quarterTurns = 0,
-    this.crop = NormalizedCrop.full,
-  });
+  _PdfPageSpec({required this.originalIndex});
 }
 
 class _BuiltInPdfViewerPage extends StatefulWidget {
