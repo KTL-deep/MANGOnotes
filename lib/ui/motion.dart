@@ -44,12 +44,13 @@ class AppMotion {
         ratio: 0.90,
       );
 
-  /// Critically-damped spring for 1:1 interactive horizontal pane push/pop.
+  /// Critically-damped spring for 1:1 interactive horizontal pane push/pop
+  /// (ratio 1.0 prevents overshoot into an adjacent third pane on fast flicks).
   static final SpringDescription iosNavSpring =
       SpringDescription.withDampingRatio(
         mass: 1.0,
-        stiffness: 360.0,
-        ratio: 0.96,
+        stiffness: 420.0,
+        ratio: 1.0,
       );
 
   /// Tactile spring for stacked modal sheets and formatting panel snap.

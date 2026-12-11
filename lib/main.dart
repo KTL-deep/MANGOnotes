@@ -3917,8 +3917,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         n != null &&
         n.deleted == null &&
         (MediaQuery.viewInsetsOf(context).bottom > 40 || _editorFormattingOpen);
-    if (n == null) return welcome();
-    return Column(
+    if (n == null) return ColoredBox(color: cs.surface, child: welcome());
+    return ColoredBox(
+      color: cs.surface,
+      child: Column(
       children: [
         Container(
           height: 55,
@@ -4297,6 +4299,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
         ),
       ],
+      ),
     );
   }
 
