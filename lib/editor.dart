@@ -1739,8 +1739,8 @@ class NoteEditorState extends State<NoteEditor> {
   );
 
   /// Handles Backspace (`backward: true`) and Delete (`backward: false`) on
-  /// empty blocks (removing the ghost empty line) and merging plain paragraphs
-  /// when pressing Backspace at offset 0.
+  /// divider lines, empty blocks (removing the ghost empty line), and merging
+  /// plain paragraphs when pressing Backspace at offset 0.
   bool handleEmptyOrBoundaryDelete(
     Map<String, dynamic> b, {
     required bool backward,
@@ -1750,6 +1750,35 @@ class NoteEditorState extends State<NoteEditor> {
     if (idx < 0) return false;
     final c = controller(b);
     final sel = c.selection;
+    final atStart =
+        c.text.isEmpty ||
+        (sel.isValid && sel.isCollapsed && sel.baseOffset == 0);
+    final atEnd =
+        c.text.isEmpty ||
+        (sel.isValid && sel.isCollapsed && sel.baseOffset == c.text.length);
+
+    // 0. Backspace right after a divider or Delete right before a divider
+    // removes the divider line directly from the keyboard.
+    if (backward &&
+        atStart &&
+        idx > 0 &&
+        note.blocks[idx - 1]['type'] == 'divider') {
+      setState(() {
+        note.blocks.removeAt(idx - 1);
+      });
+      recordChange();
+      return true;
+    }
+    if (!backward &&
+        atEnd &&
+        idx + 1 < note.blocks.length &&
+        note.blocks[idx + 1]['type'] == 'divider') {
+      setState(() {
+        note.blocks.removeAt(idx + 1);
+      });
+      recordChange();
+      return true;
+    }
 
     // 1. Empty block deletion when there are other blocks in the note.
     if (c.text.isEmpty) {
@@ -3241,7 +3270,7 @@ class NoteEditorState extends State<NoteEditor> {
 
   void moveActiveBlock(int delta) {
     final b = activeBlock;
-    if (b == null) return;
+    if (b == null || b['type'] == 'divider') return;
     final idx = note.blocks.indexOf(b);
     final next = ListUtils.moveBlock(note.blocks, idx, delta);
     if (next != idx) {
@@ -4320,7 +4349,9 @@ class NoteEditorState extends State<NoteEditor> {
                                 ),
                               ),
                             Expanded(child: block(b)),
-                            if (!['text', 'check'].contains(b['type']))
+                            if (!['text', 'check', 'divider'].contains(
+                              b['type'],
+                            ))
                               PopupMenuButton<String>(
                                 tooltip: lib.t(
                                   'Block options',
@@ -4732,13 +4763,42 @@ class NoteEditorState extends State<NoteEditor> {
     final cs = Theme.of(context).colorScheme;
     switch (b['type']) {
       case 'divider':
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Divider(
-            key: ValueKey('divider-${b['id']}'),
-            height: 1,
-            thickness: 1.2,
-            color: cs.outlineVariant,
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            final i = note.blocks.indexOf(b);
+            if (i < 0) return;
+            Map<String, dynamic> target;
+            if (i + 1 < note.blocks.length &&
+                (note.blocks[i + 1]['type'] == 'text' ||
+                    note.blocks[i + 1]['type'] == 'check')) {
+              target = note.blocks[i + 1];
+            } else {
+              target = {
+                'id': uid(),
+                'type': 'text',
+                'text': '',
+                'marks': <dynamic>[],
+              };
+              setState(() => note.blocks.insert(i + 1, target));
+              recordChange();
+            }
+            final tc = controller(target);
+            tc.selection = const TextSelection.collapsed(offset: 0);
+            active = tc;
+            activeId = target['id'] as String;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) focus(target['id'] as String).requestFocus();
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Divider(
+              key: ValueKey('divider-${b['id']}'),
+              height: 1,
+              thickness: 1.2,
+              color: cs.outlineVariant,
+            ),
           ),
         );
       case 'text':
