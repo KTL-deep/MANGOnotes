@@ -35,7 +35,7 @@ import 'ui/toolbar_config.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.0-beta.1',
+  defaultValue: '1.3.1-beta',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
