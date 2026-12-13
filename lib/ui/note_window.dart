@@ -311,7 +311,7 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                               absorbing: n.deleted != null,
                               child: NoteEditor(
                                 key: ValueKey(
-                                  'win-${n.id}-${lib.unlocked.contains(n.id)}',
+                                  (n, lib.unlocked.contains(n.id)),
                                 ),
                                 note: n,
                                 lib: lib,

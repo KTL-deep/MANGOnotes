@@ -749,6 +749,9 @@ class Library extends ChangeNotifier {
 
   Future<void> flush() => _queue;
 
+  Future<void> saveCollaborationState(String key, String payload) =>
+      _enqueue(() => db.setting(key, payload), affectSaveState: false);
+
   void changed(Note note) {
     note.updated = DateTime.now().millisecondsSinceEpoch;
     // Snapshot structurally without re-encoding huge base64 payloads on every keystroke.

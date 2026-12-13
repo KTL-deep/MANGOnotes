@@ -38,8 +38,8 @@ android {
         applicationId = "studio.folio.app"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 19
-        versionName = "1.3.2"
+        versionCode = 20
+        versionName = "1.4.0"
     }
     signingConfigs {
         if (hasReleaseSigning) {

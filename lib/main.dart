@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'data/collaboration_api.dart';
 import 'data/image_cache.dart';
+import 'data/note_collaboration.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'editor.dart';
@@ -17,6 +19,7 @@ import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
+import 'ui/collaboration_dialog.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -33,7 +36,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.3.2',
+  defaultValue: '1.4.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -294,13 +297,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _editorFormattingOpen = false;
   bool _quickNoteBanner = false;
   bool isFullscreen = false;
-  String? _editorKeyId;
+  (Note, bool)? _editorIdentity;
+  late final NoteCollaboration _collaboration;
   GlobalKey<NoteEditorState> editor = GlobalKey<NoteEditorState>();
 
   GlobalKey<NoteEditorState> _keyForEditor(Note n) {
-    final id = '${n.id}-${lib.unlocked.contains(n.id)}';
-    if (_editorKeyId != id) {
-      _editorKeyId = id;
+    final identity = (n, lib.unlocked.contains(n.id));
+    if (_editorIdentity != identity) {
+      _editorIdentity = identity;
       editor = GlobalKey<NoteEditorState>();
     }
     return editor;
@@ -323,6 +327,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _collaboration = NoteCollaboration(
+      lib,
+      onChanged: _refreshSharedEditor,
+      onIssue: _showCollaborationIssue,
+    );
     _folderHeadingFocus = FocusNode(debugLabel: 'folder-heading-edit')
       ..addListener(() {
         if (!_folderHeadingFocus.hasFocus && _editingFolderHeading) {
@@ -431,6 +440,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   /// creates a new note with site title + description + link, or inserts into
   /// an existing note chosen by the user.
   Future<void> _handleAndroidShare(String sharedText, String subject) async {
+    final link = Uri.tryParse(sharedText.trim());
+    if (link?.fragment.startsWith('mango-note=') ?? false) {
+      await guard(() => _joinSharedNote(initial: sharedText.trim()));
+      return;
+    }
     final choice = await showShareLinkSheet(
       context: context,
       lib: lib,
@@ -807,6 +821,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> toggleProtection(Note n) async {
     await guard(() async {
+      if (_collaboration.linkFor(n) != null) {
+        throw StateError(lib.t(
+          'End collaboration before protecting this note.',
+          'Завершите совместную работу, прежде чем защищать заметку.',
+        ));
+      }
       if (n.locked) {
         await lib.lockAll();
         setState(() {});
@@ -873,6 +893,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && lib.dataDirectory.isNotEmpty) {
+      _collaboration.poll();
+    }
     if (!Native.busy &&
         (state == AppLifecycleState.paused ||
             state == AppLifecycleState.hidden)) {
@@ -2016,6 +2039,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   await toggleFullscreen();
                                 case 'settings':
                                   await settings();
+                                case 'join_collaboration':
+                                  await guard(_joinSharedNote);
                               }
                             },
                             itemBuilder: (_) => [
@@ -2061,8 +2086,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   ],
                                 ),
                               ),
-                              const PopupMenuDivider(),
-                              PopupMenuItem(
+                               const PopupMenuDivider(),
+                               PopupMenuItem(
+                                 value: 'join_collaboration',
+                                 child: Row(
+                                   children: [
+                                     const Icon(AppIcons.link, size: 18),
+                                     const SizedBox(width: 10),
+                                     Text(lib.t('Open shared note…', 'Открыть общую заметку…')),
+                                   ],
+                                 ),
+                               ),
+                               PopupMenuItem(
                                 value: 'settings',
                                 child: Row(
                                   children: [
@@ -4453,6 +4488,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Icon(AppIcons.pinned, size: 15, color: cs.primary),
               ],
               const Spacer(),
+              if (!n.locked && n.deleted == null && _collaboration.linkFor(n) != null)
+                IconButton(
+                  tooltip: _collaborationTooltip(n),
+                  onPressed: () => guard(() => _manageCollaboration(n)),
+                  icon: Icon(
+                    AppIcons.share,
+                    color: _collaboration.issueFor(n) == null ? cs.primary : cs.error,
+                    size: 19,
+                  ),
+                ),
               if (n.deleted != null) ...[
                 TextButton.icon(
                   onPressed: () {
@@ -4500,8 +4545,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         duplicateNote(n);
                       case 'copy':
                         await copyToFolder(n);
-                      case 'export':
-                        await showExportNoteDialog(n);
+                       case 'export':
+                         await showExportNoteDialog(n);
+                       case 'collaborate':
+                         await _manageCollaboration(n);
                       case 'delete':
                         lib.trash(n);
                         setState(() => selected = null);
@@ -4585,6 +4632,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     if (!n.locked) ...[
                       const PopupMenuDivider(),
+                      if (_collaboration.linkFor(n) == null)
+                        PopupMenuItem(
+                          value: 'collaborate',
+                          child: Row(
+                            children: [
+                              const Icon(AppIcons.share, size: 18),
+                              const SizedBox(width: 10),
+                              Text(lib.t('Collaborate…', 'Совместное редактирование…')),
+                            ],
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'duplicate',
                         child: Row(
@@ -5101,6 +5159,176 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  void _refreshSharedEditor(String? noteId) {
+    if (!mounted) return;
+    if (noteId == null || selected?.id != noteId) {
+      setState(() {});
+      return;
+    }
+    final previous = editor.currentState;
+    final titleFocused = previous?.titleFocus.hasFocus ?? false;
+    final titleSelection = previous?.title.selection;
+    final blockId = previous?.activeId;
+    final blockSelection =
+        blockId != null && (previous?.focuses[blockId]?.hasFocus ?? false)
+        ? previous?.active?.selection
+        : null;
+    setState(() {
+      _editorIdentity = null;
+      _editorFormattingOpen = false;
+    });
+    if (!titleFocused && blockSelection == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final current = editor.currentState;
+      if (!mounted || selected?.id != noteId || current == null) return;
+      if (titleFocused) {
+        current.focusTitle();
+        if (titleSelection != null && titleSelection.isValid) {
+          current.title.selection = TextSelection.collapsed(
+            offset: titleSelection.extentOffset.clamp(
+              0,
+              current.title.text.length,
+            ),
+          );
+        }
+      } else if (blockId != null &&
+          blockSelection != null &&
+          blockSelection.isValid) {
+        final controller = current.controllers[blockId];
+        if (controller == null) return;
+        controller.restoreSelectionPreservingPending(blockSelection);
+        current.focus(blockId).requestFocus();
+      }
+    });
+  }
+
+  String _collaborationTooltip(Note note) => switch (_collaboration.issueFor(note)) {
+    CollaborationIssue.offline => lib.t(
+      'Collaboration · waiting for connection',
+      'Общая заметка · ожидание связи',
+    ),
+    CollaborationIssue.unsupported => lib.t(
+      'Collaboration · unsupported content',
+      'Общая заметка · неподдерживаемое содержимое',
+    ),
+    _ => lib.t('Shared note', 'Общая заметка'),
+  };
+
+  void _showCollaborationIssue(String noteId, CollaborationIssue issue) {
+    if (!mounted) return;
+    setState(() {});
+    if (selected?.id != noteId && issue != CollaborationIssue.conflictCopy) return;
+    final message = switch (issue) {
+      CollaborationIssue.offline => lib.t(
+        'The collaboration server is unavailable. Your edits are saved here and will sync when it reconnects.',
+        'Сервер совместной работы недоступен. Правки сохранены на устройстве и синхронизируются после подключения.',
+      ),
+      CollaborationIssue.unsupported => lib.t(
+        'This shared note contains unsupported content. Remove it to resume syncing.',
+        'В общей заметке есть неподдерживаемое содержимое. Удалите его, чтобы возобновить синхронизацию.',
+      ),
+      CollaborationIssue.conflictCopy => lib.t(
+        'The same part was edited on two devices. Your version was saved as a separate note.',
+        'Один фрагмент изменили на двух устройствах. Ваша версия сохранена отдельной заметкой.',
+      ),
+      CollaborationIssue.accessEnded => lib.t(
+        'Sharing ended. A local copy remains on this device.',
+        'Общий доступ закрыт. На устройстве осталась локальная копия.',
+      ),
+    };
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _joinSharedNote({String initial = ''}) async {
+    final input = await promptForCollaboration(
+      context,
+      lib,
+      joining: true,
+      initial: initial,
+    );
+    if (input == null || !mounted) return;
+    final note = await _collaboration.join(CollaborationAddress.parse(input.$1));
+    if (!mounted) return;
+    choose(SystemFolders.all);
+    navigateToNote(note.id);
+  }
+
+  Future<void> _manageCollaboration(Note note) async {
+    var link = _collaboration.linkFor(note);
+    if (link == null) {
+      final input = await promptForCollaboration(context, lib, joining: false);
+      if (input == null || !mounted) return;
+      link = await _collaboration.share(
+        note,
+        CollaborationAddress.parseServer(input.$1),
+        input.$2,
+      );
+      if (!mounted) return;
+      setState(() {});
+    }
+    final invitation = link.invitation;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: AppRadii.brXl),
+        title: Text(_collaborationTooltip(note)),
+        content: Text(
+          invitation == null
+              ? lib.t(
+                  'Changes sync with the owner. You can disconnect and keep your local copy.',
+                  'Правки синхронизируются с владельцем. Можно отключиться и оставить локальную копию.',
+                )
+              : lib.t(
+                  'Send the invitation to the people you want to edit with. Anyone who receives the link can edit.',
+                  'Отправьте приглашение тем, с кем хотите работать. Любой, кто получит ссылку, сможет редактировать заметку.',
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(lib.t('Close', 'Закрыть')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'stop'),
+            child: Text(invitation == null
+                ? lib.t('Disconnect', 'Отключиться')
+                : lib.t('Stop sharing', 'Закрыть доступ')),
+          ),
+          if (invitation != null)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'copy'),
+              child: Text(lib.t('Copy invitation', 'Скопировать приглашение')),
+            ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'copy' && invitation != null) {
+      await Clipboard.setData(ClipboardData(text: invitation));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(lib.t('Invitation copied', 'Приглашение скопировано')),
+        ));
+      }
+    } else if (action == 'stop') {
+      if (!await confirm(
+        invitation == null
+            ? lib.t('Disconnect from this note?', 'Отключиться от заметки?')
+            : lib.t('Stop sharing this note?', 'Закрыть общий доступ?'),
+        lib.t(
+          'A local copy will remain. Changes will no longer sync.',
+          'Локальная копия сохранится. Правки больше не будут синхронизироваться.',
+        ),
+      )) {
+        return;
+      }
+      await _collaboration.stop(note);
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> settings() async {
     WebDavCheckResult? webDavTestResult;
     bool testingWebDav = false;
@@ -5115,6 +5343,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(AppIcons.link),
+                    title: Text(lib.t('Open shared note…', 'Открыть общую заметку…')),
+                    onTap: () => Navigator.pop(context, true),
+                  ),
                   Text(
                     lib.t('Appearance', 'Оформление'),
                     style: const TextStyle(fontWeight: FontWeight.w600),
@@ -5875,18 +6109,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
     }
 
-    if (mobileSheet) {
-      await AppMotion.showStackedSheet<void>(
+    final joinShared = mobileSheet
+      ? await AppMotion.showStackedSheet<bool>(
         context: context,
         maxHeightFactor: 0.90,
         builder: (ctx) => StatefulBuilder(builder: buildBody),
-      );
-    } else {
-      await AppMotion.showDialogAnimated<void>(
+      )
+      : await AppMotion.showDialogAnimated<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(builder: buildBody),
       );
-    }
     // Persist WebDAV fields even if the user edited them and closed Settings directly.
     if (mounted) {
       final rawUrl = url.text.trim();
@@ -5904,11 +6136,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         );
       }
     }
+    if (joinShared == true && mounted) await guard(_joinSharedNote);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _collaboration.dispose();
     search.dispose();
     searchFocus.dispose();
     sidebarFocus.dispose();
