@@ -36,7 +36,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.4.0',
+  defaultValue: '1.4.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -206,7 +206,10 @@ class _FolioState extends State<Folio> {
         darkTheme: FolioTheme.build(dark: true, accentId: widget.lib.accent),
         builder: (context, child) {
           _syncNativeChrome(Theme.of(context).brightness);
-          return child ?? const SizedBox.shrink();
+          return Shortcuts(
+            shortcuts: kPhysicalTextEditingShortcuts,
+            child: child ?? const SizedBox.shrink(),
+          );
         },
         home: _openError != null
             ? Scaffold(

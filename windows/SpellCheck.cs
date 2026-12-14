@@ -325,7 +325,7 @@ internal static class EditorServices
             {
                 data.SetText(BuildCfHtml(htmlFragment), TextDataFormat.Html);
             }
-            Clipboard.SetDataObject(data, true);
+            Clipboard.SetDataObject(data, true, 5, 25);
             return true;
         }
         catch

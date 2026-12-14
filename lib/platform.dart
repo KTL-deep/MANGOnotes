@@ -308,10 +308,15 @@ class Native {
       await Clipboard.setData(ClipboardData(text: text));
       return true;
     }
-    return await tryCall('writeClipboardRich', {
+    final ok =
+        await tryCall('writeClipboardRich', {
           'text': text,
           if (html != null) 'html': html,
         }) ==
         true;
+    if (!ok) {
+      await Clipboard.setData(ClipboardData(text: text));
+    }
+    return true;
   }
 }

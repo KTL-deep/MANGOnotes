@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton;
+import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'data/image_cache.dart';
@@ -707,6 +710,12 @@ class NoteEditorState extends State<NoteEditor> {
   final ScrollController _scrollController = ScrollController();
   double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
+  ({String id, int offset})? _rangeAnchor;
+  ({String id, int offset})? _rangeExtent;
+  ({String id, TextSelection selection})? _rangePick;
+  ({String id, int offset})? _dragAnchor;
+  Duration? _touchDownAt;
+  int? _dragPointer;
   final controllers = <String, MarkController>{};
   final focuses = <String, FocusNode>{};
   MarkController? active;
@@ -1172,19 +1181,22 @@ class NoteEditorState extends State<NoteEditor> {
     final savedSelection = c.selection;
 
     ParsedLink? editLink = existingLink;
-    if (editLink == null && c.selection.isValid) {
-      final pos = c.selection.start;
+    if (editLink == null && savedSelection.isValid) {
       final links = LinkUtils.extractBlockLinks(b);
       editLink = links
-          .where((l) => pos >= l.start && pos <= l.end)
+          .where(
+            (l) => savedSelection.start >= l.start && savedSelection.end <= l.end,
+          )
           .firstOrNull;
     }
 
+    final hasSelection = savedSelection.isValid && !savedSelection.isCollapsed;
     final initialText = editLink != null
         ? editLink.displayText
-        : (c.selection.isValid && !c.selection.isCollapsed)
-        ? c.text.substring(c.selection.start, c.selection.end)
+        : hasSelection
+        ? c.text.substring(savedSelection.start, savedSelection.end)
         : '';
+    final savedText = c.text;
 
     final result = await showLinkDialog(
       context: context,
@@ -1194,12 +1206,18 @@ class NoteEditorState extends State<NoteEditor> {
       initialUrl: editLink?.url,
       initialNoteId: editLink?.noteId,
       initialSectionId: editLink?.sectionBlockId,
-      initialAutoTitle: editLink?.autoTitle ?? true,
-      initialDisplayMode:
-          editLink != null ? LinkDisplayMode.inline : LinkDisplayMode.compact,
+      initialAutoTitle: editLink?.autoTitle ?? !hasSelection,
+      initialDisplayMode: editLink != null || hasSelection
+          ? LinkDisplayMode.inline
+          : LinkDisplayMode.compact,
       editing: editLink != null && !editLink.isAutoDetected,
     );
-    if (result == null || !mounted) return;
+    if (result == null ||
+        !mounted ||
+        !note.blocks.contains(b) ||
+        c.text != savedText) {
+      return;
+    }
 
     if (result.removed && editLink != null) {
       removeLinkMark(b, editLink);
@@ -1241,10 +1259,10 @@ class NoteEditorState extends State<NoteEditor> {
 
     final start = editLink != null
         ? editLink.start
-        : (c.selection.isValid ? c.selection.start : c.text.length);
+        : (savedSelection.isValid ? savedSelection.start : c.text.length);
     final end = editLink != null
         ? editLink.end
-        : (c.selection.isValid ? c.selection.end : c.text.length);
+        : (savedSelection.isValid ? savedSelection.end : c.text.length);
 
     c.selection = TextSelection(
       baseOffset: start.clamp(0, c.text.length),
@@ -1253,6 +1271,12 @@ class NoteEditorState extends State<NoteEditor> {
     c.insertTextWithMode(
       result.displayText,
       insertedMarks: [
+        if (result.displayText == initialText)
+          ..._sliceMarks(c.marks, start, end).where((mark) {
+            final style = mark['s'] as String;
+            return !LinkUtils.isLinkStyle(style) &&
+                !MarkController._isParagraphStyle(style);
+          }),
         {'a': 0, 'b': result.displayText.length, 's': markStyle},
       ],
     );
@@ -1642,7 +1666,7 @@ class NoteEditorState extends State<NoteEditor> {
       await addLinkPreviewCard(raw, displayMode: 'compact');
       return;
     }
-    await pasteWithMode('original');
+    await pasteWithMode('original', targetBlock: b);
   }
 
   Future<void> _activateLink(Map<String, dynamic> b, ParsedLink link) async {
@@ -1754,8 +1778,46 @@ class NoteEditorState extends State<NoteEditor> {
         final ctrl = HardwareKeyboard.instance.isControlPressed;
         final alt = HardwareKeyboard.instance.isAltPressed;
 
-        // Ctrl+V on Windows pastes clipboard attachments before trying text.
-        if (Platform.isWindows &&
+        // Ctrl+C / Ctrl+X copy & cut rich selection regardless of keyboard layout (e.g. Russian).
+        if ((event.logicalKey == LogicalKeyboardKey.keyC ||
+                event.physicalKey == PhysicalKeyboardKey.keyC) &&
+            ctrl &&
+            !shift &&
+            !alt) {
+          if (_selectedBlocks().isNotEmpty) {
+            _copyBlockRange();
+            return KeyEventResult.handled;
+          }
+          final c = controller(b);
+           if (c.selection.isValid && !c.selection.isCollapsed) {
+             copyRichSelection(silent: true, controllerOverride: c);
+             return KeyEventResult.handled;
+           }
+         }
+         if (_rangeAnchor != null) {
+           if (event.logicalKey == LogicalKeyboardKey.escape) {
+             _clearBlockRange();
+           }
+           if (event.logicalKey == LogicalKeyboardKey.tab) {
+             _clearBlockRange();
+             return KeyEventResult.ignored;
+           }
+           return KeyEventResult.handled;
+         }
+        if ((event.logicalKey == LogicalKeyboardKey.keyX ||
+                event.physicalKey == PhysicalKeyboardKey.keyX) &&
+            ctrl &&
+            !shift &&
+            !alt) {
+          final c = controller(b);
+          if (c.selection.isValid && !c.selection.isCollapsed) {
+            cutRichSelection(controllerOverride: c, blockOverride: b);
+            return KeyEventResult.handled;
+          }
+        }
+
+        // Route hardware-keyboard paste through the rich clipboard on both platforms.
+        if ((Platform.isWindows || Platform.isAndroid) &&
             (event.logicalKey == LogicalKeyboardKey.keyV ||
                 event.physicalKey == PhysicalKeyboardKey.keyV) &&
             ctrl &&
@@ -2115,6 +2177,217 @@ class NoteEditorState extends State<NoteEditor> {
             !hidden.contains(b['id']))
           b,
     ];
+  }
+
+  // Keep the document range separate from EditableText's per-paragraph selection.
+  // Neither Flutter's selection nor the note model can represent a multi-block range.
+  List<Map<String, dynamic>> _selectedBlocks() {
+    final a = _rangeAnchor;
+    final z = _rangeExtent;
+    if (a == null || z == null || a.id == z.id) return const [];
+    final blocks = _editableVisibleBlocks();
+    if (!blocks.any((b) => b['id'] == a.id) ||
+        !blocks.any((b) => b['id'] == z.id)) {
+      return const [];
+    }
+    return blocks;
+  }
+
+  ({String id, int offset})? _positionAt(Offset global) {
+    for (final b in _editableVisibleBlocks()) {
+      final id = b['id'] as String;
+      final object = _blockKeys[id]?.currentContext?.findRenderObject();
+      if (object is! RenderBox || !object.hasSize) continue;
+      final local = object.globalToLocal(global);
+      if (local.dy < 0 || local.dy > object.size.height) continue;
+      RenderEditable? editable;
+      void find(RenderObject child) {
+        if (child is RenderEditable) {
+          editable = child;
+        } else if (editable == null) {
+          child.visitChildren(find);
+        }
+      }
+      find(object);
+      final render = editable;
+      if (render == null || !render.hasSize) continue;
+      final offset = render.getPositionForPoint(global).offset;
+      return (id: id, offset: offset.clamp(0, controller(b).text.length));
+    }
+    return null;
+  }
+
+  void _extendRange(
+    ({String id, int offset}) anchor,
+    ({String id, int offset}) extent,
+  ) {
+    final blocks = _editableVisibleBlocks();
+    final ai = blocks.indexWhere((b) => b['id'] == anchor.id);
+    final zi = blocks.indexWhere((b) => b['id'] == extent.id);
+    if (ai < 0 || zi < 0) return;
+    if (ai == zi) {
+      _clearBlockRange();
+      final c = controller(blocks[ai]);
+      c.selection = TextSelection(
+        baseOffset: anchor.offset.clamp(0, c.text.length),
+        extentOffset: extent.offset.clamp(0, c.text.length),
+      );
+      return;
+    }
+    if (_rangeAnchor == anchor && _rangeExtent == extent) return;
+    _rangeAnchor = anchor;
+    _rangeExtent = extent;
+    final first = ai < zi ? ai : zi;
+    final last = ai > zi ? ai : zi;
+    for (var i = 0; i < blocks.length; i++) {
+      if (i < first || i > last) {
+        final c = controllers[blocks[i]['id']];
+        if (c != null && c.selection.isValid && !c.selection.isCollapsed) {
+          c.selection = TextSelection.collapsed(offset: c.selection.extentOffset);
+        }
+        continue;
+      }
+      final c = controller(blocks[i]);
+      final from = i == ai ? anchor.offset : (ai < zi ? 0 : c.text.length);
+      final to = i == zi ? extent.offset : (ai < zi ? c.text.length : 0);
+      c.selection = TextSelection(
+        baseOffset: from.clamp(0, c.text.length),
+        extentOffset: to.clamp(0, c.text.length),
+      );
+    }
+    setState(() {});
+  }
+
+  void _clearBlockRange() {
+    if (_rangeAnchor == null && _rangePick == null) return;
+    final hadRange = _rangeAnchor != null;
+    setState(() {
+      _rangeAnchor = null;
+      _rangeExtent = null;
+      _rangePick = null;
+    });
+    if (!hadRange) return;
+    for (final c in controllers.values) {
+      if (c.selection.isValid && !c.selection.isCollapsed) {
+        c.selection = TextSelection.collapsed(offset: c.selection.extentOffset);
+      }
+    }
+  }
+
+  void _pickBlockRangeEnd(String id, int offset) {
+    final pick = _rangePick;
+    if (pick == null) return;
+    setState(() => _rangePick = null);
+    final startIndex = note.blocks.indexWhere((b) => b['id'] == pick.id);
+    final endIndex = note.blocks.indexWhere((b) => b['id'] == id);
+    final backwards =
+        endIndex < startIndex ||
+        (id == pick.id && offset < pick.selection.start);
+    _extendRange(
+      (
+        id: pick.id,
+        offset: backwards ? pick.selection.end : pick.selection.start,
+      ),
+      (id: id, offset: offset),
+    );
+  }
+
+  void _selectionPointerDown(PointerDownEvent event) {
+    if (_rangePick != null ||
+        _dragPointer != null ||
+        (event.kind != PointerDeviceKind.touch &&
+            (event.kind != PointerDeviceKind.mouse ||
+                event.buttons != kPrimaryButton))) {
+      return;
+    }
+    _clearBlockRange();
+    _dragPointer = event.pointer;
+    _dragAnchor = _positionAt(event.position);
+    _touchDownAt = event.kind == PointerDeviceKind.touch
+        ? event.timeStamp
+        : null;
+  }
+
+  void _selectionPointerMove(PointerMoveEvent event) {
+    if (_dragPointer != event.pointer) return;
+    final origin = _dragAnchor;
+    final touchDown = _touchDownAt;
+    if (origin == null) return;
+    if (touchDown != null && event.timeStamp - touchDown < kLongPressTimeout) {
+      return;
+    }
+    final hit = _positionAt(event.position);
+    if (hit == null || (_rangeAnchor == null && origin.id == hit.id)) return;
+    if (touchDown != null && _rangeAnchor == null) {
+      final selection = controllers[origin.id]?.selection;
+      if (selection == null || !selection.isValid || selection.isCollapsed) {
+        return;
+      }
+      final backwards = note.blocks.indexWhere((b) => b['id'] == hit.id) <
+          note.blocks.indexWhere((b) => b['id'] == origin.id);
+      _dragAnchor = (
+        id: origin.id,
+        offset: backwards ? selection.end : selection.start,
+      );
+    }
+    _extendRange(_dragAnchor!, hit);
+  }
+
+  void _endSelectionPointer(PointerEvent event) {
+    if (_dragPointer != event.pointer) return;
+    _dragPointer = null;
+    _dragAnchor = null;
+    _touchDownAt = null;
+  }
+
+  Future<void> _copyBlockRange() async {
+    final blocks = _selectedBlocks();
+    if (blocks.isEmpty) return;
+    final a = _rangeAnchor!;
+    final z = _rangeExtent!;
+    final ai = blocks.indexWhere((b) => b['id'] == a.id);
+    final zi = blocks.indexWhere((b) => b['id'] == z.id);
+    final forward = ai < zi;
+    final first = forward ? ai : zi;
+    final last = forward ? zi : ai;
+    final text = StringBuffer();
+    final marks = <Map<String, dynamic>>[];
+    for (var i = first; i <= last; i++) {
+      final b = blocks[i];
+      final c = controller(b);
+      final length = c.text.length;
+      final start = i == first
+          ? (forward ? a.offset : z.offset).clamp(0, length)
+          : 0;
+      final end = i == last
+          ? (forward ? z.offset : a.offset).clamp(start, length)
+          : length;
+      if (i != first) text.write('\n');
+      final prefix = b['type'] == 'check'
+          ? (b['done'] == true ? '☑ ' : '☐ ')
+          : switch (b['list']) {
+              'bullet' => '${ListUtils.bulletGlyph(b['indent'] as int? ?? 0)} ',
+              'dash' => '— ',
+              'number' => '${ListUtils.numberFor(note.blocks, note.blocks.indexOf(b))}. ',
+              _ => '',
+            };
+      if (start < end || (i > first && i < last)) text.write(prefix);
+      final base = text.length;
+      text.write(c.text.substring(start, end));
+      for (final mark in _sliceMarks(c.marks, start, end)) {
+        marks.add({
+          'a': base + (mark['a'] as int),
+          'b': base + (mark['b'] as int),
+          's': mark['s'],
+        });
+      }
+    }
+    final selected = text.toString();
+    RichClipboard.store(selected, marks);
+    await Native.writeClipboardRich(
+      selected,
+      html: RichClipboard.toHtml(selected, marks),
+    );
   }
 
   double _measureWidthForKey(GlobalKey? key, {double fallback = 520.0}) {
@@ -2965,16 +3238,28 @@ class NoteEditorState extends State<NoteEditor> {
     recordChange();
   }
 
-  Future<void> copyRichSelection() async {
-    _ensureActiveTextBlock();
-    final c = active;
+  Future<void> copyRichSelection({
+    bool silent = false,
+    MarkController? controllerOverride,
+  }) async {
+    if (_selectedBlocks().isNotEmpty) {
+      await _copyBlockRange();
+      return;
+    }
+    final MarkController? c;
+    if (controllerOverride != null) {
+      c = controllerOverride;
+    } else {
+      _ensureActiveTextBlock();
+      c = active;
+    }
     if (c == null) return;
     final extracted = c.extractSelection();
     if (extracted.text.isEmpty) return;
     RichClipboard.store(extracted.text, extracted.marks);
     final html = RichClipboard.toHtml(extracted.text, extracted.marks);
     await Native.writeClipboardRich(extracted.text, html: html);
-    if (mounted) {
+    if (!silent && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -2986,39 +3271,169 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  Future<void> pasteWithMode(String mode) async {
-    _ensureActiveTextBlock();
-    final savedId = activeId;
-    final c = active;
-    if (c == null) return;
-    final clip = await Native.readClipboardRich();
-    if (clip.text.isEmpty && (clip.html == null || clip.html!.isEmpty)) return;
-    if (mode == 'plain') {
-      c.insertTextWithMode(clip.text);
-    } else if (mode == 'match') {
-      c.insertTextWithMode(clip.text, matchCurrentStyle: true);
+  Future<void> cutRichSelection({
+    MarkController? controllerOverride,
+    Map<String, dynamic>? blockOverride,
+  }) async {
+    final MarkController? c;
+    if (controllerOverride != null) {
+      c = controllerOverride;
     } else {
-      // 'original'
-      final internalMarks = RichClipboard.matchStored(clip.text);
-      if (internalMarks != null) {
-        c.insertTextWithMode(clip.text, insertedMarks: internalMarks);
-      } else if (clip.html != null && clip.html!.isNotEmpty) {
-        final parsed = RichClipboard.parseHtml(clip.html!);
-        c.insertTextWithMode(
-          parsed.text.isNotEmpty ? parsed.text : clip.text,
-          insertedMarks: parsed.marks,
-        );
-      } else {
-        c.insertTextWithMode(clip.text);
-      }
+      _ensureActiveTextBlock();
+      c = active;
     }
-    final b = activeBlock;
+    if (c == null || !c.selection.isValid || c.selection.isCollapsed) return;
+    await copyRichSelection(silent: true, controllerOverride: c);
+    c.insertTextWithMode('');
+    final b = blockOverride ?? activeBlock;
     if (b != null) {
       b['text'] = c.text;
       b['marks'] = c.marks;
       recordChange();
     }
-    if (savedId != null) focuses[savedId]?.requestFocus();
+  }
+
+  Future<void> pasteWithMode(
+    String mode, {
+    Map<String, dynamic>? targetBlock,
+  }) async {
+    if (targetBlock == null) _ensureActiveTextBlock();
+    final b = targetBlock ?? activeBlock;
+    if (b == null) return;
+    final c = controller(b);
+    final savedValue = c.value;
+    final clip = await Native.readClipboardRich();
+    if (!mounted || !note.blocks.contains(b) || c.value != savedValue) return;
+    if (clip.text.isEmpty && (clip.html == null || clip.html!.isEmpty)) return;
+    var text = clip.text;
+    var marks = <Map<String, dynamic>>[];
+    if (mode == 'original') {
+      final stored = RichClipboard.matchStored(text);
+      if (stored != null) {
+        marks = stored;
+      } else if (clip.html?.isNotEmpty ?? false) {
+        final parsed = RichClipboard.parseHtml(clip.html!);
+        if (parsed.text.isNotEmpty) text = parsed.text;
+        marks = parsed.marks;
+      }
+    }
+    if (mode == 'original' &&
+        Theme.of(context).platform == TargetPlatform.android &&
+        _pasteListBlocks(b, c, text, marks)) {
+      return;
+    }
+
+    c.insertTextWithMode(
+      text,
+      insertedMarks: marks,
+      matchCurrentStyle: mode == 'match',
+    );
+    b['text'] = c.text;
+    b['marks'] = c.marks;
+    recordChange();
+    focus(b['id'] as String).requestFocus();
+  }
+
+  bool _pasteListBlocks(
+    Map<String, dynamic> block,
+    MarkController current,
+    String text,
+    List<Map<String, dynamic>> marks,
+  ) {
+    if (block['quote'] == true || text.isEmpty) return false;
+    final start = current.selection.isValid
+        ? current.selection.start
+        : current.text.length;
+    final end = current.selection.isValid ? current.selection.end : start;
+    final insertionEnd = start + text.length;
+    final combined = current.text.replaceRange(start, end, text);
+    final lines = <({int start, int end, PastedListPrefix? prefix})>[];
+    var lineStart = 0;
+    final breaks = RegExp(r'\r\n?|\n').allMatches(combined);
+    for (final separator in [...breaks, null]) {
+      final lineEnd = separator?.start ?? combined.length;
+      final prefix = lineStart >= start && lineStart < insertionEnd
+          ? ListUtils.detectPastedListPrefix(
+              combined.substring(
+                lineStart,
+                lineEnd.clamp(lineStart, insertionEnd),
+              ),
+            )
+          : null;
+      lines.add((start: lineStart, end: lineEnd, prefix: prefix));
+      lineStart = separator?.end ?? combined.length;
+    }
+    if (!lines.any((line) => line.prefix != null)) return false;
+
+    // Prepare the result without sending an intermediate plain-text save or
+    // leaving a second undo step for the formatting conversion.
+    final staged = MarkController(current.text, current.marks)
+      ..selection = current.selection
+      ..insertTextWithMode(text, insertedMarks: marks);
+    final replacement = <Map<String, dynamic>>[];
+    var caretBlock = 0;
+    var caret = 0;
+    for (final line in lines) {
+      final first = replacement.isEmpty;
+      final prefix = line.prefix;
+      final contentStart = line.start + (prefix?.length ?? 0);
+      final keepsOriginalStyle =
+          prefix == null && (first || line.end > insertionEnd);
+      final next = <String, dynamic>{
+        if (keepsOriginalStyle) ...block,
+        'id': first ? block['id'] : uid(),
+        'type': prefix?.kind == 'check'
+            ? 'check'
+            : keepsOriginalStyle
+            ? block['type']
+            : 'text',
+        if (block['align'] != null) 'align': block['align'],
+        if (block['dir'] != null) 'dir': block['dir'],
+        if (prefix != null) ...{
+          if (prefix.kind == 'check')
+            'done': prefix.done
+          else
+            'list': prefix.kind,
+          if (prefix.indent > 0) 'indent': prefix.indent,
+        },
+        'text': combined.substring(contentStart, line.end),
+        'marks': _sliceMarks(staged.marks, contentStart, line.end),
+      };
+      if (!first) next.remove('collapsed');
+      if (insertionEnd >= line.start && insertionEnd <= line.end) {
+        caretBlock = replacement.length;
+        caret = insertionEnd.clamp(contentStart, line.end) - contentStart;
+      }
+      replacement.add(next);
+    }
+    staged.dispose();
+    final index = note.blocks.indexOf(block);
+    if (index < 0) return false;
+    final first = replacement.first;
+    setState(() {
+      block
+        ..clear()
+        ..addAll(first);
+      note.blocks.insertAll(index + 1, replacement.skip(1));
+      current.marks = first['marks'] as List<Map<String, dynamic>>;
+      current.previous = first['text'] as String;
+      current.value = TextEditingValue(
+        text: current.previous,
+        selection: TextSelection.collapsed(offset: caretBlock == 0 ? caret : 0),
+      );
+    });
+    recordChange();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !note.blocks.contains(block)) return;
+      final target = caretBlock == 0 ? block : replacement[caretBlock];
+      if (!note.blocks.contains(target)) return;
+      activeId = target['id'] as String;
+      active = controller(target)
+        ..selection = TextSelection.collapsed(offset: caret);
+      focus(activeId!).requestFocus();
+      _ensureActiveBlockVisible();
+    });
+    return true;
   }
 
   Future<void> insertEmoji() async {
@@ -4792,7 +5207,7 @@ class NoteEditorState extends State<NoteEditor> {
                   _lastBottomInset = bottomInset;
                   if (grew) _ensureActiveBlockVisible();
                 }
-                return SingleChildScrollView(
+                final scrollView = SingleChildScrollView(
                   controller: _scrollController,
                   physics: AppMotion.scrollPhysics(context),
                   keyboardDismissBehavior:
@@ -5014,9 +5429,46 @@ class NoteEditorState extends State<NoteEditor> {
                 ],
               ),
             );
+                 return Listener(
+                  onPointerDown: _selectionPointerDown,
+                  onPointerMove: _selectionPointerMove,
+                  onPointerUp: _endSelectionPointer,
+                  onPointerCancel: _endSelectionPointer,
+                  child: scrollView,
+                );
               },
             ),
           ),
+          if (_rangePick != null ||
+              (_rangeAnchor != null &&
+                  Theme.of(context).platform == TargetPlatform.android))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  if (_rangePick != null)
+                    Expanded(
+                      child: Text(lib.t(
+                        'Scroll and tap the end of the selection.',
+                        'Прокрутите и коснитесь конца выделения.',
+                      )),
+                    )
+                  else ...[
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: _copyBlockRange,
+                      icon: const Icon(AppIcons.copy, size: 18),
+                      label: Text(lib.t('Copy selection', 'Скопировать выделенное')),
+                    ),
+                  ],
+                  IconButton(
+                    tooltip: lib.t('Clear selection', 'Снять выделение'),
+                    onPressed: _clearBlockRange,
+                    icon: const Icon(AppIcons.close),
+                  ),
+                ],
+              ),
+            ),
           editingToolbar(phone: phone),
           AnimatedSize(
             duration: AppMotion.duration(context, const Duration(milliseconds: 250)),
@@ -5353,8 +5805,13 @@ class NoteEditorState extends State<NoteEditor> {
             c.selection.isValid && !c.selection.isCollapsed && activeId == b['id'];
         Widget field = TextField(
           controller: c,
+          readOnly: _rangeAnchor != null,
           onTap: () {
             _preferredCaretX = -1;
+            if (_rangePick != null && c.selection.isValid) {
+              _pickBlockRangeEnd(b['id'] as String, c.selection.extentOffset);
+              return;
+            }
             if (HardwareKeyboard.instance.isControlPressed &&
                 c.selection.isValid) {
               final pos = c.selection.baseOffset;
@@ -5391,24 +5848,82 @@ class NoteEditorState extends State<NoteEditor> {
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-          selectionControls: Platform.isAndroid
-              ? null
-              : CupertinoTextSelectionControls(),
           contextMenuBuilder: (ctx, editableTextState) {
-            final items = editableTextState.contextMenuButtonItems
-                .map(
-                  (item) => item.type == ContextMenuButtonType.paste
-                      ? ContextMenuButtonItem(
-                          type: item.type,
-                          label: item.label,
-                          onPressed: () {
-                            editableTextState.hideToolbar();
-                            _smartPasteInBlock(b, c);
-                          },
-                        )
-                      : item,
-                )
-                .toList();
+            if (_rangeAnchor != null) {
+              return AdaptiveTextSelectionToolbar.buttonItems(
+                anchors: editableTextState.contextMenuAnchors,
+                buttonItems: [
+                  ContextMenuButtonItem(
+                    type: ContextMenuButtonType.copy,
+                    onPressed: () {
+                      editableTextState.hideToolbar();
+                      _copyBlockRange();
+                    },
+                  ),
+                ],
+              );
+            }
+            final items = editableTextState.contextMenuButtonItems.map((item) {
+              if (item.type == ContextMenuButtonType.paste) {
+                return ContextMenuButtonItem(
+                  type: item.type,
+                  label: item.label,
+                  onPressed: () {
+                    editableTextState.hideToolbar();
+                    _smartPasteInBlock(b, c);
+                  },
+                );
+              }
+              if (item.type == ContextMenuButtonType.copy) {
+                return ContextMenuButtonItem(
+                  type: item.type,
+                  label: item.label,
+                  onPressed: () {
+                    editableTextState.hideToolbar();
+                    copyRichSelection(silent: true, controllerOverride: c);
+                  },
+                );
+              }
+              if (item.type == ContextMenuButtonType.cut) {
+                return ContextMenuButtonItem(
+                  type: item.type,
+                  label: item.label,
+                  onPressed: () {
+                    editableTextState.hideToolbar();
+                    cutRichSelection(controllerOverride: c, blockOverride: b);
+                  },
+                );
+              }
+              return item;
+            }).toList();
+            if (c.selection.isValid && !c.selection.isCollapsed) {
+              final copyIndex = items.indexWhere(
+                (item) => item.type == ContextMenuButtonType.copy,
+              );
+              items.insert(
+                copyIndex < 0 ? items.length : copyIndex + 1,
+                ContextMenuButtonItem(
+                  label: lib.t('Insert link…', 'Вставить ссылку…'),
+                  onPressed: () {
+                    editableTextState.hideToolbar();
+                    insertOrEditLink(targetBlock: b);
+                  },
+                ),
+              );
+              if (Theme.of(ctx).platform == TargetPlatform.android) {
+                items.add(ContextMenuButtonItem(
+                  label: lib.t('Select through…', 'Выделить до…'),
+                  onPressed: () {
+                    final selection = c.selection;
+                    editableTextState.hideToolbar();
+                    setState(() {
+                      _rangePick = (id: b['id'] as String, selection: selection);
+                    });
+                    FocusManager.instance.primaryFocus?.unfocus();
+                  },
+                ));
+              }
+            }
             return AdaptiveTextSelectionToolbar.buttonItems(
               anchors: editableTextState.contextMenuAnchors,
               buttonItems: items,

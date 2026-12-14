@@ -5,9 +5,10 @@ import 'icons.dart';
 import 'motion.dart';
 
 /// Two-step spring-physics swipeable note tile:
-/// - Swipe left: reveals and latches a 3-action tray (Move, Share/Export, Delete).
+/// - Swipe left: reveals and latches a circular 3-action tray (left-to-right:
+///   Share, Move to folder, Delete — right-to-left: Delete, Move, Share).
 ///   A second swipe left while open (or deep drag) immediately triggers Delete.
-/// - Swipe right: reveals and latches the Pin/Unpin button.
+/// - Swipe right: reveals and latches the circular Pin/Unpin button.
 ///   A second swipe right while open (or deep drag) immediately toggles Pin.
 class SwipeableNoteTile extends StatefulWidget {
   final String noteId;
@@ -47,8 +48,9 @@ class SwipeableNoteTile extends StatefulWidget {
 
 class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     with SingleTickerProviderStateMixin {
-  static const double _pinTrayWidth = 78.0;
-  static const double _rightTrayWidth = 204.0; // 3 buttons x 68px
+  static const double _circleSize = 44.0;
+  static const double _pinTrayWidth = 72.0;
+  static const double _rightTrayWidth = 176.0; // 12 + 44 + 10 + 44 + 10 + 44 + 12
   static const double _deepTriggerOffset = 72.0;
 
   late final AnimationController _controller;
@@ -190,42 +192,44 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     }
   }
 
-  Widget _actionButton({
+  Widget _actionCircle({
     required Key key,
     required Color color,
     required IconData icon,
     required String label,
     required VoidCallback onTap,
+    double scale = 1.0,
   }) {
-    return Expanded(
-      child: Material(
-        color: color,
-        child: InkWell(
-          key: key,
-          onTap: () {
-            _close();
-            onTap();
-          },
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: Colors.white, size: 20),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                ),
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final button = Semantics(
+      label: label,
+      button: true,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: color,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: key,
+            customBorder: const CircleBorder(),
+            onTap: () {
+              _close();
+              onTap();
+            },
+            child: SizedBox(
+              width: _circleSize,
+              height: _circleSize,
+              child: Center(
+                child: Icon(icon, color: Colors.white, size: 21),
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
+    if (reduced) return button;
+    return Transform.scale(scale: scale, child: button);
   }
 
   @override
@@ -238,6 +242,14 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
   @override
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
+    final cs = Theme.of(context).colorScheme;
+    final pinProgress = (_offset / _pinTrayWidth).clamp(0.0, 1.0);
+    final rightProgress = (-_offset / _rightTrayWidth).clamp(0.0, 1.0);
+    final pinScale = _crossedDeep && _offset > 0
+        ? 1.12
+        : 0.72 + (0.28 * pinProgress);
+    final rightBaseScale = 0.72 + (0.28 * rightProgress);
+    final deleteScale = _crossedDeep && _offset < 0 ? 1.12 : rightBaseScale;
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -250,60 +262,74 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
           children: [
             if (_offset > 0.5)
               Positioned.fill(
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: _offset.clamp(_pinTrayWidth, 180.0),
-                      child: Row(
-                        children: [
-                          _actionButton(
+                child: ColoredBox(
+                  color: cs.surfaceContainerLow,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: _offset.clamp(_pinTrayWidth, 180.0),
+                        child: Center(
+                          child: _actionCircle(
                             key: ValueKey('swipe-pin-${widget.noteId}'),
                             color: const Color(0xfff59e0b),
                             icon: AppIcons.pinned,
                             label: widget.pinLabel,
                             onTap: widget.onPin,
+                            scale: pinScale,
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                    const Expanded(child: SizedBox.shrink()),
-                  ],
+                      const Expanded(child: SizedBox.shrink()),
+                    ],
+                  ),
                 ),
               ),
             if (_offset < -0.5)
               Positioned.fill(
-                child: Row(
-                  children: [
-                    const Expanded(child: SizedBox.shrink()),
-                    SizedBox(
-                      width: (-_offset).clamp(_rightTrayWidth, 320.0),
-                      child: Row(
-                        children: [
-                          _actionButton(
-                            key: ValueKey('swipe-move-${widget.noteId}'),
-                            color: const Color(0xff2563eb),
-                            icon: AppIcons.move,
-                            label: widget.moveLabel,
-                            onTap: widget.onMove,
+                child: ColoredBox(
+                  color: cs.surfaceContainerLow,
+                  child: Row(
+                    children: [
+                      const Expanded(child: SizedBox.shrink()),
+                      SizedBox(
+                        width: (-_offset).clamp(_rightTrayWidth, 320.0),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              _actionCircle(
+                                key: ValueKey('swipe-share-${widget.noteId}'),
+                                color: const Color(0xff0d9488),
+                                icon: AppIcons.share,
+                                label: widget.shareLabel,
+                                onTap: widget.onShare,
+                                scale: rightBaseScale,
+                              ),
+                              const SizedBox(width: 10),
+                              _actionCircle(
+                                key: ValueKey('swipe-move-${widget.noteId}'),
+                                color: const Color(0xff2563eb),
+                                icon: AppIcons.move,
+                                label: widget.moveLabel,
+                                onTap: widget.onMove,
+                                scale: rightBaseScale,
+                              ),
+                              const SizedBox(width: 10),
+                              _actionCircle(
+                                key: ValueKey('swipe-delete-${widget.noteId}'),
+                                color: const Color(0xffef4444),
+                                icon: AppIcons.trash,
+                                label: widget.deleteLabel,
+                                onTap: widget.onDelete,
+                                scale: deleteScale,
+                              ),
+                            ],
                           ),
-                          _actionButton(
-                            key: ValueKey('swipe-share-${widget.noteId}'),
-                            color: const Color(0xff0d9488),
-                            icon: AppIcons.share,
-                            label: widget.shareLabel,
-                            onTap: widget.onShare,
-                          ),
-                          _actionButton(
-                            key: ValueKey('swipe-delete-${widget.noteId}'),
-                            color: const Color(0xffef4444),
-                            icon: AppIcons.trash,
-                            label: widget.deleteLabel,
-                            onTap: widget.onDelete,
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             Transform.translate(

@@ -302,6 +302,49 @@ class PhysicalShortcutActivator extends ShortcutActivator {
   );
 }
 
+/// Layout-independent standard text editing shortcuts so Ctrl+C / Ctrl+X /
+/// Ctrl+V / Ctrl+A / Ctrl+Z / Ctrl+Y work identically regardless of active OS
+/// keyboard layout (e.g. Russian Cyrillic vs English) across every text input.
+final Map<ShortcutActivator, Intent> kPhysicalTextEditingShortcuts =
+    <ShortcutActivator, Intent>{
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyC,
+        physicalKey: PhysicalKeyboardKey.keyC,
+        control: true,
+      ): CopySelectionTextIntent.copy,
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyX,
+        physicalKey: PhysicalKeyboardKey.keyX,
+        control: true,
+      ): const CopySelectionTextIntent.cut(SelectionChangedCause.keyboard),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyV,
+        physicalKey: PhysicalKeyboardKey.keyV,
+        control: true,
+      ): const PasteTextIntent(SelectionChangedCause.keyboard),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyA,
+        physicalKey: PhysicalKeyboardKey.keyA,
+        control: true,
+      ): const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyZ,
+        physicalKey: PhysicalKeyboardKey.keyZ,
+        control: true,
+      ): const UndoTextIntent(SelectionChangedCause.keyboard),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyY,
+        physicalKey: PhysicalKeyboardKey.keyY,
+        control: true,
+      ): const RedoTextIntent(SelectionChangedCause.keyboard),
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyZ,
+        physicalKey: PhysicalKeyboardKey.keyZ,
+        control: true,
+        shift: true,
+      ): const RedoTextIntent(SelectionChangedCause.keyboard),
+    };
+
 class ShortcutCodec {
   static final Map<String, LogicalKeyboardKey> _nameToKey = {
     'A': LogicalKeyboardKey.keyA,

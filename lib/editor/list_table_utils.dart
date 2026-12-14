@@ -1,6 +1,29 @@
+typedef PastedListPrefix = ({String kind, int length, int indent, bool done});
+
 /// Pure deterministic utilities for multi-level lists, checklist sorting,
 /// and table manipulation (rows, columns, styles, TSV/Excel paste, text conversion).
 class ListUtils {
+  static final _pastedPrefix = RegExp(
+    r'^([ \t]*)(?:[-*+] \[([ xX])\]|([*+•◦▪☐☑—–-])|(\d+)[.)])[ \t]+(?=\S)',
+  );
+
+  static PastedListPrefix? detectPastedListPrefix(String line) {
+    final hit = _pastedPrefix.firstMatch(line);
+    if (hit == null) return null;
+    final kind = switch ((hit[2], hit[3], hit[4])) {
+      (final String _, _, _) || (_, '-' || '☐' || '☑', _) => 'check',
+      (_, '—' || '–', _) => 'dash',
+      (_, _, final String _) => 'number',
+      _ => 'bullet',
+    };
+    return (
+      kind: kind,
+      length: hit.end,
+      indent: (hit[1]!.replaceAll('\t', '  ').length ~/ 2).clamp(0, 5),
+      done: hit[2]?.toLowerCase() == 'x' || hit[3] == '☑',
+    );
+  }
+
   /// Returns the 1-based ordinal for a numbered list block at [index],
   /// resetting cleanly whenever a non-numbered block or lower indent precedes it.
   static int numberFor(List<Map<String, dynamic>> blocks, int index) {
