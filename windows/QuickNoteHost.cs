@@ -71,7 +71,7 @@ internal sealed class QuickNoteHost : IDisposable
     {
         generatedIcon = CreateTrayIcon();
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Quick Note (Ctrl+Alt+Q)", null, (_, _) => manager.ToggleQuickNoteWindow());
+        menu.Items.Add("Quick Note", null, (_, _) => manager.ToggleQuickNoteWindow());
         menu.Items.Add("Open Notes", null, (_, _) => manager.FocusMainWindow());
         menu.Items.Add("Capture Link / Selection", null, (_, _) => manager.OpenQuickNoteWindow(captureClipboard: true));
         menu.Items.Add(new ToolStripSeparator());

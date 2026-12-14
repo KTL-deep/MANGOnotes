@@ -17,33 +17,9 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.AddMessageFilter(new ShortcutBeepFilter());
+        // Flutter pairs WM_CHAR / WM_SYSCHAR with WM_KEYDOWN to complete key
+        // events, including Ctrl shortcuts. Let the child window receive both.
         Application.Run(new WindowManager(args));
-    }
-
-    /// Suppresses spurious Windows warning beeps (MessageBeep) caused by
-    /// Alt/Ctrl+Alt WM_SYSCHAR and Ctrl+<letter> control-character WM_CHAR
-    /// messages while keeping WM_KEYDOWN shortcuts, Alt+F4, and Alt+Space intact.
-    sealed class ShortcutBeepFilter : IMessageFilter
-    {
-        public bool PreFilterMessage(ref Message m)
-        {
-            const int WM_CHAR = 0x0102;
-            const int WM_SYSCHAR = 0x0106;
-            if (m.Msg == WM_SYSCHAR && (int)m.WParam != 0x20)
-            {
-                return true;
-            }
-            if (m.Msg == WM_CHAR)
-            {
-                int ch = (int)m.WParam;
-                if (ch > 0 && ch < 0x20 && ch != 0x08 && ch != 0x09 && ch != 0x0A && ch != 0x0D && ch != 0x1B)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
     }
 
     internal static Icon? LoadAppIcon(Size? preferredSize = null)

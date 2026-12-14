@@ -156,8 +156,8 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                     children: [
                       IconButton(
                         tooltip: lib.t(
-                          'Main window (Ctrl+0)',
-                          'Главное окно (Ctrl+0)',
+                          'Main window',
+                          'Главное окно',
                         ),
                         onPressed: () => Native.focusMainWindow(),
                         icon: const FolioIcon(FolioGlyph.sidebar, size: 18),
@@ -242,11 +242,11 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
                                   Text(
                                     lib.t(
                                       isFullscreen
-                                          ? 'Exit fullscreen (F11)'
-                                          : 'Fullscreen (F11)',
+                                           ? 'Exit fullscreen'
+                                           : 'Fullscreen',
                                       isFullscreen
-                                          ? 'Выйти из полного экрана (F11)'
-                                          : 'Полноэкранный режим (F11)',
+                                           ? 'Выйти из полного экрана'
+                                           : 'Полноэкранный режим',
                                     ),
                                   ),
                                 ],

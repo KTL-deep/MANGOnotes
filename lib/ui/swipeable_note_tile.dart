@@ -14,6 +14,7 @@ class SwipeableNoteTile extends StatefulWidget {
   final String noteId;
   final bool enabled;
   final bool isPinned;
+  final bool showShare;
   final String pinLabel;
   final String moveLabel;
   final String shareLabel;
@@ -30,6 +31,7 @@ class SwipeableNoteTile extends StatefulWidget {
     required this.noteId,
     required this.enabled,
     required this.isPinned,
+    this.showShare = true,
     required this.pinLabel,
     required this.moveLabel,
     required this.shareLabel,
@@ -46,12 +48,12 @@ class SwipeableNoteTile extends StatefulWidget {
   State<SwipeableNoteTile> createState() => _SwipeableNoteTileState();
 }
 
-class _SwipeableNoteTileState extends State<SwipeableNoteTile>
-    with SingleTickerProviderStateMixin {
+class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTickerProviderStateMixin {
   static const double _circleSize = 44.0;
   static const double _pinTrayWidth = 72.0;
   static const double _rightTrayWidth = 176.0; // 12 + 44 + 10 + 44 + 10 + 44 + 12
   static const double _deepTriggerOffset = 72.0;
+  double get _actionTrayWidth => widget.showShare ? _rightTrayWidth : 122.0;
 
   late final AnimationController _controller;
   double _offset = 0.0;
@@ -95,12 +97,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
       setState(() => _offset = target);
       return;
     }
-    final sim = SpringSimulation(
-      AppMotion.defaultSpatial,
-      _offset,
-      target,
-      velocity,
-    );
+    final sim = SpringSimulation(AppMotion.defaultSpatial, _offset, target, velocity);
     _controller.animateWith(sim);
   }
 
@@ -116,8 +113,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     _controller.stop();
     _dragStartOffset = _offset;
     _crossedDeep = false;
-    if (widget.activeOpenId.value != null &&
-        widget.activeOpenId.value != widget.noteId) {
+    if (widget.activeOpenId.value != null && widget.activeOpenId.value != widget.noteId) {
       widget.activeOpenId.value = null;
     }
   }
@@ -125,11 +121,11 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
   void _onDragUpdate(DragUpdateDetails details) {
     if (!widget.enabled) return;
     final next = (_offset + details.delta.dx).clamp(
-      -(_rightTrayWidth + _deepTriggerOffset + 36),
+      -(_actionTrayWidth + _deepTriggerOffset + 36),
       _pinTrayWidth + _deepTriggerOffset + 36,
     );
     final nowDeep =
-        next <= -(_rightTrayWidth + _deepTriggerOffset) ||
+        next <= -(_actionTrayWidth + _deepTriggerOffset) ||
         next >= (_pinTrayWidth + _deepTriggerOffset);
     if (nowDeep && !_crossedDeep) {
       _crossedDeep = true;
@@ -145,9 +141,8 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     final vx = details.primaryVelocity ?? 0.0;
 
     // 1. Was already latched LEFT (actions open) and user swiped LEFT a second time -> Delete!
-    final wasLatchedLeft = _dragStartOffset <= -(_rightTrayWidth * 0.65);
-    if (wasLatchedLeft &&
-        (_offset < _dragStartOffset - 32 || vx < -320)) {
+    final wasLatchedLeft = _dragStartOffset <= -(_actionTrayWidth * 0.65);
+    if (wasLatchedLeft && (_offset < _dragStartOffset - 32 || vx < -320)) {
       HapticFeedback.mediumImpact();
       _close();
       widget.onDelete();
@@ -156,8 +151,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
 
     // 2. Was already latched RIGHT (pin open) and user swiped RIGHT a second time -> Pin/Unpin!
     final wasLatchedRight = _dragStartOffset >= (_pinTrayWidth * 0.65);
-    if (wasLatchedRight &&
-        (_offset > _dragStartOffset + 32 || vx > 320)) {
+    if (wasLatchedRight && (_offset > _dragStartOffset + 32 || vx > 320)) {
       HapticFeedback.mediumImpact();
       _close();
       widget.onPin();
@@ -165,7 +159,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     }
 
     // 3. Deep single-swipe thresholds
-    if (_offset <= -(_rightTrayWidth + _deepTriggerOffset)) {
+    if (_offset <= -(_actionTrayWidth + _deepTriggerOffset)) {
       HapticFeedback.mediumImpact();
       _close();
       widget.onDelete();
@@ -182,7 +176,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     if (_offset < -36 || (vx < -280 && _offset < 0)) {
       widget.activeOpenId.value = widget.noteId;
       HapticFeedback.selectionClick();
-      _animateTo(-_rightTrayWidth, velocity: vx.clamp(-600, 600));
+      _animateTo(-_actionTrayWidth, velocity: vx.clamp(-600, 600));
     } else if (_offset > 30 || (vx > 280 && _offset > 0)) {
       widget.activeOpenId.value = widget.noteId;
       HapticFeedback.selectionClick();
@@ -220,9 +214,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
             child: SizedBox(
               width: _circleSize,
               height: _circleSize,
-              child: Center(
-                child: Icon(icon, color: Colors.white, size: 21),
-              ),
+              child: Center(child: Icon(icon, color: Colors.white, size: 21)),
             ),
           ),
         ),
@@ -244,10 +236,8 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
     if (!widget.enabled) return widget.child;
     final cs = Theme.of(context).colorScheme;
     final pinProgress = (_offset / _pinTrayWidth).clamp(0.0, 1.0);
-    final rightProgress = (-_offset / _rightTrayWidth).clamp(0.0, 1.0);
-    final pinScale = _crossedDeep && _offset > 0
-        ? 1.12
-        : 0.72 + (0.28 * pinProgress);
+    final rightProgress = (-_offset / _actionTrayWidth).clamp(0.0, 1.0);
+    final pinScale = _crossedDeep && _offset > 0 ? 1.12 : 0.72 + (0.28 * pinProgress);
     final rightBaseScale = 0.72 + (0.28 * rightProgress);
     final deleteScale = _crossedDeep && _offset < 0 ? 1.12 : rightBaseScale;
 
@@ -292,21 +282,23 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
                     children: [
                       const Expanded(child: SizedBox.shrink()),
                       SizedBox(
-                        width: (-_offset).clamp(_rightTrayWidth, 320.0),
+                        width: (-_offset).clamp(_actionTrayWidth, 320.0),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
-                              _actionCircle(
-                                key: ValueKey('swipe-share-${widget.noteId}'),
-                                color: const Color(0xff0d9488),
-                                icon: AppIcons.share,
-                                label: widget.shareLabel,
-                                onTap: widget.onShare,
-                                scale: rightBaseScale,
-                              ),
-                              const SizedBox(width: 10),
+                              if (widget.showShare) ...[
+                                _actionCircle(
+                                  key: ValueKey('swipe-share-${widget.noteId}'),
+                                  color: const Color(0xff0d9488),
+                                  icon: AppIcons.share,
+                                  label: widget.shareLabel,
+                                  onTap: widget.onShare,
+                                  scale: rightBaseScale,
+                                ),
+                                const SizedBox(width: 10),
+                              ],
                               _actionCircle(
                                 key: ValueKey('swipe-move-${widget.noteId}'),
                                 color: const Color(0xff2563eb),
@@ -337,10 +329,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile>
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: _offset != 0.0 ? _close : null,
-                child: AbsorbPointer(
-                  absorbing: _offset != 0.0,
-                  child: widget.child,
-                ),
+                child: AbsorbPointer(absorbing: _offset != 0.0, child: widget.child),
               ),
             ),
           ],

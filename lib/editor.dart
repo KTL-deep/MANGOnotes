@@ -1778,6 +1778,22 @@ class NoteEditorState extends State<NoteEditor> {
         final ctrl = HardwareKeyboard.instance.isControlPressed;
         final alt = HardwareKeyboard.instance.isAltPressed;
 
+        if ((event.logicalKey == LogicalKeyboardKey.keyA ||
+                event.physicalKey == PhysicalKeyboardKey.keyA) &&
+            ctrl && !shift && !alt) {
+          if (_rangeAnchor != null) {
+            final blocks = _editableVisibleBlocks();
+            if (blocks.length > 1) {
+              _extendRange(
+                (id: blocks.first['id'] as String, offset: 0),
+                (id: blocks.last['id'] as String,
+                    offset: controller(blocks.last).text.length),
+              );
+            }
+            return KeyEventResult.handled;
+          }
+          if (_selectContiguousList(b)) return KeyEventResult.handled;
+        }
         // Ctrl+C / Ctrl+X copy & cut rich selection regardless of keyboard layout (e.g. Russian).
         if ((event.logicalKey == LogicalKeyboardKey.keyC ||
                 event.physicalKey == PhysicalKeyboardKey.keyC) &&
@@ -2177,6 +2193,38 @@ class NoteEditorState extends State<NoteEditor> {
             !hidden.contains(b['id']))
           b,
     ];
+  }
+
+  bool _selectContiguousList(Map<String, dynamic> block) {
+    final blocks = note.blocks;
+    final index = blocks.indexOf(block);
+    if (index < 0) return false;
+    final isCheck = block['type'] == 'check';
+    final style = block['list'];
+    if (!isCheck && style == null) return false;
+    final hidden = SectionTree.compute(blocks).hiddenIds;
+    bool sameList(Map<String, dynamic> other) =>
+        !hidden.contains(other['id']) &&
+        (isCheck
+            ? other['type'] == 'check'
+            : other['type'] == 'text' && other['list'] == style);
+    if (!sameList(block)) return false;
+    var first = index;
+    var last = index;
+    while (first > 0 && sameList(blocks[first - 1])) {
+      first--;
+    }
+    while (last + 1 < blocks.length && sameList(blocks[last + 1])) {
+      last++;
+    }
+    _extendRange(
+      (id: blocks[first]['id'] as String, offset: 0),
+      (
+        id: blocks[last]['id'] as String,
+        offset: controller(blocks[last]).text.length,
+      ),
+    );
+    return true;
   }
 
   // Keep the document range separate from EditableText's per-paragraph selection.
@@ -3534,8 +3582,8 @@ class NoteEditorState extends State<NoteEditor> {
     if (!ok && mounted) {
       error(
         lib.t(
-          'Windows Voice Typing (Win+H) could not be activated.',
-          'Не удалось запустить системную диктовку Windows (Win+H).',
+          'Windows Voice Typing could not be activated.',
+          'Не удалось запустить системную диктовку Windows.',
         ),
       );
     }
@@ -3696,10 +3744,7 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                 ),
                 IconButton(
-                  tooltip: _shortcutTip(
-                    lib.t('Clear formatting', 'Сбросить форматирование'),
-                    'fmtClear',
-                  ),
+                  tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
                   onPressed: clearActiveFormatting,
                   icon: const Icon(AppIcons.clearFormat, size: 19),
                 ),
@@ -3784,28 +3829,22 @@ class NoteEditorState extends State<NoteEditor> {
                   (
                     AppIcons.bold,
                     'bold',
-                    _shortcutTip(lib.t('Bold', 'Жирный'), 'fmtBold'),
+                    lib.t('Bold', 'Жирный'),
                   ),
                   (
                     AppIcons.italic,
                     'italic',
-                    _shortcutTip(lib.t('Italic', 'Курсив'), 'fmtItalic'),
+                    lib.t('Italic', 'Курсив'),
                   ),
                   (
                     AppIcons.underline,
                     'underline',
-                    _shortcutTip(
-                      lib.t('Underline', 'Подчёркивание'),
-                      'fmtUnderline',
-                    ),
+                    lib.t('Underline', 'Подчёркивание'),
                   ),
                   (
                     AppIcons.strike,
                     'strike',
-                    _shortcutTip(
-                      lib.t('Strikethrough', 'Зачёркнутый'),
-                      'fmtStrike',
-                    ),
+                    lib.t('Strikethrough', 'Зачёркнутый'),
                   ),
                 ])
                   IconButton(
@@ -3827,10 +3866,7 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                 IconButton(
                   key: const ValueKey('btn-quote'),
-                  tooltip: _shortcutTip(
-                    lib.t('Block quote', 'Цитата'),
-                    'fmtQuote',
-                  ),
+                  tooltip: lib.t('Block quote', 'Цитата'),
                   onPressed: toggleQuote,
                   icon: const Icon(AppIcons.quote, size: 20),
                   style: IconButton.styleFrom(
@@ -3844,10 +3880,7 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
                 IconButton(
                   key: const ValueKey('btn-divider'),
-                  tooltip: _shortcutTip(
-                    lib.t('Divider line', 'Разделительная линия'),
-                    'fmtDivider',
-                  ),
+                  tooltip: lib.t('Divider line', 'Разделительная линия'),
                   onPressed: () => add('divider'),
                   icon: const Icon(AppIcons.divider, size: 20),
                   style: IconButton.styleFrom(
@@ -4080,40 +4113,40 @@ class NoteEditorState extends State<NoteEditor> {
                   tool(
                     Icons.format_list_bulleted,
                     lib.t(
-                      'Bulleted list (Ctrl+Shift+7)',
-                      'Маркированный список (Ctrl+Shift+7)',
+                      'Bulleted list',
+                      'Маркированный список',
                     ),
                     () => listStyle('bullet'),
                   ),
                   tool(
                     Icons.remove,
                     lib.t(
-                      'Dash list (Ctrl+Shift+8)',
-                      'Список с тире (Ctrl+Shift+8)',
+                      'Dash list',
+                      'Список с тире',
                     ),
                     () => listStyle('dash'),
                   ),
                   tool(
                     Icons.format_list_numbered,
                     lib.t(
-                      'Numbered list (Ctrl+Shift+9)',
-                      'Нумерованный список (Ctrl+Shift+9)',
+                      'Numbered list',
+                      'Нумерованный список',
                     ),
                     () => listStyle('number'),
                   ),
                   tool(
                     Icons.format_indent_decrease,
                     lib.t(
-                      'Decrease indent (Shift+Tab)',
-                      'Уменьшить отступ (Shift+Tab)',
+                      'Decrease indent',
+                      'Уменьшить отступ',
                     ),
                     () => indent(-1),
                   ),
                   tool(
                     Icons.format_indent_increase,
                     lib.t(
-                      'Increase indent (Tab)',
-                      'Увеличить отступ (Tab)',
+                      'Increase indent',
+                      'Увеличить отступ',
                     ),
                     () => indent(1),
                   ),
@@ -4672,10 +4705,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   Widget _formattingButton(ColorScheme cs) => Tooltip(
-    message: _shortcutTip(
-      lib.t('Formatting', 'Форматирование'),
-      'fmtPanel',
-    ),
+    message: lib.t('Formatting', 'Форматирование'),
     child: AnimatedPressScale(
       haptic: true,
       child: AnimatedContainer(
@@ -4713,11 +4743,6 @@ class NoteEditorState extends State<NoteEditor> {
     final keyboardOpen = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
     final floatingPill = phone && !keyboardOpen && !showFormatting;
     final items = <Widget>[
-      tool(
-        AppIcons.table,
-        lib.t('Add table', 'Добавить таблицу'),
-        () => add('table'),
-      ),
       _formattingButton(cs),
       tool(
         AppIcons.checklist,
@@ -4728,6 +4753,16 @@ class NoteEditorState extends State<NoteEditor> {
         AppIcons.attachments,
         lib.t('Attach a file', 'Прикрепить файл'),
         attach,
+      ),
+      tool(
+        AppIcons.link,
+        lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
+        insertOrEditLink,
+      ),
+      tool(
+        AppIcons.table,
+        lib.t('Add table', 'Добавить таблицу'),
+        () => add('table'),
       ),
       tool(AppIcons.draw, lib.t('Draw', 'Рисовать'), () => add('drawing')),
     ];
@@ -4832,7 +4867,7 @@ class NoteEditorState extends State<NoteEditor> {
                   PopupMenuItem(
                     value: 'insert_link',
                     child: Text(
-                      lib.t('Add / Edit Link (Ctrl+K)', 'Ссылка (Ctrl+K)'),
+                      lib.t('Add / Edit Link', 'Ссылка'),
                     ),
                   ),
                   if (Platform.isWindows)
@@ -4840,8 +4875,8 @@ class NoteEditorState extends State<NoteEditor> {
                       value: 'paste_image',
                       child: Text(
                         lib.t(
-                          'Paste file or image (Ctrl+V)',
-                          'Вставить файл или изображение (Ctrl+V)',
+                          'Paste file or image',
+                          'Вставить файл или изображение',
                         ),
                       ),
                     ),
@@ -4859,8 +4894,8 @@ class NoteEditorState extends State<NoteEditor> {
                     value: 'paste_plain',
                     child: Text(
                       lib.t(
-                        'Paste without formatting (Ctrl+Shift+V)',
-                        'Вставить без форматирования (Ctrl+Shift+V)',
+                        'Paste without formatting',
+                        'Вставить без форматирования',
                       ),
                     ),
                   ),
@@ -4909,8 +4944,8 @@ class NoteEditorState extends State<NoteEditor> {
                       value: 'dictation',
                       child: Text(
                         lib.t(
-                          'Windows Dictation (Win+H)',
-                          'Диктовка Windows (Win+H)',
+                          'Windows Dictation',
+                          'Диктовка Windows',
                         ),
                       ),
                     ),
@@ -4991,12 +5026,6 @@ class NoteEditorState extends State<NoteEditor> {
         ),
       ),
     );
-  }
-
-  String _shortcutTip(String label, String shortcutId) {
-    final combo = lib.shortcutFor(shortcutId);
-    if (combo.isEmpty || combo.toLowerCase() == 'off') return label;
-    return '$label ($combo)';
   }
 
   void _toggleFormattingPanelPreservingFocus() {
@@ -5895,11 +5924,23 @@ class NoteEditorState extends State<NoteEditor> {
                 );
               }
               return item;
-            }).toList();
-            if (c.selection.isValid && !c.selection.isCollapsed) {
-              final copyIndex = items.indexWhere(
-                (item) => item.type == ContextMenuButtonType.copy,
-              );
+             }).toList();
+             final copyIndex = items.indexWhere(
+               (item) => item.type == ContextMenuButtonType.copy,
+             );
+             if (isListOrCheck) {
+               items.insert(
+                 copyIndex + 1,
+                 ContextMenuButtonItem(
+                   label: lib.t('Select list', 'Выделить список'),
+                   onPressed: () {
+                     editableTextState.hideToolbar();
+                     _selectContiguousList(b);
+                   },
+                 ),
+               );
+             }
+             if (c.selection.isValid && !c.selection.isCollapsed) {
               items.insert(
                 copyIndex < 0 ? items.length : copyIndex + 1,
                 ContextMenuButtonItem(

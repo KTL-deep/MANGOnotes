@@ -36,7 +36,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.4.1',
+  defaultValue: '1.4.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -319,6 +319,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final collapsed = <String>{};
   final sidebarFocus = FocusNode(debugLabel: 'sidebar');
   final listFocus = FocusNode(debugLabel: 'note-list');
+  final _workspaceFocus = FocusNode(debugLabel: 'workspace-shortcuts');
   final ValueNotifier<String?> _openSwipeNoteId = ValueNotifier<String?>(null);
   bool _editingFolderHeading = false;
   final TextEditingController _folderHeadingCtrl = TextEditingController();
@@ -762,8 +763,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       .toList();
 
   void _selectNoteSingle(Note n, {required bool phone}) {
-    lib.markOpened(n);
-    lib.ensureNoteAttachmentsLoaded(n);
     _openSwipeNoteId.value = null;
     navHistory.visit(n.id);
     setState(() {
@@ -774,6 +773,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _lastClickedNoteId = n.id;
       mobilePage = 2;
     });
+    lib.markOpened(n);
+    lib.ensureNoteAttachmentsLoaded(n);
   }
 
   void _handleNoteTap(Note n, List<Note> currentList, {required bool phone}) {
@@ -806,6 +807,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     _selectNoteSingle(n, phone: phone);
+  }
+
+  void _toggleNoteMultiSelection(Note n) {
+    _openSwipeNoteId.value = null;
+    setState(() {
+      selectMode = true;
+      if (!selectedIds.add(n.id)) selectedIds.remove(n.id);
+      _lastClickedNoteId = n.id;
+    });
   }
 
   String folderDisplayName(String folderId) => switch (folderId) {
@@ -1754,8 +1764,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 children: [
                   Text(
                     lib.t(
-                      'Press a new key combination (e.g. Ctrl+Shift+K or F11):',
-                      'Нажмите новое сочетание клавиш (например, Ctrl+Shift+K или F11):',
+                      'Press a new key combination:',
+                      'Нажмите новое сочетание клавиш:',
                     ),
                     style: const TextStyle(fontSize: 13),
                   ),
@@ -1941,7 +1951,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             },
           ),
         },
-        child: PopScope(
+        child: Focus(
+          focusNode: _workspaceFocus,
+          autofocus: Platform.isWindows,
+          skipTraversal: true,
+          child: PopScope(
           canPop: medium || mobilePage == 0,
           onPopInvokedWithResult: (didPop, result) {
             if (!didPop && !medium) {
@@ -1982,8 +1996,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         children: [
                           IconButton(
                             tooltip: lib.t(
-                              'Toggle sidebar (Ctrl+\\)',
-                              'Скрыть или показать папки (Ctrl+\\)',
+                              'Toggle sidebar',
+                              'Скрыть или показать папки',
                             ),
                             onPressed: toggleSidebar,
                             icon: const FolioIcon(FolioGlyph.sidebar, size: 19),
@@ -1991,14 +2005,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           const SizedBox(width: 4),
                           IconButton(
                             key: const ValueKey('nav-back'),
-                            tooltip: lib.t('Back (Alt+Left)', 'Назад (Alt+←)'),
+                            tooltip: lib.t('Back', 'Назад'),
                             visualDensity: VisualDensity.compact,
                             onPressed: navHistory.canGoBack ? navBack : null,
                             icon: const Icon(AppIcons.navBack, size: 15),
                           ),
                           IconButton(
                             key: const ValueKey('nav-forward'),
-                            tooltip: lib.t('Forward (Alt+Right)', 'Вперёд (Alt+→)'),
+                            tooltip: lib.t('Forward', 'Вперёд'),
                             visualDensity: VisualDensity.compact,
                             onPressed: navHistory.canGoForward ? navForward : null,
                             icon: const Icon(AppIcons.navForward, size: 15),
@@ -2057,8 +2071,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                       Expanded(
                                         child: Text(
                                           lib.t(
-                                            'Quick Note (${lib.quickNoteHotkey})',
-                                            'Быстрая заметка (${lib.quickNoteHotkey})',
+                                            'Quick Note',
+                                            'Быстрая заметка',
                                           ),
                                         ),
                                       ),
@@ -2079,11 +2093,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     Text(
                                       lib.t(
                                         isFullscreen
-                                            ? 'Exit fullscreen (F11)'
-                                            : 'Fullscreen (F11)',
+                                            ? 'Exit fullscreen'
+                                            : 'Fullscreen',
                                         isFullscreen
-                                            ? 'Выйти из полного экрана (F11)'
-                                            : 'Полноэкранный режим (F11)',
+                                            ? 'Выйти из полного экрана'
+                                            : 'Полноэкранный режим',
                                       ),
                                     ),
                                   ],
@@ -2108,8 +2122,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     const SizedBox(width: 10),
                                     Text(
                                       lib.t(
-                                        'Settings (Ctrl+,)',
-                                        'Настройки (Ctrl+,)',
+                                        'Settings',
+                                        'Настройки',
                                       ),
                                     ),
                                   ],
@@ -2356,6 +2370,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
           ),
+        ),
         ),
       ),
     );
@@ -3211,85 +3226,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return '${date.year}';
   }
 
-  Future<void> noteMenu(Note n, Offset position) async {
-    final action = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromLTRB(
-        position.dx,
-        position.dy,
-        position.dx,
-        position.dy,
-      ),
-      items: [
-        if (n.deleted == null) ...[
-          if (Platform.isWindows)
-            PopupMenuItem(
-              value: 'new_window',
-              child: Text(
-                lib.t('Open in new window', 'Открыть в новом окне'),
-              ),
-            ),
-          PopupMenuItem(
-            value: 'pin',
-            child: Text(
-              lib.t(
-                n.pinned ? 'Unpin' : 'Pin note',
-                n.pinned ? 'Открепить' : 'Закрепить',
-              ),
-            ),
-          ),
-          if (!n.locked)
-            PopupMenuItem(
-              value: 'duplicate',
-              child: Text(lib.t('Duplicate (Ctrl+D)', 'Дублировать (Ctrl+D)')),
-            ),
-          if (!n.locked)
-            PopupMenuItem(
-              value: 'copy',
-              child: Text(lib.t('Copy to folder…', 'Скопировать в папку…')),
-            ),
-          PopupMenuItem(
-            value: 'move',
-            child: Text(lib.t('Move to folder', 'Переместить в папку')),
-          ),
-          PopupMenuItem(
-            value: 'delete',
-            child: Text(
-              lib.t('Delete', 'Удалить'),
-              style: const TextStyle(color: Colors.red),
-            ),
-          ),
-        ] else
-          PopupMenuItem(
-            value: 'restore',
-            child: Text(lib.t('Restore', 'Восстановить')),
-          ),
-      ],
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'new_window':
-        await openInNewWindow(n);
-      case 'pin':
-        n.pinned = !n.pinned;
-        lib.changed(n);
-      case 'duplicate':
-        duplicateNote(n);
-      case 'copy':
-        await copyToFolder(n);
-      case 'move':
-        await move(n);
-      case 'delete':
-        lib.trash(n);
-        setState(() {
-          if (selected?.id == n.id) selected = null;
-        });
-        _showMovedToTrashSnackBar(n);
-      case 'restore':
-        lib.restore(n);
-    }
-  }
-
   Widget noteList() {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
@@ -3497,15 +3433,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             }
                           }
                         });
-                      } else if (v == 'toggle_select') {
-                        setState(() {
-                          if (selectMode || selectedIds.isNotEmpty) {
-                            selectMode = false;
-                            selectedIds.clear();
-                          } else {
-                            selectMode = true;
-                          }
-                        });
                       } else if (v == 'group_date') {
                         await lib.setGroupForView(view, 'date');
                       } else if (v == 'group_tags') {
@@ -3556,33 +3483,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                       const PopupMenuDivider(),
                     ],
-                    PopupMenuItem(
-                      key: const ValueKey('menu-toggle-select-mode'),
-                      value: 'toggle_select',
-                      child: Row(
-                        children: [
-                          Icon(
-                            AppIcons.selectMulti,
-                            size: 18,
-                            color: selectMode || selectedIds.isNotEmpty
-                                ? cs.primary
-                                : cs.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 10),
-                          Text(
-                            lib.t(
-                              selectMode || selectedIds.isNotEmpty
-                                  ? 'Exit selection'
-                                  : 'Select notes',
-                              selectMode || selectedIds.isNotEmpty
-                                  ? 'Завершить выбор'
-                                  : 'Выбрать заметки',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const PopupMenuDivider(),
                     CheckedPopupMenuItem(
                       key: const ValueKey('menu-group-date'),
                       value: 'group_date',
@@ -3908,6 +3808,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       }
                       final index = hasSubfolders ? rawIndex - 1 : rawIndex;
                       final n = notes[index];
+                      final swipeSelected = selectedIds.contains(n.id);
                       final group = noteGroupLabel(n, groupMode);
                       final showGroupHeaders = groupMode != 'none';
                       final start =
@@ -3979,27 +3880,70 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 noteId: n.id,
                                 enabled: n.deleted == null,
                                 isPinned: n.pinned,
+                                showShare: !swipeSelected,
                                 pinLabel: lib.t(
-                                  n.pinned ? 'Unpin' : 'Pin',
-                                  n.pinned ? 'Открепить' : 'Закрепить',
+                                  swipeSelected
+                                      ? (multiItems.every((item) => item.pinned)
+                                            ? 'Unpin selected'
+                                            : 'Pin selected')
+                                      : (n.pinned ? 'Unpin' : 'Pin'),
+                                  swipeSelected
+                                      ? (multiItems.every((item) => item.pinned)
+                                            ? 'Открепить выбранные'
+                                            : 'Закрепить выбранные')
+                                      : (n.pinned ? 'Открепить' : 'Закрепить'),
                                 ),
                                 moveLabel: lib.t('Move', 'Папка'),
                                 shareLabel: lib.t('Share', 'Отправить'),
                                 deleteLabel: lib.t('Delete', 'Удалить'),
                                 activeOpenId: _openSwipeNoteId,
                                 onPin: () {
-                                  n.pinned = !n.pinned;
-                                  lib.changed(n);
+                                  if (selectedIds.contains(n.id)) {
+                                    final items = _multiSelectedNotes;
+                                    lib.bulkPin(
+                                      items,
+                                      !items.every((item) => item.pinned),
+                                    );
+                                    clearMultiSelection();
+                                  } else {
+                                    n.pinned = !n.pinned;
+                                    lib.changed(n);
+                                  }
                                 },
-                                onMove: () => move(n),
+                                onMove: () async {
+                                  if (!selectedIds.contains(n.id)) {
+                                    await move(n);
+                                    return;
+                                  }
+                                  final items = _multiSelectedNotes;
+                                  final dest = await pickDestinationFolder(
+                                    lib.t(
+                                      'Move selected notes',
+                                      'Переместить выбранные заметки',
+                                    ),
+                                  );
+                                  if (dest != null && mounted) {
+                                    lib.bulkMove(items, dest);
+                                    clearMultiSelection();
+                                  }
+                                },
                                 onShare: () => showExportNoteDialog(n),
                                 onDelete: () {
-                                  lib.trash(n);
-                                  setState(() {
-                                    selectedIds.remove(n.id);
-                                    if (selected?.id == n.id) selected = null;
-                                  });
-                                  _showMovedToTrashSnackBar(n);
+                                  if (selectedIds.contains(n.id)) {
+                                    final items = _multiSelectedNotes;
+                                    lib.bulkTrash(items);
+                                    if (selected != null &&
+                                        selectedIds.contains(selected!.id)) {
+                                      selected = null;
+                                    }
+                                    clearMultiSelection();
+                                  } else {
+                                    lib.trash(n);
+                                    setState(() {
+                                      if (selected?.id == n.id) selected = null;
+                                    });
+                                    _showMovedToTrashSnackBar(n);
+                                  }
                                 },
                                 child: noteCard(n, notes),
                               ),
@@ -4035,7 +3979,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   child: child,
                 ),
               ),
-              child: selectedIds.isNotEmpty
+              child: selectedIds.isNotEmpty || selectMode
                 ? Row(
                     key: const ValueKey('bulk-action-bar'),
                     children: [
@@ -4057,8 +4001,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         }),
                         icon: const Icon(Icons.select_all, size: 18),
                       ),
-                      const Spacer(),
-                      if (view == SystemFolders.deleted) ...[
+                      if (selectedIds.isEmpty)
+                        const Spacer()
+                      else if (view == SystemFolders.deleted) ...[
                         IconButton(
                           tooltip: lib.t('Restore selected', 'Восстановить'),
                           onPressed: () {
@@ -4224,18 +4169,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ).hasMatch(b['name'] ?? ''),
               )
               .firstOrNull;
-    return GestureDetector(
-      onSecondaryTapDown: (d) => noteMenu(n, d.globalPosition),
-      onLongPressStart: (d) => noteMenu(n, d.globalPosition),
-      onDoubleTap:
-          Platform.isWindows && !phone && n.deleted == null && !selectMode
-              ? () => openInNewWindow(n)
-              : null,
+    final card = GestureDetector(
+      onSecondaryTapDown: Platform.isWindows
+          ? (_) => _toggleNoteMultiSelection(n)
+          : null,
       child: AnimatedContainer(
         duration: AppMotion.duration(context, AppMotion.fast),
         curve: AppMotion.enterCurve,
         color: isMultiSelected || (selected?.id == n.id && !phone)
-            ? cs.primary.withValues(alpha: isMultiSelected ? .20 : .14)
+            ? Color.alphaBlend(
+                cs.primary.withValues(alpha: isMultiSelected ? .20 : .14),
+                cs.surface,
+              )
             : cs.surface,
         child: Material(
           color: Colors.transparent,
@@ -4385,6 +4330,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ),
       ),
+    );
+    return GestureDetector(
+      supportedDevices: const {ui.PointerDeviceKind.touch},
+      onLongPress: () => _toggleNoteMultiSelection(n),
+      child: card,
     );
   }
 
@@ -6150,6 +6100,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     searchFocus.dispose();
     sidebarFocus.dispose();
     listFocus.dispose();
+    _workspaceFocus.dispose();
     _openSwipeNoteId.dispose();
     _folderHeadingCtrl.dispose();
     _folderHeadingFocus.dispose();

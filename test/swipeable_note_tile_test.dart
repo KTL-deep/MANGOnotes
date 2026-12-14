@@ -63,4 +63,54 @@ void main() {
     expect(action, 'unpin');
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'selection swipe hides single-note share but keeps bulk actions',
+    (tester) async {
+      final open = ValueNotifier<String?>(null);
+      addTearDown(open.dispose);
+      final actions = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 360,
+                height: 64,
+                child: SwipeableNoteTile(
+                  noteId: 'selected',
+                  enabled: true,
+                  isPinned: false,
+                  showShare: false,
+                  pinLabel: 'Pin selected',
+                  moveLabel: 'Move selected',
+                  shareLabel: 'Share',
+                  deleteLabel: 'Delete selected',
+                  activeOpenId: open,
+                  onPin: () => actions.add('pin'),
+                  onMove: () => actions.add('move'),
+                  onShare: () => actions.add('share'),
+                  onDelete: () => actions.add('delete'),
+                  child: const ColoredBox(
+                    color: Colors.white,
+                    child: Center(child: Text('Selected note')),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final tile = find.byType(SwipeableNoteTile);
+      await tester.drag(tile, const Offset(-90, 0));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('swipe-share-selected')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('swipe-move-selected')));
+      await tester.pumpAndSettle();
+      await tester.drag(tile, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('swipe-pin-selected')));
+      expect(actions, ['move', 'pin']);
+    },
+  );
 }

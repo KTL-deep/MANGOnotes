@@ -104,6 +104,8 @@ class Library extends ChangeNotifier {
   final Map<String, ({String data, String relPath, int size, String sha256, String mime})> _savedFileCache = {};
   int _pendingSaves = 0;
   Future<void> _queue = Future.value();
+  final _pendingOpened = <Note, int>{};
+  Timer? _openedTimer;
   Timer? _timer;
   Timer? _editSyncTimer;
   String webDavUrl = '';
@@ -747,7 +749,10 @@ class Library extends ChangeNotifier {
     return result;
   }
 
-  Future<void> flush() => _queue;
+  Future<void> flush() {
+    _queueOpenedHistory();
+    return _queue;
+  }
 
   Future<void> saveCollaborationState(String key, String payload) =>
       _enqueue(() => db.setting(key, payload), affectSaveState: false);
@@ -823,13 +828,39 @@ class Library extends ChangeNotifier {
     final now = DateTime.now().millisecondsSinceEpoch;
     note.openedAt = now;
     lastOpenedNoteId = note.id;
-    _enqueue(() async {
-      await db.execute(
-        'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) VALUES '
-        '(${NoteDatabase.quote(note.id)}, $now)',
-      );
-      await db.setting('lastOpenedNoteId', note.id);
-    }, affectSaveState: false);
+    if (dataDirectory.isEmpty) return;
+    _pendingOpened[note] = now;
+    _openedTimer ??= Timer(
+      const Duration(milliseconds: 220),
+      _queueOpenedHistory,
+    );
+  }
+
+  void _queueOpenedHistory() {
+    _openedTimer?.cancel();
+    _openedTimer = null;
+    if (_pendingOpened.isEmpty) return;
+    final opened = Map.of(_pendingOpened);
+    _pendingOpened.clear();
+    final lastId = lastOpenedNoteId;
+    // History is best-effort metadata; it shouldn't cause a saving indicator
+    // or rebuild the workspace on every note click.
+    _queue = _queue
+        .then((_) async {
+          final values = [
+            for (final entry in opened.entries)
+              if (!entry.key.purged)
+                '(${NoteDatabase.quote(entry.key.id)}, ${entry.value})',
+          ];
+          if (values.isNotEmpty) {
+            await db.execute(
+              'INSERT OR REPLACE INTO recent_notes (note_id, opened_at) '
+              'VALUES ${values.join(', ')}',
+            );
+          }
+          if (lastId != null) await db.setting('lastOpenedNoteId', lastId);
+        })
+        .catchError((Object _) {});
   }
 
   /// Resolves the last opened active note (used for startup restore & Android left-swipe).
@@ -2398,6 +2429,8 @@ class Library extends ChangeNotifier {
 
   @override
   void dispose() {
+    _openedTimer?.cancel();
+    _pendingOpened.clear();
     _timer?.cancel();
     _editSyncTimer?.cancel();
     db.close();

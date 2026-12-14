@@ -263,8 +263,10 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                     _editorRev++;
                   }),
             },
-            child: Scaffold(
-              body: SafeArea(
+            child: Focus(
+              autofocus: true,
+              skipTraversal: true,
+              child: Scaffold(body: SafeArea(
                 child: Column(
                   children: [
                     Container(
@@ -294,8 +296,8 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                           IconButton(
                             key: const ValueKey('qn-new-btn'),
                             tooltip: lib.t(
-                              'New quick note (Ctrl+N)',
-                              'Новая быстрая заметка (Ctrl+N)',
+                              'New quick note',
+                              'Новая быстрая заметка',
                             ),
                             visualDensity: VisualDensity.compact,
                             onPressed: () => setState(() {
@@ -357,7 +359,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                           ),
                           IconButton(
                             key: const ValueKey('qn-hide-btn'),
-                            tooltip: lib.t('Hide (Esc)', 'Скрыть (Esc)'),
+                            tooltip: lib.t('Hide', 'Скрыть'),
                             visualDensity: VisualDensity.compact,
                             onPressed: _hideQuickNote,
                             icon: const Icon(AppIcons.close, size: 18),
@@ -375,7 +377,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                     ),
                   ],
                 ),
-              ),
+              )),
             ),
           );
         },

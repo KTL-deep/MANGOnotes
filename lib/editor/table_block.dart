@@ -816,8 +816,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                   value: 'row_above',
                   child: Text(
                     lib.t(
-                      'Insert row above (Ctrl+Alt+Up)',
-                      'Строка сверху (Ctrl+Alt+Up)',
+                      'Insert row above',
+                      'Строка сверху',
                     ),
                   ),
                 ),
@@ -825,8 +825,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                   value: 'row_below',
                   child: Text(
                     lib.t(
-                      'Insert row below (Ctrl+Alt+Down)',
-                      'Строка снизу (Ctrl+Alt+Down)',
+                      'Insert row below',
+                      'Строка снизу',
                     ),
                   ),
                 ),
@@ -834,8 +834,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                   value: 'col_left',
                   child: Text(
                     lib.t(
-                      'Insert column left (Ctrl+Alt+Left)',
-                      'Столбец слева (Ctrl+Alt+Left)',
+                      'Insert column left',
+                      'Столбец слева',
                     ),
                   ),
                 ),
@@ -843,8 +843,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                   value: 'col_right',
                   child: Text(
                     lib.t(
-                      'Insert column right (Ctrl+Alt+Right)',
-                      'Столбец справа (Ctrl+Alt+Right)',
+                      'Insert column right',
+                      'Столбец справа',
                     ),
                   ),
                 ),

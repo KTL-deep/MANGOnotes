@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -567,7 +568,12 @@ void main(List<String> args) async {
       s2.visible(SystemFolders.deleted, '').isEmpty,
       'Bulk restore recovers all selected notes',
     );
+    await s2.flush();
     s2.markOpened(copied);
+    check(
+      !s2.saving && s2.lastOpenedNoteId == copied.id,
+      'Selecting a note updates history immediately without a foreground save',
+    );
     await s2.flush();
     s2.dispose();
     final s2Reopened = Library();
@@ -1445,10 +1451,10 @@ void main(List<String> args) async {
           lib.listWidth == Library.defaultListWidth,
       'Reset layout restores default panel widths',
     );
-    await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
+    await uiController.tap(find.byTooltip('Toggle sidebar'));
     await uiController.pump(const Duration(milliseconds: 200));
     check(!lib.showFolders, 'Sidebar toggle hides the folder navigation pane');
-    await uiController.tap(find.byTooltip('Toggle sidebar (Ctrl+\\)'));
+    await uiController.tap(find.byTooltip('Toggle sidebar'));
     await uiController.pump(const Duration(milliseconds: 200));
     check(
       lib.showFolders,
@@ -1523,7 +1529,7 @@ void main(List<String> args) async {
       'Sidebar displays all required system folders and hides empty Call Recordings',
     );
     // Stage 6.2 checks: neutral non-yellow Settings/Dialog surfaces even with Amber accent,
-    // decluttered top bars, and multi-select moved inside the 3-dots list menu.
+    // decluttered top bars, and selection started directly from a note.
     final amberLight = FolioTheme.build(dark: false, accentId: 'amber');
     final amberDark = FolioTheme.build(dark: true, accentId: 'amber');
     check(
@@ -1538,21 +1544,30 @@ void main(List<String> args) async {
       find.byKey(const ValueKey('toggle-select-mode')).evaluate().isEmpty &&
           find.byKey(const ValueKey('workspace-more-menu')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-more-menu')).evaluate().isNotEmpty,
-      'Top bars are decluttered and multi-select is moved into the 3-dots menu',
+      'Top bars are decluttered and retain their overflow menus',
     );
     await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
     await uiController.pump(const Duration(milliseconds: 250));
-    await uiController.tap(find.byKey(const ValueKey('menu-toggle-select-mode')));
-    await uiController.pump(const Duration(milliseconds: 200));
-    await uiController.tap(find.text(n.title).first);
+    check(
+      find.byKey(const ValueKey('menu-toggle-select-mode')).evaluate().isEmpty,
+      'The list overflow no longer has a multiselect command',
+    );
+    Navigator.of(uiController.element(find.byType(app.Home))).pop();
+    await uiController.pump(const Duration(milliseconds: 250));
+    await uiController.tap(
+      find.text(n.title).first,
+      buttons: kSecondaryMouseButton,
+      kind: ui.PointerDeviceKind.mouse,
+    );
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
       'Multi-select mode shows the bulk operations bar when notes are selected',
     );
-    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
-    await uiController.pump(const Duration(milliseconds: 250));
-    await uiController.tap(find.byKey(const ValueKey('menu-toggle-select-mode')));
+    await uiController.tap(find.descendant(
+      of: find.byKey(const ValueKey('bulk-action-bar')),
+      matching: find.byTooltip('Cancel'),
+    ));
     await uiController.pump(const Duration(milliseconds: 200));
     final nowDt = DateTime.now();
     final old30 = lib.create()
@@ -2379,10 +2394,13 @@ void main(List<String> args) async {
     final s61Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
     s61Editor.setFormattingVisible(true);
     await uiController.pump(const Duration(milliseconds: 260));
+    final paragraphStyles = find.byKey(const ValueKey('format-panel'));
+    bool hasStyle(String label) => find
+        .descendant(of: paragraphStyles, matching: find.text(label))
+        .evaluate()
+        .isNotEmpty;
     check(
-      find.widgetWithText(TextButton, 'Title').evaluate().isEmpty &&
-          find.widgetWithText(TextButton, 'Heading').evaluate().isNotEmpty &&
-          find.widgetWithText(TextButton, 'Subheading').evaluate().isNotEmpty,
+      !hasStyle('Title') && hasStyle('Heading') && hasStyle('Subheading'),
       'Title style is removed from formatting panel while Heading and Subheading remain',
     );
     s61Editor.setFormattingVisible(false);
@@ -3115,24 +3133,35 @@ tags: [работа, #план]
       'Drawing can be saved and closed at phone width',
     );
     await uiController.tap(find.byTooltip('Заметки'));
-    await uiController.pump(const Duration(milliseconds: 400));
+    final visibleListMenu =
+        find.byKey(const ValueKey('list-more-menu')).hitTestable();
+    bool phoneListShown() =>
+        visibleListMenu.evaluate().isNotEmpty &&
+        find.byType(NoteEditor).hitTestable().evaluate().isEmpty;
+    for (var frame = 0; frame < 12 && !phoneListShown(); frame++) {
+      await uiController.pump(const Duration(milliseconds: 100));
+    }
     check(
-      find.text('Все заметки').evaluate().isNotEmpty &&
-          find.byType(NoteEditor).evaluate().isEmpty,
+      phoneListShown(),
       'Phone back navigation returns from editor to the notes list',
     );
     await screenshot('$path/../phone-list.png');
     await uiController.longPress(find.text(n.title));
     await uiController.pump(const Duration(milliseconds: 400));
     check(
-      find.text('Открепить').evaluate().isNotEmpty,
-      'Long press opens the note context menu',
+      find.byKey(const ValueKey('list-select-done-pill')).evaluate().isNotEmpty,
+      'Phone long press selects a note without opening its context menu',
     );
-    await uiController.tap(find.text('Открепить'));
+    await uiController.drag(
+      find.byKey(ValueKey('swipe-${n.id}')),
+      const Offset(95, 0),
+    );
+    await uiController.pump(const Duration(milliseconds: 400));
+    await uiController.tap(find.byKey(ValueKey('swipe-pin-${n.id}')));
     await uiController.pump(const Duration(milliseconds: 400));
     check(
       !n.pinned && find.text('Сегодня').evaluate().isNotEmpty,
-      'Context menu unpins and regroups the note by date',
+      'Swiping a selected note can unpin it and regroup it by date',
     );
     await uiController.tap(find.text('Папки'));
     await uiController.pump(const Duration(milliseconds: 400));
@@ -3297,10 +3326,11 @@ tags: [работа, #план]
       const Offset(240, 0),
       1200,
     );
-    await uiController.pump(const Duration(milliseconds: 400));
+    for (var frame = 0; frame < 12 && !phoneListShown(); frame++) {
+      await uiController.pump(const Duration(milliseconds: 100));
+    }
     check(
-      find.byType(NoteEditor).evaluate().isEmpty &&
-          find.text('Все заметки').evaluate().isNotEmpty,
+      phoneListShown(),
       'Swiping right from the left edge of the phone editor returns to the notes list',
     );
     final tabletDpr = View.of(
