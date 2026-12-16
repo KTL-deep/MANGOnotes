@@ -25,7 +25,29 @@ jobs:
       - run: flutter pub get
       - run: dart analyze lib test
       - name: Run Flutter regression tests
+        env:
+          MANGO_SAMPLE_PDF: ${{ runner.temp }}/mangonotes-export-sample.pdf
         run: flutter test --no-pub --reporter expanded
+      - name: Verify exported PDF text and link annotations
+        shell: bash
+        run: |
+          if ! command -v pdftotext >/dev/null || ! command -v pdfinfo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
+          sample="$RUNNER_TEMP/mangonotes-export-sample.pdf"
+          pdftotext -layout "$sample" "$RUNNER_TEMP/mangonotes-export.txt"
+          grep -F 'Выделяемый кириллический текст' "$RUNNER_TEMP/mangonotes-export.txt"
+          grep -F 'Строка 130' "$RUNNER_TEMP/mangonotes-export.txt"
+          grep -F '#архитектура' "$RUNNER_TEMP/mangonotes-export.txt"
+          pdfinfo -url "$sample" > "$RUNNER_TEMP/mangonotes-export-links.txt"
+          grep -F 'https://example.org/inline' "$RUNNER_TEMP/mangonotes-export-links.txt"
+          grep -F 'https://example.org/card' "$RUNNER_TEMP/mangonotes-export-links.txt"
+          grep -F 'https://example.org/auto' "$RUNNER_TEMP/mangonotes-export-links.txt"
+          if grep -F 'file:' "$RUNNER_TEMP/mangonotes-export-links.txt"; then
+            echo "Unsafe URI annotation in export"
+            exit 1
+          fi
 
   android-native-qa:
     name: Android instrumented PDF checks

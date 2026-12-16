@@ -4978,13 +4978,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             NoteExportFormat.html,
             Icons.html_rounded,
             'HTML (.html)',
-            lib.t('Styled web page with images', 'Оформленная страница с картинками'),
+            lib.t('Standalone note with formatting and images', 'Отдельная заметка с оформлением и картинками'),
           ),
           option(
             NoteExportFormat.pdf,
             Icons.picture_as_pdf_rounded,
             'PDF (.pdf)',
-            lib.t('Print-ready A4 document', 'Готовый документ A4 с кириллицей'),
+            lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
           ),
         ],
       );
@@ -5081,7 +5081,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (format == null || !mounted) return;
     await guard(() async {
       await lib.flush();
-      await lib.ensureNoteAttachmentsLoaded(n);
+      await lib.ensureNoteAttachmentsLoaded(
+        n,
+        requireBytes: format == NoteExportFormat.html || format == NoteExportFormat.pdf,
+      );
       final stem = NoteExporter.safeFileStem(n);
       switch (format) {
         case NoteExportFormat.clipboard:

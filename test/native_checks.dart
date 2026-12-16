@@ -2501,10 +2501,29 @@ tags: [работа, #план]
           expHtml.contains('<!DOCTYPE html>') &&
           expHtml.contains('<table>') &&
           expHtml.contains('Экспорт Заметки') &&
-          pdfHeader.startsWith('%PDF-1.4') &&
+          RegExp(r'^%PDF-1\.[4-7]').hasMatch(pdfHeader) &&
           pdfTail.contains('%%EOF') &&
           expPdf.length > 1000,
-      'NoteExporter generates Markdown, Plain Text, standalone HTML, and valid multi-element Cyrillic PDF 1.4',
+      'NoteExporter generates Markdown, Plain Text, standalone HTML, and a valid multi-element Cyrillic PDF',
+    );
+    final exportPdfObjects = latin1.decode(expPdf);
+    check(
+      exportPdfObjects.contains('/ToUnicode') &&
+          RegExp(r'/Subtype\s*/Link').hasMatch(exportPdfObjects) &&
+          exportPdfObjects.contains('/URI') &&
+          exportPdfObjects.contains('https://example.com'),
+      'Exported PDF includes Unicode text mapping and a real link annotation',
+    );
+    final exportRender = await Native.call('renderPdfPage', {
+      'data': base64Encode(expPdf),
+      'index': 0,
+      'maxEdge': 160,
+    }) as Map<String, dynamic>;
+    check(
+      (exportRender['pageCount'] as int) >= 1 &&
+          base64Decode(exportRender['data'] as String).take(4).join(',') ==
+              '137,80,78,71',
+      'Windows PDF renderer opens the actual exported note and returns a PNG',
     );
 
     // Empty line Backspace / Delete removal check
