@@ -11,8 +11,11 @@ dependencies:
     sdk: flutter
   ffi: ^2.2.0
   crypto: ^3.0.7
+  pdf: 3.13.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
 flutter:
   uses-material-design: true
+  assets:
+    - assets/pdf_fonts/

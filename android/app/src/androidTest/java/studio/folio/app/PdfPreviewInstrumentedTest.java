@@ -33,6 +33,11 @@ public final class PdfPreviewInstrumentedTest {
       document.close();
     }
   }
+  @Test public void exportDocumentsHaveCorrectMimeType() {
+    assertEquals("application/pdf", MainActivity.exportMime("Note.PDF"));
+    assertEquals("text/html", MainActivity.exportMime("Note.html"));
+    assertEquals("application/octet-stream", MainActivity.exportMime("backup.folio"));
+  }
   @Test public void rendersBothPagesAndRejectsOutOfRange() throws Exception {
     File privateCache = InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir();
     String data = fixture();

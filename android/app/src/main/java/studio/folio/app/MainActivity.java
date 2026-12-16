@@ -128,7 +128,23 @@ public class MainActivity extends FlutterActivity {
           case "dbExec": { String sql = a.getString("sql"); if (sql.toUpperCase().startsWith("PRAGMA")) { try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); } } else db.execSQL(sql); ok(reply, true); break; }
           case "dbQuery": { JSONArray rows = new JSONArray(); try (Cursor c = db.rawQuery(a.getString("sql"), null)) { while (c.moveToNext()) rows.put(c.isNull(0) ? "" : c.getString(0)); } ok(reply, rows); break; }
           case "pick": if (pending != null) throw new IllegalStateException("A file dialog is already open."); pending = reply; startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 10); break;
-          case "export": if (pending != null) throw new IllegalStateException("A file dialog is already open."); pending = reply; exportBytes = Base64.decode(a.getString("data"), Base64.DEFAULT); startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, safe(a.getString("name"))), 11); break;
+          case "export": {
+            if (pending != null) throw new IllegalStateException("A file dialog is already open.");
+            final String name = safe(a.getString("name"));
+            final byte[] data = Base64.decode(a.getString("data"), Base64.DEFAULT);
+            pending = reply;
+            exportBytes = data;
+            try {
+              startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                  .setType(exportMime(name)).addCategory(Intent.CATEGORY_OPENABLE)
+                  .putExtra(Intent.EXTRA_TITLE, name), 11);
+            } catch (Exception e) {
+              pending = null;
+              exportBytes = null;
+              throw e;
+            }
+            break;
+          }
           case "open": { File dir = new File(getCacheDir(), "preview"); dir.mkdirs(); File f = new File(dir, safe(a.getString("name"))); try (FileOutputStream s = new FileOutputStream(f)) { s.write(Base64.decode(a.getString("data"), Base64.DEFAULT)); } Uri uri = Uri.parse("content://studio.folio.app.preview/" + Uri.encode(f.getName())); Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(intent); ok(reply, true); break; }
           case "openUrl": { String raw = a.getString("url").trim(); Uri uri = Uri.parse(raw); String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(); if (scheme.equals("javascript") || scheme.equals("vbscript") || scheme.equals("data") || scheme.isEmpty()) throw new IllegalArgumentException("Unsupported URI scheme."); startActivity(new Intent(Intent.ACTION_VIEW, uri)); ok(reply, true); break; }
           case "authenticate": authenticate(() -> ok(reply, true), () -> ok(reply, false)); break;
@@ -140,6 +156,13 @@ public class MainActivity extends FlutterActivity {
         }
       } catch (Exception e) { fail(reply, e); }
     });
+  }
+
+  static String exportMime(String name) {
+    final String lower = name.toLowerCase(java.util.Locale.ROOT);
+    if (lower.endsWith(".pdf")) return "application/pdf";
+    if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+    return "application/octet-stream";
   }
 
   static String safe(String name) { return new File(name.replace('\\', '_')).getName(); }
