@@ -16,6 +16,7 @@ String? Function() captureClipboard(WidgetTester tester) {
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
     if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+    if (call.method == 'Clipboard.getData' && copied != null) return {'text': copied};
     return null;
   });
   messenger.setMockDecodedMessageHandler(Native.channel, (message) async {
@@ -48,6 +49,125 @@ Finder fieldFor(NoteEditorState editor, Map<String, dynamic> block) {
 }
 
 void main() {
+  testWidgets(
+    'continuous field preserves styled text and stable paragraph IDs',
+    (tester) async {
+      final lib = Library()..autoCorrect = false;
+      addTearDown(lib.dispose);
+      final note = Note(
+        id: 'continuous',
+        blocks: [
+          paragraph('a', 'One')
+            ..['marks'] = [
+              {'a': 0, 'b': 3, 's': 'bold'},
+            ],
+          paragraph('b', 'Two'),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NoteEditor(note: note, lib: lib, changed: () {}),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('continuous-document-mode')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('continuous-document-field'));
+      expect(tester.widget<TextField>(field).controller!.text, 'One\nTwo');
+      await tester.enterText(field, 'One\nTwo plus\nThird');
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(note.blocks.map((b) => b['text']), ['One', 'Two plus', 'Third']);
+      expect(note.blocks.take(2).map((b) => b['id']), ['a', 'b']);
+      expect(note.blocks.first['marks'], [
+        {'a': 0, 'b': 3, 's': 'bold'},
+      ]);
+      final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      editor.undo();
+      await tester.pumpAndSettle();
+      expect(note.blocks.map((b) => b['text']), ['One', 'Two']);
+    },
+  );
+
+  testWidgets(
+    'keyboard selects and deletes across paragraphs, preserving attachment',
+    (tester) async {
+      final lib = Library()..autoCorrect = false;
+      addTearDown(lib.dispose);
+      final note = Note(
+        id: 'range-delete',
+        blocks: [
+          paragraph('a', 'One'),
+          {'id': 'island', 'type': 'divider'},
+          paragraph('b', 'Two')
+            ..['marks'] = [
+              {'a': 0, 'b': 3, 's': 'bold'},
+            ],
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NoteEditor(note: note, lib: lib, changed: () {}),
+          ),
+        ),
+      );
+      final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      await tester.tap(fieldFor(editor, note.blocks.first));
+      editor.controller(note.blocks.first).selection =
+          const TextSelection.collapsed(offset: 3);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pumpAndSettle();
+      expect(note.blocks.map((b) => b['id']), ['a', 'island', 'b']);
+      expect(note.blocks.last['text'], 'wo');
+      expect(note.blocks.last['marks'], [
+        {'a': 0, 'b': 2, 's': 'bold'},
+      ]);
+      editor.undo();
+      await tester.pumpAndSettle();
+      expect(note.blocks.last['text'], 'Two');
+    },
+  );
+
+
+  testWidgets('continuous keyboard copy and paste retains inline formatting',
+      (tester) async {
+    final lib = Library()..autoCorrect = false;
+    addTearDown(lib.dispose);
+    final copied = captureClipboard(tester);
+    final note = Note(id: 'continuous-rich', blocks: [
+      paragraph('a', 'One')..['marks'] = [{'a': 0, 'b': 3, 's': 'bold'}],
+      paragraph('b', 'Two'),
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: NoteEditor(note: note, lib: lib, changed: () {})),
+    ));
+    await tester.tap(find.byKey(const ValueKey('continuous-document-mode')));
+    await tester.pumpAndSettle();
+    final finder = find.byKey(const ValueKey('continuous-document-field'));
+    final c = tester.widget<TextField>(finder).controller!;
+    c.selection = const TextSelection(baseOffset: 0, extentOffset: 3);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(copied(), 'One');
+    c.selection = const TextSelection(baseOffset: 4, extentOffset: 7);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(c.text, 'One\nOne');
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(note.blocks.last['marks'], [{'a': 0, 'b': 3, 's': 'bold'}]);
+  });
+
   testWidgets('bottom tools appear in order without shortcut hints', (
     tester,
   ) async {

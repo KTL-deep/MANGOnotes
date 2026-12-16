@@ -24,10 +24,49 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: dart analyze lib test
+      - name: Run Flutter regression tests
+        run: flutter test --no-pub --reporter expanded
+
+  android-native-qa:
+    name: Android instrumented PDF checks
+    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run real Android PDF checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: flutter build apk --debug --target-platform android-x64 && cd android && chmod +x gradlew && ./gradlew connectedDebugAndroidTest -Ptarget-platform=android-x64
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MANGOnotes-Android-QA
+          path: build/app/outputs/androidTest-results/connected/
+          if-no-files-found: warn
 
   build-android:
     name: Build Android APK (ARM64)
-    if: github.event_name != 'push' || github.ref_type == 'tag'
+    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
     steps:
@@ -61,6 +100,10 @@ jobs:
           else
             echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing. Configure the 4 secrets to enable seamless in-place APK upgrades and Obtainium updates."
             echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]] || [[ "$GITHUB_REF" == refs/heads/main && "${{ contains(github.event.head_commit.message, '[release]') }}" == true ]]; then
+              echo "::error::Release signing credentials are required."
+              exit 1
+            fi
           fi
       - name: Build Android Release APK
         run: |
@@ -81,7 +124,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64 Release
-    if: github.event_name != 'push' || github.ref_type == 'tag'
+    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: windows-latest
     steps:
@@ -102,6 +145,18 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter precache --windows
+      - name: Run native Windows end-to-end checks
+        shell: pwsh
+        run: |
+          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\test-windows.ps1 -RunName ci-qa
+      - name: Preserve native test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MANGOnotes-Windows-QA
+          path: shots/ci-qa/results.json
+          if-no-files-found: warn
       - name: Build Windows Release (Setup EXE + Portable ZIP)
         shell: pwsh
         run: |
@@ -129,33 +184,42 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-android, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
+    needs: [build-android, build-windows, android-native-qa]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Determine and validate release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
+          tag="v$version"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ "$GITHUB_REF_NAME" != "$tag" ]]; then echo "Tag does not match pubspec version"; exit 1; fi
+          else
+            set +e
+            git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null
+            rc=$?
+            set -e
+            if [[ "$rc" == 0 ]]; then echo "Tag $tag already exists; refusing to overwrite an existing release."; exit 1; fi
+            if [[ "$rc" != 2 ]]; then echo "Unable to verify tag availability."; exit 1; fi
+          fi
+          echo "name=$tag" >> "$GITHUB_OUTPUT"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
+          tag_name: ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(steps.tag.outputs.name, 'beta') || contains(steps.tag.outputs.name, 'alpha') || contains(steps.tag.outputs.name, 'rc') }}
           fail_on_unmatched_files: true
-          generate_release_notes: ${{ github.ref_name != 'v1.3.0' }}
-          body: ${{ github.ref_name == 'v1.3.0' && 'На базе v1.2.9. Горячие клавиши работают при любой раскладке. На Windows убран системный сигнал. Папки можно перетаскивать мышью, на Android — долгим нажатием. «Удалить всё» перенесено в меню «Недавно удалённых». Математические заметки убраны.' || '' }}
+          generate_release_notes: ${{ steps.tag.outputs.name != 'v1.3.0' }}
+          body: ${{ steps.tag.outputs.name == 'v1.3.0' && 'На базе v1.2.9. Горячие клавиши работают при любой раскладке. На Windows убран системный сигнал. Папки можно перетаскивать мышью, на Android — долгим нажатием. «Удалить всё» перенесено в меню «Недавно удалённых». Математические заметки убраны.' || '' }}
           files: |
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
-      - name: Remove prereleases after publishing 1.3.0
-        if: github.ref_name == 'v1.3.0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.prerelease) | .tag_name')
-          while IFS= read -r tag; do
-            if [ -n "$tag" ]; then
-              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
-            fi
-          done <<< "$tags"

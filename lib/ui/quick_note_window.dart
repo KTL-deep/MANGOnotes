@@ -36,6 +36,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
     super.initState();
     topMost = lib.quickNoteAlwaysOnTop;
     note = lib.openOrCreateQuickNote();
+    lib.ensureNoteAttachmentsLoaded(note);
     lib.addListener(_onLibChanged);
     _syncWindowVisuals();
     if (widget.initialUri != null && widget.initialUri!.isNotEmpty) {

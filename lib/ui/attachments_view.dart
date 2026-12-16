@@ -32,10 +32,9 @@ class AttachmentsCatalogView extends StatefulWidget {
 }
 
 class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
-  String _category = 'all'; // 'all' | 'image' | 'docs' | 'drawing' | 'link'
+  String _category = 'all';
   String _query = '';
   final TextEditingController _search = TextEditingController();
-  final Set<String> _hydratingIds = {};
 
   Library get lib => widget.lib;
 
@@ -45,90 +44,168 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
     super.dispose();
   }
 
+  // Check again after asynchronous work so stale cards cannot open files
+  // from a note that has since been deleted, locked or replaced.
+  bool _isAvailable(AttachmentCatalogItem item) =>
+      !item.note.locked &&
+      !item.note.purged &&
+      item.note.deleted == null &&
+      lib.notes.contains(item.note) &&
+      item.note.blocks.any((b) => identical(b, item.block));
+
   Future<String?> _ensureData(AttachmentCatalogItem item) async {
+    if (!_isAvailable(item)) return null;
+    final path = item.block['relPath'] as String?;
     final existing = item.block['data'] as String?;
-    if (existing != null && existing.isNotEmpty) return existing;
-    await lib.ensureNoteAttachmentsLoaded(item.note);
-    return item.block['data'] as String?;
+    final data = existing != null
+        ? existing
+        : path == null
+        ? null
+        : await lib.attachments.readBase64(path);
+    return _isAvailable(item) ? data : null;
   }
 
-  void _triggerLazyHydrate(AttachmentCatalogItem item) {
-    if (item.kind != 'image') return;
+  ImageProvider? _image(AttachmentCatalogItem item, {int? width}) {
+    if (!_isAvailable(item)) return null;
+    final path = item.block['relPath'] as String?;
     final data = item.block['data'] as String?;
-    if (data != null && data.isNotEmpty) return;
-    if (item.block['relPath'] is! String) return;
-    if (!_hydratingIds.add(item.id)) return;
-    lib.ensureNoteAttachmentsLoaded(item.note).whenComplete(() {
-      _hydratingIds.remove(item.id);
-      if (mounted) setState(() {});
-    });
+    ImageProvider? provider;
+    try {
+      if (path != null) {
+        // Decode only the visible file asynchronously; don't hydrate the note.
+        provider = FileImage(lib.attachments.fileFor(path));
+      } else if (data != null && data.isNotEmpty) {
+        provider = ImageByteCache.providerFor(data, idHint: item.id);
+      }
+    } on FormatException {
+      return null;
+    }
+    return provider == null
+        ? null
+        : ResizeImage.resizeIfNeeded(width, null, provider);
   }
+
+  void _openSource(AttachmentCatalogItem item) {
+    if (_isAvailable(item)) widget.onOpenSourceNote(item.note);
+  }
+
+  bool _isFile(AttachmentCatalogItem item) =>
+      item.kind != 'link' && item.kind != 'drawing';
 
   Future<void> _openAttachment(AttachmentCatalogItem item) async {
+    if (!_isAvailable(item)) return;
     try {
       if (item.kind == 'link') {
         final url = (item.block['url'] as String?) ?? '';
         if (url.isNotEmpty) await Native.openUrl(url);
-        return;
+      } else if (item.kind == 'drawing') {
+        _openSource(item);
+      } else {
+        final data = await _ensureData(item);
+        if (!mounted || !_isAvailable(item)) return;
+        if (data == null) {
+          throw StateError(
+            lib.t('Attachment content is unavailable.',
+                'Содержимое вложения недоступно.'),
+          );
+        }
+        await Native.open(item.title, data);
       }
-      if (item.kind == 'drawing') {
-        widget.onOpenSourceNote(item.note);
-        return;
-      }
-      final data = await _ensureData(item);
-      if (data == null || data.isEmpty) {
-        throw StateError(
-          lib.t('Attachment content is unavailable.', 'Содержимое вложения недоступно.'),
-        );
-      }
-      if (item.kind == 'image') {
-        if (!mounted) return;
-        final provider = ImageByteCache.providerFor(
-          data,
-          idHint: (item.block['sha256'] ?? item.block['attachmentId'] ?? item.id)
-              .toString(),
-        );
-        await showDialog<void>(
-          context: context,
-          builder: (_) => Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.all(24),
-            child: ClipRRect(
-              borderRadius: AppRadii.brLg,
-              child: Container(
-                color: Theme.of(context).colorScheme.surface,
-                child: Stack(
+    } catch (e) {
+      if (mounted && _isAvailable(item)) widget.onError(e);
+    }
+  }
+
+  Future<void> _previewAttachment(AttachmentCatalogItem item) async {
+    if (!_isAvailable(item)) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => ListenableBuilder(
+        listenable: lib,
+        builder: (_, _) {
+          if (!_isAvailable(item)) {
+            return AlertDialog(
+              content: Text(lib.t('Attachment is unavailable.',
+                  'Вложение недоступно.')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context),
+                    child: Text(lib.t('Close', 'Закрыть'))),
+              ],
+            );
+          }
+          final image = item.kind == 'image' ? _image(item) : null;
+          return AlertDialog(
+            title: Text(item.title),
+            content: SizedBox(
+              width: 580,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    InteractiveViewer(
-                      maxScale: 5.0,
-                      child: Image(image: provider, gaplessPlayback: true),
-                    ),
-                    Positioned(
-                      right: 10,
-                      top: 10,
-                      child: IconButton.filledTonal(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(AppIcons.close),
+                    if (image != null)
+                      SizedBox(
+                        height: 300,
+                        child: InteractiveViewer(
+                          maxScale: 5,
+                          child: Image(
+                            image: image,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(Icons.broken_image_outlined),
+                          ),
+                        ),
                       ),
-                    ),
+                    if (item.kind == 'drawing')
+                      SizedBox(
+                        height: 230,
+                        width: double.infinity,
+                        child: ColoredBox(
+                          color: Colors.white,
+                          child: CustomPaint(
+                            painter: InkPainter(
+                              item.block['strokes'] as List? ?? const [],
+                              grid: false,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (item.subtitle.isNotEmpty) Text(item.subtitle),
                   ],
                 ),
               ),
             ),
-          ),
-        );
-        return;
-      }
-      await Native.open(item.title, data);
-    } catch (e) {
-      widget.onError(e);
-    }
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _openSource(item);
+                },
+                child: Text(lib.t('Go to note', 'Перейти к заметке')),
+              ),
+              if (_isFile(item))
+                TextButton(
+                  onPressed: () => _downloadAttachment(item),
+                  child: Text(lib.t('Save', 'Скачать')),
+                ),
+              if (item.kind != 'drawing')
+                TextButton(
+                  onPressed: () => _openAttachment(item),
+                  child: Text(lib.t('Open', 'Открыть')),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(lib.t('Close', 'Закрыть')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _downloadAttachment(AttachmentCatalogItem item) async {
     try {
       final data = await _ensureData(item);
-      if (data == null || data.isEmpty) return;
+      if (!mounted || !_isAvailable(item) || data == null) return;
       final saved = await Native.saveToDownloads(item.title, data);
       if (saved != null && mounted) {
         final messenger = ScaffoldMessenger.of(context);
@@ -151,7 +228,12 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: lib,
+    builder: (context, _) => _buildCatalog(context),
+  );
+
+  Widget _buildCatalog(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
     final phone = width < 700;
@@ -161,6 +243,9 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
       ('all', lib.t('All', 'Все')),
       ('image', lib.t('Images', 'Изображения')),
       ('docs', lib.t('Documents', 'Документы')),
+      ('pdf', lib.t('PDF', 'PDF')),
+      ('audio', lib.t('Audio', 'Аудио')),
+      ('video', lib.t('Video', 'Видео')),
       ('drawing', lib.t('Drawings', 'Рисунки')),
       ('link', lib.t('Links', 'Ссылки')),
     ];
@@ -314,41 +399,23 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
   }
 
   Widget _buildCard(AttachmentCatalogItem item, ColorScheme cs) {
-    _triggerLazyHydrate(item);
     final noteLabel = item.note.effectiveTitle.isEmpty
         ? lib.t('New Note', 'Новая заметка')
         : item.note.effectiveTitle;
 
     Widget preview;
     if (item.kind == 'image') {
-      final data = item.block['data'] as String?;
-      if (data != null && data.isNotEmpty) {
-        final provider = ImageByteCache.providerFor(
-          data,
-          idHint: (item.block['sha256'] ?? item.block['attachmentId'] ?? item.id)
-              .toString(),
-        );
-        preview = Image(
-          image: provider,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          width: double.infinity,
-          height: double.infinity,
-          errorBuilder: (_, _, _) => Icon(
-            Icons.broken_image_rounded,
-            size: 32,
-            color: cs.onSurfaceVariant,
-          ),
-        );
-      } else {
-        preview = Center(
-          child: SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-          ),
-        );
-      }
+      final provider = _image(item, width: 520);
+      preview = provider == null
+          ? const Icon(Icons.image_not_supported_outlined)
+          : Image(
+              image: provider,
+              fit: BoxFit.cover,
+              width: double.infinity,
+              height: double.infinity,
+              errorBuilder: (_, _, _) =>
+                  const Icon(Icons.broken_image_outlined),
+            );
     } else if (item.kind == 'drawing') {
       final rawStrokes = (item.block['strokes'] as List? ?? const []);
       preview = Container(
@@ -363,6 +430,8 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
       final icon = switch (item.kind) {
         'pdf' => Icons.picture_as_pdf_rounded,
         'link' => AppIcons.link,
+        'audio' => Icons.audio_file_outlined,
+        'video' => Icons.video_file_outlined,
         _ => Icons.insert_drive_file_rounded,
       };
       preview = Center(
@@ -391,7 +460,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
         children: [
           Expanded(
             child: InkWell(
-              onTap: () => _openAttachment(item),
+              onTap: () => _previewAttachment(item),
               child: Container(
                 color: cs.surfaceContainer.withValues(alpha: .55),
                 child: preview,
@@ -416,9 +485,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                         ),
                       ),
                     ),
-                    if (item.kind == 'image' ||
-                        item.kind == 'pdf' ||
-                        item.kind == 'file')
+                    if (_isFile(item))
                       IconButton(
                         tooltip: lib.t('Save to Downloads', 'Скачать в Загрузки'),
                         visualDensity: VisualDensity.compact,
@@ -441,7 +508,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                 InkWell(
                   key: ValueKey('att-source-${item.id}'),
                   borderRadius: AppRadii.brPill,
-                  onTap: () => widget.onOpenSourceNote(item.note),
+                  onTap: () => _openSource(item),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,

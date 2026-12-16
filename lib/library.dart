@@ -4,12 +4,17 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
+import 'data/note_search_index.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
+import 'data/webdav_incremental.dart' as dav;
 import 'database.dart';
 import 'editor/link_utils.dart';
 import 'models.dart';
 import 'platform.dart';
+
+List<Note> _restoreNotes(List<String> rows) =>
+    rows.map(Note.fromStorage).toList();
 
 class SortConfig {
   final String by;
@@ -295,14 +300,9 @@ class Library extends ChangeNotifier {
     );
     await _finishAttachmentCleanup(sweepUnreferenced: true);
 
-    notes.addAll(
-      (await db.query(
-        "SELECT payload FROM records WHERE kind='note'",
-      )).map((s) => Note.from(jsonDecode(s))),
-    );
-    for (final n in notes) {
-      await _hydrateAttachments(n, maxInlineBytes: 65536);
-    }
+    notes.addAll(await compute(_restoreNotes, await db.query(
+      "SELECT payload FROM records WHERE kind='note'",
+    )));
     // Load persisted recently-opened timestamps.
     final recentRows = await db.query(
       'SELECT note_id || ":" || opened_at FROM recent_notes',
@@ -467,7 +467,7 @@ class Library extends ChangeNotifier {
     final items = <AttachmentCatalogItem>[];
     for (final n in notes) {
       if (n.purged || n.deleted != null || n.locked) continue;
-      for (final b in n.blocks) {
+      for (final b in n.readBlocks) {
         final type = b['type'] as String? ?? '';
         String? kind;
         String title = '';
@@ -477,10 +477,18 @@ class Library extends ChangeNotifier {
           final name = (b['name'] as String?) ?? 'Attachment';
           title = name;
           final lower = name.toLowerCase();
-          if (RegExp(r'\.(png|jpe?g|gif|webp|bmp)$').hasMatch(lower)) {
+          final mime = (b['mime'] as String? ?? '').toLowerCase();
+          if (mime.startsWith('image/') ||
+              RegExp(r'\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$').hasMatch(lower)) {
             kind = 'image';
-          } else if (lower.endsWith('.pdf')) {
+          } else if (mime == 'application/pdf' || lower.endsWith('.pdf')) {
             kind = 'pdf';
+          } else if (mime.startsWith('audio/') ||
+              RegExp(r'\.(mp3|wav|m4a|aac|ogg|opus|flac)$').hasMatch(lower)) {
+            kind = 'audio';
+          } else if (mime.startsWith('video/') ||
+              RegExp(r'\.(mp4|mov|webm|mkv|avi|m4v)$').hasMatch(lower)) {
+            kind = 'video';
           } else {
             kind = 'file';
           }
@@ -939,18 +947,19 @@ class Library extends ChangeNotifier {
 
   /// Reloads notes, folders, and UI settings saved by another Folio window.
   Future<void> reloadFromDisk({String? activeNoteId}) async {
+    _noteSearchIndex.clear();
     try {
-      final dbNotes = (await db.query(
+      final dbNotes = await compute(_restoreNotes, await db.query(
         "SELECT payload FROM records WHERE kind='note'",
-      )).map((s) => Note.from(jsonDecode(s))).toList();
+      ));
       final dbFolders = (await db.query(
         "SELECT payload FROM records WHERE kind='folder'",
       )).map((s) => Folder.from(jsonDecode(s))).toList();
 
+      final notePositions = {for (final (i, note) in notes.indexed) note.id: i};
       for (final incoming in dbNotes) {
-        await _hydrateAttachments(incoming);
-        final idx = notes.indexWhere((x) => x.id == incoming.id);
-        if (idx < 0) {
+        final idx = notePositions[incoming.id];
+        if (idx == null) {
           notes.add(incoming);
         } else {
           final local = notes[idx];
@@ -966,6 +975,9 @@ class Library extends ChangeNotifier {
               local.updated = incoming.updated;
             } else {
               notes[idx] = incoming;
+              if (incoming.id == activeNoteId) {
+                await _hydrateAttachments(incoming, maxInlineBytes: 65536);
+              }
               if (incoming.locked) unlocked.remove(incoming.id);
             }
           }
@@ -1541,6 +1553,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> purge(Note n) async {
+    _noteSearchIndex.clear();
     final stamp = DateTime.now().millisecondsSinceEpoch;
     await _enqueue(() async {
       await _attachmentTransaction((_) async {
@@ -1578,6 +1591,7 @@ class Library extends ChangeNotifier {
       await Native.call('authenticate') == true;
 
   Future<void> protect(Note n) async {
+    _noteSearchIndex.clear();
     if (n.locked) return;
     if (!await verifyIdentity()) {
       throw StateError(
@@ -1629,6 +1643,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> lockAll() async {
+    _noteSearchIndex.clear();
     await flush();
     for (final n in notes.where((n) => n.locked)) {
       n.title = '';
@@ -1840,6 +1855,8 @@ class Library extends ChangeNotifier {
     folderDescendants: folderDescendants ?? folderDescendantMap(),
   );
 
+  final _noteSearchIndex = NoteSearchIndex();
+
   List<Note> visible(
     String view,
     String query, {
@@ -1896,6 +1913,10 @@ class Library extends ChangeNotifier {
               .toSet();
     final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
     final q = query.toLowerCase().trim();
+    final words = q.isEmpty ? const <String>[] : q.split(RegExp(r'\s+'));
+    final canSkip = words.isEmpty ? null : _noteSearchIndex.lookup(
+      notes, words, notifyListeners,
+    );
     return notes.where((n) {
       if (n.purged) return false;
       if (view == SystemFolders.deleted) return n.deleted != null;
@@ -1939,11 +1960,14 @@ class Library extends ChangeNotifier {
       }
       return inView &&
           (q.isEmpty ||
-              (!n.locked &&
-                  q
-                      .split(RegExp(r'\s+'))
-                      .every((word) => n.plain.toLowerCase().contains(word))));
+              (!n.locked && !(canSkip?.call(n) ?? false) &&
+                  _containsSearchWords(n, words)));
     });
+  }
+
+  bool _containsSearchWords(Note note, List<String> words) {
+    final plain = note.plain.toLowerCase();
+    return words.every(plain.contains);
   }
 
   Map<String, dynamic> bundle({bool includeProtected = false}) => {
@@ -1956,7 +1980,11 @@ class Library extends ChangeNotifier {
     'folders': folders.map((f) => f.json()).toList(),
   };
 
-  Future<void> merge(Map<String, dynamic> data) async {
+  Future<void> merge(
+    Map<String, dynamic> data, {
+    Map<String, Map<String, dynamic>>? webDavExpected,
+  }) async {
+    _noteSearchIndex.clear();
     if (data['format'] != 'folio' ||
         data['version'] != 1 ||
         data['notes'] is! List ||
@@ -1980,13 +2008,26 @@ class Library extends ChangeNotifier {
         b.remove('relPath');
       }
     }
+    bool acceptNote(Note? old, Note n) {
+      if (webDavExpected == null) return old == null || old.updated < n.updated;
+      if (old?.locked == true || n.locked) return false;
+      return dav.sameDav(
+        old == null ? null : dav.portableNote(old.json()),
+        webDavExpected['n:${n.id}'],
+      );
+    }
+    bool acceptFolder(Folder? old, Folder f) {
+      if (webDavExpected == null) return old == null || old.updated < f.updated;
+      return dav.sameDav(old?.json(), webDavExpected['f:${f.id}']);
+    }
+
     _applyingRemoteMerge = true;
     try {
       await _enqueue(() async {
         await _attachmentTransaction((created) async {
           for (final n in incoming) {
             final old = notes.where((x) => x.id == n.id).firstOrNull;
-            if (old == null || old.updated < n.updated) {
+            if (acceptNote(old, n)) {
               final prepared = await _prepareRecordForStorage(
                 n,
                 n.json(),
@@ -2000,25 +2041,27 @@ class Library extends ChangeNotifier {
           }
           for (final f in incomingFolders) {
             final old = folders.where((x) => x.id == f.id).firstOrNull;
-            if (old == null || old.updated < f.updated) {
+            if (acceptFolder(old, f)) {
               await db.put(f.id, 'folder', f.json());
             }
           }
         });
         for (final n in incoming) {
           final index = notes.indexWhere((x) => x.id == n.id);
+          if (!acceptNote(index < 0 ? null : notes[index], n)) continue;
           if (index < 0) {
             notes.add(n);
-          } else if (notes[index].updated < n.updated) {
+          } else {
             notes[index] = n;
             unlocked.remove(n.id);
           }
         }
         for (final f in incomingFolders) {
           final index = folders.indexWhere((x) => x.id == f.id);
+          if (!acceptFolder(index < 0 ? null : folders[index], f)) continue;
           if (index < 0) {
             folders.add(f);
-          } else if (folders[index].updated < f.updated) {
+          } else {
             folders[index] = f;
           }
         }
@@ -2109,6 +2152,12 @@ class Library extends ChangeNotifier {
     bool? syncOnStartup,
     bool? syncOnEdit,
   }) async {
+    if ((url != null && url.trim() != webDavUrl) ||
+        (user != null && user.trim() != webDavUser) ||
+        (password != null && password != webDavPassword)) {
+      _webDavAuthPaused = false;
+      _webDavRetryAt = null;
+    }
     if (url != null) {
       webDavUrl = url.trim();
       await db.setting('webDavUrl', webDavUrl);
@@ -2145,6 +2194,8 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> clearWebDavConfig() async {
+    _webDavAuthPaused = false;
+    _webDavRetryAt = null;
     _editSyncTimer?.cancel();
     _editSyncTimer = null;
     _pendingEditSync = false;
@@ -2176,6 +2227,9 @@ class Library extends ChangeNotifier {
     mk.headers.set('Authorization', auth);
     final res = await mk.close().timeout(const Duration(seconds: 15));
     await res.drain();
+    if (res.statusCode >= 400 && res.statusCode != 405) {
+      throw _webDavStatus(res, 'create folder');
+    }
   }
 
   /// Tests WebDAV HTTPS endpoint connectivity, credentials, file existence,
@@ -2286,8 +2340,106 @@ class Library extends ChangeNotifier {
   }
 
   bool syncing = false;
+  bool _webDavAuthPaused = false;
+  DateTime? _webDavRetryAt;
+
+  bool get _webDavCoolingDown =>
+      _webDavRetryAt?.isAfter(DateTime.now()) ?? false;
+
+  dav.DavException _webDavStatus(HttpClientResponse r, String operation) =>
+      dav.davFailure(r.statusCode, operation, r.headers.value('Retry-After'));
+
+  Future<void> _syncV2(Uri uri, String user, dav.DavTransport transport) async {
+    final local = <String, Map<String, dynamic>>{};
+    final protected = <String>{};
+    final readSources = <String, (String?, String?)>{};
+    for (final n in notes) {
+      if (n.locked) {
+        protected.add('n:${n.id}');
+        continue;
+      }
+      final portable = dav.portableNote(n.json());
+      local['n:${n.id}'] = portable;
+      if (!n.purged) {
+        final blocks = portable['blocks'] as List;
+        for (var i = 0; i < blocks.length; i++) {
+          final b = blocks[i] as Map;
+          if (b['type'] == 'file') {
+            final original = n.blocks[i];
+            readSources[b['sha256'] as String] = (
+              original['relPath'] as String?,
+              original['data'] as String?,
+            );
+          }
+        }
+      }
+    }
+    for (final f in folders) {
+      local['f:${f.id}'] = f.json();
+    }
+    final key = 'webDavV2:${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}';
+    final last = await db.getSetting(key);
+    final previous = last == null
+        ? <String, String>{}
+        : dav.IncrementalWebDav.parseIndex(jsonDecode(last));
+    final result = await dav.IncrementalWebDav(transport).sync(
+      local: local,
+      protected: protected,
+      baseline: previous,
+      readAttachment: (hash) async {
+        final ref = readSources[hash];
+        final data = ref?.$2 ??
+            (ref?.$1 == null ? null : await attachments.readBase64(ref!.$1!));
+        if (data == null) {
+          throw const FileSystemException('Attachment not available locally.');
+        }
+        return base64Decode(data);
+      },
+    );
+    if (result.notes.isNotEmpty || result.folders.isNotEmpty) {
+      await merge({
+        'format': 'folio',
+        'version': 1,
+        'notes': result.notes,
+        'folders': result.folders,
+      }, webDavExpected: local);
+    }
+    // Preserve the old baseline for any record edited while network IO was
+    // pending. The next sync can then detect and merge both edits correctly.
+    void retainPrevious(String id) {
+      final old = previous[id];
+      if (old == null) {
+        result.baseline.remove(id);
+      } else {
+        result.baseline[id] = old;
+      }
+    }
+
+    for (final incoming in result.notes) {
+      final id = incoming['id'];
+      final n = notes.where((n) => n.id == id).firstOrNull;
+      if (n == null ||
+          n.locked ||
+          !dav.sameDav(dav.portableNote(n.json()), dav.portableNote(incoming))) {
+        retainPrevious('n:$id');
+      }
+    }
+    for (final incoming in result.folders) {
+      final id = incoming['id'];
+      final f = folders.where((f) => f.id == id).firstOrNull;
+      if (!dav.sameDav(f?.json(), incoming)) retainPrevious('f:$id');
+    }
+    await saveCollaborationState(key, jsonEncode(result.baseline));
+  }
+
   Future<void> sync(String endpoint, String user, String password) async {
     if (syncing) return;
+    if (_webDavCoolingDown) {
+      throw StateError(t(
+        'WebDAV is temporarily rate limited. Try again after $_webDavRetryAt.',
+        'WebDAV временно ограничил запросы. Повторите после $_webDavRetryAt.',
+      ));
+    }
     final normalized = normalizeWebDavEndpoint(endpoint, user);
     final uri = Uri.parse(normalized);
     if (uri.scheme != 'https' || !uri.hasAuthority) {
@@ -2299,10 +2451,17 @@ class Library extends ChangeNotifier {
       ..connectionTimeout = const Duration(seconds: 20);
     try {
       await flush();
+      final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
+      if (uri.pathSegments.lastOrNull == dav.IncrementalWebDav.filename) {
+        await _syncV2(uri, user, dav.DavTransport(client, auth, uri));
+        lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
+        lastSyncError = '';
+        _webDavAuthPaused = false;
+        return;
+      }
       for (final n in notes.where((x) => !x.locked && !x.purged)) {
         await _hydrateAttachments(n);
       }
-      final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       final get = await client.getUrl(uri).timeout(const Duration(seconds: 25));
       get.headers.set('Authorization', auth);
       final response = await get.close().timeout(const Duration(seconds: 25));
@@ -2329,7 +2488,7 @@ class Library extends ChangeNotifier {
         await response.drain();
       } else {
         await response.drain();
-        throw HttpException('WebDAV read returned ${response.statusCode}.');
+        throw _webDavStatus(response, 'read');
       }
       final payload = jsonEncode(bundle());
       Future<HttpClientResponse> sendPut() async {
@@ -2356,18 +2515,24 @@ class Library extends ChangeNotifier {
         await sent.drain();
       }
       if (sent.statusCode < 200 || sent.statusCode >= 300) {
+        if (sent.statusCode != 412) throw _webDavStatus(sent, 'write');
         throw HttpException(
           sent.statusCode == 412
               ? t(
                   'The remote file changed. Sync again to merge it safely.',
                   'Файл на сервере изменился. Повторите синхронизацию для слияния.',
                 )
-              : 'WebDAV write returned ${sent.statusCode}.',
+              : _webDavStatus(sent, 'write').message,
         );
       }
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
+      _webDavAuthPaused = false;
     } catch (e) {
+      if (e is dav.DavException) {
+        if (e.status == 401 || e.status == 403) _webDavAuthPaused = true;
+        if (e.retryAfter != null) _webDavRetryAt = e.retryAfter;
+      }
       lastSyncError = e.toString();
       rethrow;
     } finally {
@@ -2387,7 +2552,7 @@ class Library extends ChangeNotifier {
 
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
-    if (!hasWebDavConfig) return;
+    if (!hasWebDavConfig || _webDavAuthPaused || _webDavCoolingDown) return;
     if (syncing) {
       _pendingEditSync = true;
       return;
@@ -2411,6 +2576,7 @@ class Library extends ChangeNotifier {
   void autoSync(String endpoint, String user, String password) {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
+      if (_webDavAuthPaused || _webDavCoolingDown) return;
       try {
         await sync(endpoint, user, password);
       } catch (e) {
@@ -2429,6 +2595,7 @@ class Library extends ChangeNotifier {
 
   @override
   void dispose() {
+    _noteSearchIndex.clear();
     _openedTimer?.cancel();
     _pendingOpened.clear();
     _timer?.cancel();

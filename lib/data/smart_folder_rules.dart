@@ -355,14 +355,14 @@ class SmartCondition {
         if (family != null) return family.contains(n.folder);
         return n.folder == fid;
       case SmartConditionType.hasAttachments:
-        return n.blocks.any(
+        return n.readBlocks.any(
           (b) => SmartFolderRule.attachmentCategory(b) != null,
         );
       case SmartConditionType.attachmentType:
         final cat = (value ?? 'image').toLowerCase();
-        return n.blocks.any((b) => SmartFolderRule.attachmentCategory(b) == cat);
+        return n.readBlocks.any((b) => SmartFolderRule.attachmentCategory(b) == cat);
       case SmartConditionType.hasLinks:
-        return n.blocks.any((b) {
+        return n.readBlocks.any((b) {
           if (b['type'] == 'link') return true;
           if (SmartFolderRule.attachmentCategory(b) == 'link') return true;
           final marks = b['marks'] as List? ?? const [];
@@ -372,15 +372,15 @@ class SmartCondition {
           });
         });
       case SmartConditionType.hasTable:
-        return n.blocks.any((b) => b['type'] == 'table');
+        return n.readBlocks.any((b) => b['type'] == 'table');
       case SmartConditionType.hasDrawing:
-        return n.blocks.any((b) => b['type'] == 'drawing');
+        return n.readBlocks.any((b) => b['type'] == 'drawing');
       case SmartConditionType.hasChecklist:
-        return n.blocks.any((b) => b['type'] == 'check');
+        return n.readBlocks.any((b) => b['type'] == 'check');
       case SmartConditionType.checklistCompleted:
-        return n.blocks.any((b) => b['type'] == 'check' && b['done'] == true);
+        return n.readBlocks.any((b) => b['type'] == 'check' && b['done'] == true);
       case SmartConditionType.checklistIncomplete:
-        return n.blocks.any((b) => b['type'] == 'check' && b['done'] != true);
+        return n.readBlocks.any((b) => b['type'] == 'check' && b['done'] != true);
       case SmartConditionType.quickNote:
         return n.folder == SystemFolders.quickNotes || n.source == 'quick';
       case SmartConditionType.pinned:

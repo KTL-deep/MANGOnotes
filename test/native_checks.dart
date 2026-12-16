@@ -105,6 +105,30 @@ void main(List<String> args) async {
   try {
     await lib.open(directory: path);
     check(lib.notes.isEmpty, 'Fresh library contains no sample notes');
+    final render = await Native.call('renderPdfPage', {
+      'data': _onePagePdf(),
+      'index': 0,
+      'maxEdge': 160,
+    }) as Map<String, dynamic>;
+    final png = base64Decode(render['data'] as String);
+    check(
+      render['pageCount'] == 1 &&
+          png.length > 8 &&
+          png.take(8).join(',') == '137,80,78,71,13,10,26,10',
+      'Windows native PDF renderer opens a one-page fixture and returns a PNG',
+    );
+    var rejectsMissingPage = false;
+    try {
+      await Native.call('renderPdfPage', {
+        'data': _onePagePdf(),
+        'index': 1,
+        'maxEdge': 160,
+      });
+    } catch (_) {
+      rejectsMissingPage = true;
+    }
+    check(rejectsMissingPage, 'Native PDF renderer rejects unavailable pages');
+
     final parent = Folder(id: uid(), name: 'Research'),
         child = Folder(id: uid(), name: 'Field notes');
     child.parent = parent.id;
@@ -3372,4 +3396,28 @@ Future<void> screenshot(String path) async {
   final image = await boundary.toImage(pixelRatio: 1.5);
   final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
   await File(path).writeAsBytes(bytes!.buffer.asUint8List());
+}
+
+// An independently generated one-page blank PDF. Offsets are ASCII byte counts.
+String _onePagePdf() {
+  const objects = <String>[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] '
+        '/Resources <<>> /Contents 4 0 R >>',
+    '<< /Length 0 >>\nstream\nendstream',
+  ];
+  final pdf = StringBuffer('%PDF-1.4\n');
+  final offsets = <int>[];
+  for (var i = 0; i < objects.length; i++) {
+    offsets.add(pdf.length);
+    pdf.write('${i + 1} 0 obj\n${objects[i]}\nendobj\n');
+  }
+  final xref = pdf.length;
+  pdf.write('xref\n0 5\n0000000000 65535 f \n');
+  for (final offset in offsets) {
+    pdf.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  pdf.write('trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n');
+  return base64Encode(ascii.encode(pdf.toString()));
 }

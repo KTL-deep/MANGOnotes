@@ -7,7 +7,10 @@ import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton;
 import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
+import 'editor/note_find.dart';
+import 'editor/note_find_bar.dart';
 import 'data/image_cache.dart';
+import 'ui/pdf_preview.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
@@ -38,6 +41,7 @@ class MarkController extends TextEditingController {
   bool _preservingPending = false;
   List<({int start, int end})> misspelled = const [];
   bool _suppressTransform = false;
+  List<({int start, int end})> findHighlights = const [];
 
   MarkController(String text, List<dynamic> ranges)
     : marks = ranges.map((m) => Map<String, dynamic>.from(m)).toList(),
@@ -473,6 +477,9 @@ class MarkController extends TextEditingController {
     required bool withComposing,
   }) {
     final cuts = <int>{0, text.length};
+    for (final match in findHighlights) {
+      cuts..add(match.start.clamp(0, text.length))..add(match.end.clamp(0, text.length));
+    }
     for (final m in marks) {
       cuts.add((m['a'] as int).clamp(0, text.length));
       cuts.add((m['b'] as int).clamp(0, text.length));
@@ -502,6 +509,10 @@ class MarkController extends TextEditingController {
             text: text.substring(sorted[i], sorted[i + 1]),
             style: _style(sorted[i], style, linkColor, detectedUrls).merge(
               _overlayStyle(sorted[i], withComposing),
+            ).merge(
+              findHighlights.any((m) => m.start <= sorted[i] && sorted[i] < m.end)
+                  ? TextStyle(backgroundColor: Theme.of(context).colorScheme.tertiaryContainer)
+                  : null,
             ),
           ),
       ],
@@ -630,6 +641,88 @@ class NoteEditor extends StatefulWidget {
 
 class NoteEditorState extends State<NoteEditor> {
   bool showFormatting = false;
+  bool _findOpen = false;
+  String _findQuery = '';
+  int _findIndex = 0;
+
+  bool get _canFind => note.deleted == null && !note.purged &&
+      (!note.locked || lib.unlocked.contains(note.id));
+  List<NoteFindHit> get _findHits => _findOpen && _canFind
+      ? findInNote(note.title, note.blocks, _findQuery)
+      : const [];
+  Map<int, List<NoteFindHit>> _renderFindHits = {};
+  final _findTableKeys = <String, GlobalKey<TableBlockWidgetState>>{};
+
+  void _toggleFind() {
+    if (!_canFind) return;
+    setState(() {
+      _findOpen = !_findOpen;
+      _findQuery = '';
+      _findIndex = 0;
+    });
+  }
+
+  void _showFindHit() {
+    final hits = _findHits;
+    if (hits.isEmpty) return;
+    final hit = hits[_findIndex.clamp(0, hits.length - 1)];
+    final query = _findQuery;
+    final id = note.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_findOpen || !_canFind ||
+          query != _findQuery || id != note.id) return;
+      final latest = _findHits;
+      if (latest.isEmpty || latest[_findIndex.clamp(0, latest.length - 1)] != hit) return;
+      final blockId = hit.block < 0 || hit.block >= note.blocks.length
+          ? null : note.blocks[hit.block]['id'] as String?;
+      final context = hit.block < 0 ? _titleKey.currentContext
+          : hit.row == null ? _blockKeys[blockId]?.currentContext
+          : _findTableKeys[blockId]?.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(context, alignment: .25,
+          duration: const Duration(milliseconds: 150));
+      if (hit.row == null) {
+        final ctrl = hit.block < 0 ? title : controllers[blockId];
+        if (ctrl != null && hit.end <= ctrl.text.length) {
+          ctrl.selection = TextSelection(baseOffset: hit.start, extentOffset: hit.end);
+        }
+      } else {
+        _findTableKeys[blockId]?.currentState?.revealFindCell(hit.row!, hit.col!);
+      }
+    });
+  }
+
+  void _replaceFindHit(String value, bool all) {
+    final hits = _findHits;
+    if (hits.isEmpty || value.contains(RegExp(r'[\r\n]'))) return;
+    final selection = all ? hits : [hits[_findIndex.clamp(0, hits.length - 1)]];
+    final before = document();
+    final data = jsonDecode(before) as Map<String, dynamic>;
+    final blocks = (data['blocks'] as List).cast<Map<String, dynamic>>();
+    data['title'] = replaceNoteHits(data['title'] as String, blocks, selection, value);
+    final after = jsonEncode(data);
+    if (after == before) return;
+    if (_history.isEmpty || _history.last != before) _history.add(before);
+    restoreSnapshot(after);
+    recordChange();
+    final remaining = _findHits;
+    if (all || remaining.isEmpty) {
+      _findIndex = 0;
+    } else {
+      final replaced = selection.single;
+      final next = remaining.indexWhere((m) =>
+          m.block > replaced.block ||
+          (m.block == replaced.block &&
+              ((m.row ?? -1) > (replaced.row ?? -1) ||
+                  (m.row == replaced.row &&
+                      ((m.col ?? -1) > (replaced.col ?? -1) ||
+                          (m.col == replaced.col &&
+                              m.start >= replaced.start + value.length))))));
+      _findIndex = next < 0 ? 0 : next;
+    }
+    _showFindHit();
+  }
+
   void setFormattingVisible(bool visible) {
     if (showFormatting != visible) {
       setState(() => showFormatting = visible);
@@ -1778,6 +1871,25 @@ class NoteEditorState extends State<NoteEditor> {
         final ctrl = HardwareKeyboard.instance.isControlPressed;
         final alt = HardwareKeyboard.instance.isAltPressed;
 
+        final key = event.logicalKey;
+        if (shift && !ctrl && !alt &&
+            (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) &&
+            _extendRangeWithArrow(b, forward: key == LogicalKeyboardKey.arrowRight)) {
+          return KeyEventResult.handled;
+        }
+        if (_rangeAnchor != null && !alt && !shift) {
+          if (!ctrl && (key == LogicalKeyboardKey.backspace || key == LogicalKeyboardKey.delete)) {
+            _deleteBlockRange();
+            return KeyEventResult.handled;
+          }
+          if (ctrl && (event.physicalKey == PhysicalKeyboardKey.keyX ||
+              (event.physicalKey != PhysicalKeyboardKey.keyC &&
+                  key == LogicalKeyboardKey.keyX))) {
+            unawaited(_cutBlockRange());
+            return KeyEventResult.handled;
+          }
+        }
+
         if ((event.logicalKey == LogicalKeyboardKey.keyA ||
                 event.physicalKey == PhysicalKeyboardKey.keyA) &&
             ctrl && !shift && !alt) {
@@ -2386,6 +2498,97 @@ class NoteEditorState extends State<NoteEditor> {
     _dragPointer = null;
     _dragAnchor = null;
     _touchDownAt = null;
+  }
+
+  bool _extendRangeWithArrow(Map<String, dynamic> block, {required bool forward}) {
+    final visible = _editableVisibleBlocks();
+    final c = controller(block);
+    final selection = c.selection;
+    if (!selection.isValid ||
+        (c.value.isComposingRangeValid && !c.value.composing.isCollapsed)) {
+      return false;
+    }
+    final id = block['id'] as String;
+    final anchor = _rangeAnchor ?? (id: id, offset: selection.baseOffset);
+    final oldEnd = _rangeExtent ?? (id: id, offset: selection.extentOffset);
+    final index = visible.indexWhere((b) => b['id'] == oldEnd.id);
+    if (index < 0) return false;
+    final current = controller(visible[index]).text;
+    final at = oldEnd.offset.clamp(0, current.length);
+    final nextIndex = index + (forward ? 1 : -1);
+    if (forward ? at == current.length : at == 0) {
+      if (nextIndex < 0 || nextIndex >= visible.length) return _rangeAnchor != null;
+      final next = visible[nextIndex];
+      _extendRange(anchor, (id: next['id'] as String, offset: forward ? 0 : controller(next).text.length));
+      return true;
+    }
+    if (_rangeAnchor == null) return false;
+    var cursor = 0;
+    var nextOffset = 0;
+    for (final grapheme in current.characters) {
+      final end = cursor + grapheme.length;
+      if (forward ? end > at : end >= at) {
+        nextOffset = forward ? end : cursor;
+        break;
+      }
+      cursor = end;
+    }
+    _extendRange(anchor, (id: oldEnd.id, offset: nextOffset));
+    return true;
+  }
+
+  Future<void> _cutBlockRange() async {
+    // Capture and write the clipboard before mutating, but never race an async
+    // platform call against subsequent typing or a newly selected range.
+    final copy = _copyBlockRange();
+    _deleteBlockRange();
+    await copy;
+  }
+
+  void _deleteBlockRange() {
+    final blocks = _selectedBlocks();
+    if (blocks.isEmpty) return;
+    final a = _rangeAnchor!;
+    final z = _rangeExtent!;
+    final ai = blocks.indexWhere((b) => b['id'] == a.id);
+    final zi = blocks.indexWhere((b) => b['id'] == z.id);
+    final start = ai < zi ? a : z;
+    final end = ai < zi ? z : a;
+    final first = ai < zi ? ai : zi;
+    final last = ai < zi ? zi : ai;
+    // Keep checklist/list/section metadata and all intervening non-text blocks.
+    final replacements = <String, (String, List<Map<String, dynamic>>)>{};
+    for (var i = first; i <= last; i++) {
+      final block = blocks[i];
+      final c = controller(block);
+      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) return;
+      final n = c.text.length;
+      final from = i == first ? start.offset.clamp(0, n) : 0;
+      final to = i == last ? end.offset.clamp(from, n) : n;
+      final kept = c.text.substring(0, from) + c.text.substring(to);
+      replacements[block['id'] as String] = (kept, [
+        ..._sliceMarks(c.marks, 0, from),
+        for (final m in _sliceMarks(c.marks, to, n))
+          {...m, 'a': (m['a'] as int) + from, 'b': (m['b'] as int) + from},
+      ]);
+    }
+    _clearBlockRange();
+    for (final block in blocks) {
+      final change = replacements[block['id']];
+      if (change == null) continue;
+      block['text'] = change.$1;
+      block['marks'] = change.$2;
+    }
+    restoreSnapshot(document());
+    recordChange();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final block = note.blocks.where((b) => b['id'] == start.id).firstOrNull;
+      if (block == null) return;
+      final c = controller(block);
+      c.selection = TextSelection.collapsed(offset: start.offset.clamp(0, c.text.length));
+      focus(start.id).requestFocus();
+    });
   }
 
   Future<void> _copyBlockRange() async {
@@ -5053,8 +5256,321 @@ class NoteEditorState extends State<NoteEditor> {
     format(existingHl ?? 'hl:orange');
   }
 
+  // Only opt in when every block can be round-tripped without dropping metadata.
+  bool get _continuousEligible => note.blocks.isNotEmpty &&
+      note.blocks.every((b) =>
+          b['type'] == 'text' &&
+          b.keys.every(const {'id', 'type', 'text', 'marks'}.contains) &&
+          b['id'] is String &&
+          b['text'] is String &&
+          !(b['text'] as String).contains(RegExp(r'[\r\n]')) &&
+          SectionTree.levelOf(b) == 99 &&
+          (b['marks'] == null ||
+              b['marks'] is List && (b['marks'] as List).every((m) =>
+                  m is Map && m.keys.every(const {'a', 'b', 's'}.contains) &&
+                  m['s'] is String && m['a'] is int && m['b'] is int &&
+                  m['a'] >= 0 && m['b'] > m['a'] && m['b'] <= b['text'].length)));
+
+  Future<void> _openContinuousEditor() async {
+    if (!_continuousEligible) return;
+    final targetNote = note;
+    final baseline = jsonEncode(note.blocks);
+    var paragraphIds = note.blocks.map((b) => b['id'] as String).toList();
+    final initial = note.blocks.map((b) => b['text'] as String).join('\n');
+    var offset = 0;
+    final marks = <Map<String, dynamic>>[];
+    for (final b in note.blocks) {
+      for (final m in (b['marks'] as List? ?? const [])) {
+        marks.add({'a': offset + (m['a'] as int), 'b': offset + (m['b'] as int), 's': m['s']});
+      }
+      offset += (b['text'] as String).length + 1;
+    }
+    final c = MarkController(initial, marks);
+    var committed = initial;
+    var committedMarks = marks.map((m) => {...m}).toList();
+    TextSelection? priorSelection;
+    ({int start, int end, int length, List<Map<String, dynamic>> marks})? explicit;
+    var activeDialog = true;
+
+    bool isHigh(int value) => value >= 0xD800 && value <= 0xDBFF;
+    bool isLow(int value) => value >= 0xDC00 && value <= 0xDFFF;
+    bool splitsPair(String text, int offset) =>
+        offset > 0 && offset < text.length &&
+        isHigh(text.codeUnitAt(offset - 1)) && isLow(text.codeUnitAt(offset));
+
+    void trackParagraphs() {
+      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) return;
+      final next = c.text;
+      final operation = explicit;
+      if (next == committed && operation == null) {
+        c.marks = committedMarks.map((m) => {...m}).toList();
+        priorSelection = c.selection;
+        return;
+      }
+      var start = 0;
+      var oldEnd = committed.length;
+      var newEnd = next.length;
+      final selection = priorSelection;
+      final selected = selection != null && selection.isValid &&
+          selection.end <= oldEnd ? selection : null;
+      final limit = selected?.start ?? oldEnd;
+      while (start < limit && start < newEnd &&
+          committed.codeUnitAt(start) == next.codeUnitAt(start)) {
+        start++;
+      }
+      while (splitsPair(committed, start) || splitsPair(next, start)) {
+        start--;
+      }
+      final floor = selected == null ? start :
+          (selected.end > start ? selected.end : start);
+      while (oldEnd > floor && newEnd > start &&
+          committed.codeUnitAt(oldEnd - 1) == next.codeUnitAt(newEnd - 1)) {
+        oldEnd--;
+        newEnd--;
+      }
+      if (splitsPair(committed, oldEnd) || splitsPair(next, newEnd)) {
+        oldEnd++;
+        newEnd++;
+      }
+      if (operation != null) {
+        start = operation.start;
+        oldEnd = operation.end;
+        newEnd = start + operation.length;
+      }
+      final delta = newEnd - oldEnd;
+      final reconciled = <Map<String, dynamic>>[];
+      for (final m in committedMarks) {
+        final a = m['a'] as int;
+        final b = m['b'] as int;
+        if (a < start) {
+          reconciled.add({...m, 'b': b < start ? b : start});
+        }
+        final link = LinkUtils.isLinkStyle(m['s'] as String);
+        if (operation == null && newEnd > start && a <= start &&
+            (link ? a < start && b > start : b >= start)) {
+          reconciled.add({...m, 'a': start, 'b': newEnd});
+        }
+        if (b > oldEnd) {
+          reconciled.add({...m, 'a': (a > oldEnd ? a : oldEnd) + delta,
+              'b': b + delta});
+        }
+      }
+      if (operation != null) {
+        for (final m in operation.marks) {
+          reconciled.add({...m, 'a': start + (m['a'] as int), 'b': start + (m['b'] as int)});
+        }
+      }
+      c.marks = reconciled;
+      c._mergeAdjacentMarks();
+      committedMarks = c.marks.map((m) => {...m}).toList();
+      priorSelection = c.selection;
+      // Preserve whole unchanged prefix and suffix paragraphs, including blanks.
+      // Within a changed run, the surviving first paragraph keeps its identity.
+      final before = committed.split('\n');
+      final after = next.split('\n');
+      var prefix = 0;
+      while (prefix < before.length && prefix < after.length &&
+          before[prefix] == after[prefix]) {
+        prefix++;
+      }
+      var suffix = 0;
+      while (suffix < before.length - prefix && suffix < after.length - prefix &&
+          before[before.length - 1 - suffix] == after[after.length - 1 - suffix]) {
+        suffix++;
+      }
+      final replacement = <String>[
+        for (var i = 0; i < after.length - prefix - suffix; i++)
+          if (i == 0 && before.length > prefix + suffix) paragraphIds[prefix] else uid(),
+      ];
+      paragraphIds = [
+        ...paragraphIds.take(prefix),
+        ...replacement,
+        ...paragraphIds.skip(before.length - suffix),
+      ];
+      committed = next;
+    }
+    c.addListener(trackParagraphs);
+    bool getComposing() => c.value.isComposingRangeValid && !c.value.composing.isCollapsed;
+
+    void replaceSelected(String text, List<Map<String, dynamic>> ranges) {
+      final sel = c.selection;
+      if (!sel.isValid || getComposing() ||
+          splitsPair(c.text, sel.start) || splitsPair(c.text, sel.end)) return;
+      final normalized = text.replaceAll(RegExp(r'\r\n?'), '\n');
+      final normalizedRanges = <Map<String, dynamic>>[];
+      for (final m in ranges) {
+        final a = m['a'] as int;
+        final b = m['b'] as int;
+        if (a < 0 || b > text.length || b <= a) continue;
+        final start = text.substring(0, a).replaceAll(RegExp(r'\r\n?'), '\n').length;
+        final end = text.substring(0, b).replaceAll(RegExp(r'\r\n?'), '\n').length;
+        if (start < end) normalizedRanges.add({...m, 'a': start, 'b': end});
+      }
+      explicit = (start: sel.start, end: sel.end, length: normalized.length, marks: normalizedRanges);
+      try {
+        c.value = TextEditingValue(
+          text: c.text.replaceRange(sel.start, sel.end, normalized),
+          selection: TextSelection.collapsed(offset: sel.start + normalized.length),
+        );
+      } finally {
+        explicit = null;
+      }
+    }
+
+    Future<void> copy({bool cut = false}) async {
+      if (getComposing()) return;
+      final content = c.extractSelection();
+      if (content.text.isEmpty) return;
+      RichClipboard.store(content.text, content.marks);
+      if (cut) replaceSelected('', const []);
+      await Native.writeClipboardRich(content.text,
+        html: RichClipboard.toHtml(content.text, content.marks));
+    }
+
+    Future<void> paste() async {
+      final value = c.value;
+      final clip = await Native.readClipboardRich();
+      if (!activeDialog || c.value != value || getComposing()) return;
+      var content = clip.text;
+      var ranges = RichClipboard.matchStored(content) ?? <Map<String, dynamic>>[];
+      if (ranges.isEmpty && (clip.html?.isNotEmpty ?? false)) {
+        final parsed = RichClipboard.parseHtml(clip.html!);
+        if (parsed.text.isNotEmpty) {
+          content = parsed.text;
+          ranges = parsed.marks;
+        }
+      }
+      if (content.isNotEmpty) replaceSelected(content, ranges);
+    }
+
+
+    var applied = false;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialog, update) => AlertDialog(
+          title: Text(lib.t('Continuous text editor', 'Сплошной редактор текста')),
+          content: SizedBox(
+            width: 720,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: (_, event) {
+                      if (event is! KeyDownEvent || !HardwareKeyboard.instance.isControlPressed ||
+                          HardwareKeyboard.instance.isAltPressed || HardwareKeyboard.instance.isShiftPressed) {
+                        return KeyEventResult.ignored;
+                      }
+                      if (event.physicalKey == PhysicalKeyboardKey.keyC) {
+                        unawaited(copy());
+                      } else if (event.physicalKey == PhysicalKeyboardKey.keyX) {
+                        unawaited(copy(cut: true));
+                      } else if (event.physicalKey == PhysicalKeyboardKey.keyV) {
+                        unawaited(paste());
+                      } else {
+                        return KeyEventResult.ignored;
+                      }
+                      return KeyEventResult.handled;
+                    },
+                    child: TextField(
+                    key: const ValueKey('continuous-document-field'),
+                    contextMenuBuilder: (_, editable) =>
+                        AdaptiveTextSelectionToolbar.buttonItems(
+                          anchors: editable.contextMenuAnchors,
+                          buttonItems: editable.contextMenuButtonItems.map((item) {
+                            final action = switch (item.type) {
+                              ContextMenuButtonType.copy => () => copy(),
+                              ContextMenuButtonType.cut => () => copy(cut: true),
+                              ContextMenuButtonType.paste => paste,
+                              _ => null,
+                            };
+                            return action == null ? item : ContextMenuButtonItem(
+                              type: item.type,
+                              onPressed: () {
+                                editable.hideToolbar();
+                                unawaited(action());
+                              },
+                            );
+                          }).toList(),
+                        ),
+                    controller: c,
+                    autofocus: true,
+                    keyboardType: TextInputType.multiline,
+                    minLines: 5,
+                    maxLines: 14,
+                    decoration: const InputDecoration(border: OutlineInputBorder()),
+                    ),
+                  ),
+                ),
+                if (!identical(note, targetNote) || jsonEncode(note.blocks) != baseline)
+                  Text(lib.t('The note changed. Copy your edits before closing.',
+                    'Заметка изменилась. Скопируйте правки перед закрытием.')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(lib.t('Cancel', 'Отмена')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (!mounted || !identical(note, targetNote) ||
+                    jsonEncode(note.blocks) != baseline) {
+                  update(() {});
+                  return;
+                }
+                // Refuse to save a partially composed IME candidate.
+                if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) {
+                  FocusScope.of(dialog).unfocus();
+                  return;
+                }
+                trackParagraphs();
+                if (c.text != initial || jsonEncode(committedMarks) != jsonEncode(marks)) {
+                  var position = 0;
+                  final lines = c.text.split('\n');
+                  final replaced = <Map<String, dynamic>>[];
+                  for (var i = 0; i < lines.length; i++) {
+                    final end = position + lines[i].length;
+                    replaced.add({'id': paragraphIds[i], 'type': 'text',
+                      'text': lines[i], 'marks': _sliceMarks(c.marks, position, end)});
+                    position = end + 1;
+                  }
+                  note.blocks = replaced;
+                  applied = true;
+                }
+                Navigator.pop(dialog);
+              },
+              child: Text(lib.t('Apply', 'Применить')),
+            ),
+          ],
+        ),
+      ),
+    );
+    await navigator.push(route);
+    activeDialog = false;
+    await route.completed;
+    c.removeListener(trackParagraphs);
+    c.dispose();
+    if (!mounted) return;
+    if (applied) {
+      _clearBlockRange();
+      restoreSnapshot(document());
+      recordChange();
+    }
+  }
+
   Map<ShortcutActivator, VoidCallback> _buildEditorShortcuts() {
     final map = <ShortcutActivator, VoidCallback>{
+      const PhysicalShortcutActivator(
+        LogicalKeyboardKey.keyF,
+        physicalKey: PhysicalKeyboardKey.keyF,
+        control: true,
+      ): _toggleFind,
       const PhysicalShortcutActivator(
         LogicalKeyboardKey.keyV,
         physicalKey: PhysicalKeyboardKey.keyV,
@@ -5130,13 +5646,45 @@ class NoteEditorState extends State<NoteEditor> {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < 700;
     final sections = SectionTree.compute(note.blocks);
+    final hits = _findHits;
+    _renderFindHits = {};
+    for (final hit in hits) {
+      (_renderFindHits[hit.block] ??= []).add(hit);
+    }
+    final findIndex = hits.isEmpty ? 0 : _findIndex.clamp(0, hits.length - 1);
+    final findHit = hits.isEmpty ? null : hits[findIndex];
+    // Searching can reveal a hidden match without changing stored fold state.
+    final hiddenIds = hits.isEmpty ? sections.hiddenIds : const <String>{};
     return CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
       child: Column(
         children: [
+          if (_findOpen && _canFind)
+            NoteFindBar(
+              russian: lib.ru,
+              count: hits.length,
+              index: findIndex,
+              onQuery: (value) {
+                setState(() { _findQuery = value; _findIndex = 0; });
+                _showFindHit();
+              },
+              onStep: (step) {
+                if (hits.isEmpty) return;
+                setState(() => _findIndex = (findIndex + step) % hits.length);
+                _showFindHit();
+              },
+              onReplace: _replaceFindHit,
+              onClose: _toggleFind,
+            ),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (_canFind)
+                IconButton(
+                  tooltip: lib.t('Find in note', 'Найти в заметке'),
+                  onPressed: _toggleFind,
+                  icon: const Icon(Icons.search),
+                ),
               if (_linkSuggestions.isNotEmpty)
                 Expanded(
                   child: SingleChildScrollView(
@@ -5214,6 +5762,13 @@ class NoteEditorState extends State<NoteEditor> {
                     ),
                   ),
                 ),
+              if (_continuousEligible)
+                IconButton(
+                  key: const ValueKey('continuous-document-mode'),
+                  tooltip: lib.t('Continuous text editor', 'Сплошной редактор текста'),
+                  onPressed: _openContinuousEditor,
+                  icon: const Icon(Icons.notes),
+                ),
               IconButton(
                 tooltip: lib.t('Undo', 'Отменить'),
                 onPressed: _history.length > 1 ? undo : null,
@@ -5284,12 +5839,14 @@ class NoteEditorState extends State<NoteEditor> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      TextField(
+                      ColoredBox(
+                        color: findHit?.block == -1 ? cs.tertiaryContainer : Colors.transparent,
+                        child: TextField(
                         key: _titleKey,
                         controller: title,
                         focusNode: titleFocus,
                         onTap: () => _preferredCaretX = -1,
-                        autofocus: note.title.isEmpty,
+                        autofocus: note.title.isEmpty && !_findOpen,
                         maxLines: null,
                         textInputAction: TextInputAction.next,
                         onSubmitted: (_) => focusFirstBlock(
@@ -5319,14 +5876,15 @@ class NoteEditorState extends State<NoteEditor> {
                       ),
                     ),
                   ),
+                  ),
                   SizedBox(height: phone ? 12 : 16),
                   for (int bi = 0; bi < note.blocks.length; bi++)
-                    if (!sections.hiddenIds.contains(note.blocks[bi]['id']))
+                    if (!hiddenIds.contains(note.blocks[bi]['id']))
                       () {
                         final b = note.blocks[bi];
                         final nextVisible = note.blocks
                             .skip(bi + 1)
-                            .where((x) => !sections.hiddenIds.contains(x['id']))
+                            .where((x) => !hiddenIds.contains(x['id']))
                             .firstOrNull;
                         final isListOrCheck =
                             b['type'] == 'check' || b['list'] != null;
@@ -5446,7 +6004,7 @@ class NoteEditorState extends State<NoteEditor> {
                       final last = note.blocks.lastOrNull;
                       if (last == null ||
                           last['type'] != 'text' ||
-                          sections.hiddenIds.contains(last['id'])) {
+                          hiddenIds.contains(last['id'])) {
                         add('text');
                       } else {
                         focus(last['id']).requestFocus();
@@ -5488,6 +6046,10 @@ class NoteEditorState extends State<NoteEditor> {
                       onPressed: _copyBlockRange,
                       icon: const Icon(AppIcons.copy, size: 18),
                       label: Text(lib.t('Copy selection', 'Скопировать выделенное')),
+                    ),
+                    TextButton(
+                      onPressed: _cutBlockRange,
+                      child: Text(lib.t('Cut', 'Вырезать')),
                     ),
                   ],
                   IconButton(
@@ -5827,6 +6389,12 @@ class NoteEditorState extends State<NoteEditor> {
       case 'text':
       case 'check':
         final c = controller(b);
+        final blockIndex = note.blocks.indexOf(b);
+        c.findHighlights = [
+          for (final hit in _renderFindHits[blockIndex] ?? const <NoteFindHit>[])
+            if (hit.row == null)
+              (start: hit.start, end: hit.end),
+        ];
         final isQuote = b['quote'] == true;
         final isRtl = b['dir'] == 'rtl';
         final isListOrCheck = b['type'] == 'check' || b['list'] != null;
@@ -6204,8 +6772,14 @@ class NoteEditorState extends State<NoteEditor> {
       case 'link':
         return _buildLinkPreviewCard(b, cs);
       case 'table':
+        final index = note.blocks.indexOf(b);
+        final hits = _renderFindHits[index] ?? const <NoteFindHit>[];
         return TableBlockWidget(
-          key: ValueKey('tbl-widget-${b['id']}'),
+          key: _findTableKeys.putIfAbsent(b['id'] as String, () => GlobalKey<TableBlockWidgetState>()),
+          findCells: {
+            for (final m in hits)
+              if (m.block == index && m.row != null) (m.row!, m.col!),
+          },
           block: b,
           lib: lib,
           restoreVersion: _restoreVersion,
@@ -6419,6 +6993,22 @@ class NoteEditorState extends State<NoteEditor> {
                 ],
               ),
             ),
+          );
+        }
+        if (!note.locked &&
+            !note.purged &&
+            (Platform.isWindows || Platform.isAndroid) &&
+            name.toLowerCase().endsWith('.pdf')) {
+          return PdfAttachmentPreview(
+            key: ValueKey((note.id, b['id'], cacheHint)),
+            name: name,
+            translate: lib.t,
+            loadData: () async {
+              if (rawData.isNotEmpty) return rawData;
+              final path = b['relPath'] as String?;
+              if (path == null) return '';
+              return await lib.attachments.readBase64(path) ?? '';
+            },
           );
         }
         final bytes = ImageByteCache.bytesFor(rawData, idHint: cacheHint);

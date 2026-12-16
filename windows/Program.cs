@@ -492,6 +492,10 @@ internal sealed class FlutterWindow : Form
                 var a = json.RootElement.GetProperty("args");
                 switch (method)
                 {
+                    case "renderPdfPage":
+                        value = await PdfPreview.Render(a.GetProperty("data").GetString()!,
+                            a.GetProperty("index").GetInt32(), a.GetProperty("maxEdge").GetInt32());
+                        break;
                     case "pick":
                         using (var dialog = new OpenFileDialog { Title = "Add a file", CheckFileExists = true })
                         {
