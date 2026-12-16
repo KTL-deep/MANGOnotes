@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:folio/platform.dart';
 import 'package:folio/ui/icons.dart';
@@ -133,12 +134,26 @@ void main() {
       same(original),
     );
     expect(scroll.offset, 240);
+    // Key events go to the focused control. Do not rely on Windows-only
+    // workspace autofocus when this widget suite runs on another host.
+    final exitFocus = Focus.of(tester.element(find.text('Выйти из фокуса')));
+    exitFocus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(exitFocus.hasPrimaryFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(_k('focus-rail'), findsOneWidget);
     expect(_k('focus-library'), findsNothing);
     expect(_k('focus-inspector'), findsOneWidget);
     expect(scroll.offset, 240);
+    final enterIcon = find.descendant(
+      of: toggle,
+      matching: find.byIcon(Icons.center_focus_strong_outlined),
+    );
+    final enterFocus = Focus.of(tester.element(enterIcon));
+    enterFocus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(enterFocus.hasPrimaryFocus, isTrue);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.f11);
@@ -350,6 +365,19 @@ void main() {
   ) async {
     final calls = <Map<String, dynamic>>[];
     final messenger = tester.binding.defaultBinaryMessenger;
+    final clipboardWrites = <String>[];
+    if (!Platform.isWindows) {
+      // Android and other non-Windows hosts use Flutter's plain clipboard.
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboardWrites.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+    }
     messenger.setMockDecodedMessageHandler(Native.channel, (data) async {
       final call = jsonDecode(data!) as Map<String, dynamic>;
       calls.add(call);
@@ -371,11 +399,17 @@ void main() {
     await _tap(tester, _k('note-more-menu'));
     await _tap(tester, _k('note-share-action'));
     await _tap(tester, _k('export-fmt-clipboard'));
-    final clipboard = calls.singleWhere(
-      (c) => c['method'] == 'writeClipboardRich',
-    );
-    expect(clipboard['args']['text'], contains('Проверка'));
-    expect(clipboard['args']['html'], contains('Проверка'));
+    if (Platform.isWindows) {
+      final clipboard = calls.singleWhere(
+        (c) => c['method'] == 'writeClipboardRich',
+      );
+      expect(clipboard['args']['text'], contains('Проверка'));
+      expect(clipboard['args']['html'], contains('Проверка'));
+    } else {
+      expect(clipboardWrites.single, contains('Проверка'));
+      expect(calls.where((c) => c['method'] == 'writeClipboardRich'), isEmpty);
+    }
+    expect(calls.where((c) => c['method'] == 'export'), hasLength(1));
   });
 
   testWidgets(
