@@ -40,6 +40,9 @@ const String kAppVersion = String.fromEnvironment(
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 128
+    ..maximumSizeBytes = 32 * 1024 * 1024;
   final captureIndex = args.indexOf('--screenshot');
   final dataIndex = args.indexOf('--data-dir');
   final noteIndex = args.indexOf('--note');
@@ -793,6 +796,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           }
           selected = n;
         });
+        lib.ensureNoteAttachmentsLoaded(n);
         return;
       }
     }
@@ -804,6 +808,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _lastClickedNoteId = n.id;
         selected = n;
       });
+      lib.ensureNoteAttachmentsLoaded(n);
       return;
     }
     _selectNoteSingle(n, phone: phone);
@@ -883,6 +888,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         : (idx + delta).clamp(0, visible.length - 1);
     final next = visible[nextIdx];
     lib.markOpened(next);
+    lib.ensureNoteAttachmentsLoaded(next);
     setState(() {
       selected = next;
       _lastClickedNoteId = next.id;
@@ -4153,22 +4159,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
-    final preview = n.previewText;
+    final preview = n.locked ? '' : n.cardPreview;
     final isMultiSelected = selectedIds.contains(n.id);
-    final image = n.locked
-        ? null
-        : n.blocks
-              .where(
-                (b) =>
-                    b['type'] == 'file' &&
-                    b['data'] is String &&
-                    (b['data'] as String).isNotEmpty &&
-                    RegExp(
-                      r'\.(png|jpe?g|gif|webp)$',
-                      caseSensitive: false,
-                    ).hasMatch(b['name'] ?? ''),
-              )
-              .firstOrNull;
+    final image = n.listImage;
+    ImageProvider? thumbnail;
+    if (image != null) {
+      final relPath = image['relPath'];
+      if (relPath is String) {
+        try {
+          thumbnail = FileImage(lib.attachments.fileFor(relPath));
+        } on FormatException {
+          // A malformed path is not a local thumbnail.
+        }
+      }
+      final data = image['data'];
+      if (thumbnail == null && data is String && data.isNotEmpty) {
+        thumbnail = ImageByteCache.providerFor(data, idHint:
+          (image['sha256'] ?? image['attachmentId'] ?? image['id'])?.toString());
+      }
+    }
+    final thumbnailPixels = (54 * MediaQuery.devicePixelRatioOf(context))
+        .ceil().clamp(54, 216).toInt();
     final card = GestureDetector(
       onSecondaryTapDown: Platform.isWindows
           ? (_) => _toggleNoteMultiSelection(n)
@@ -4302,19 +4313,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                if (image != null)
+                if (thumbnail != null)
                   Padding(
                     padding: const EdgeInsets.only(left: 12),
                     child: ClipRRect(
                       borderRadius: AppRadii.brSm,
                       child: Image(
-                        image: ImageByteCache.providerFor(
-                          image['data'] as String,
-                          idHint: (image['sha256'] ??
-                                  image['attachmentId'] ??
-                                  image['id'])
-                              ?.toString(),
-                        ),
+                        image: ResizeImage(thumbnail, width: thumbnailPixels,
+                            height: thumbnailPixels, policy: ResizeImagePolicy.fit),
                         gaplessPlayback: true,
                         width: 54,
                         height: 54,
@@ -5695,6 +5701,58 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ),
                   ],
+                  if (Uri.tryParse(Library.normalizeWebDavEndpoint(
+                        url.text, user.text,
+                      ))?.pathSegments.lastOrNull == 'sync.folio')
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        key: const ValueKey('webdav-v2-prepare'),
+                        onPressed: lib.syncing ? null : () async {
+                          final resolved = Uri.tryParse(
+                            Library.normalizeWebDavEndpoint(url.text, user.text),
+                          );
+                          if (resolved == null ||
+                              resolved.scheme != 'https' ||
+                              resolved.pathSegments.lastOrNull != 'sync.folio') {
+                            return;
+                          }
+                          final approved = await showDialog<bool>(
+                            context: context,
+                            builder: (context) => AlertDialog(
+                              title: Text(lib.t(
+                                'Switch to incremental sync?',
+                                'Перейти на обмен изменениями?',
+                              )),
+                              content: Text(lib.t(
+                                'First finish syncing all devices and create a backup. This creates a separate sync-v2.folio and imports the current sync.folio without writing to it. Update every device and use the new address on each one. Changes written to the old address after migration will not sync to the new one.',
+                                'Сначала синхронизируйте все устройства и сделайте резервную копию. Будет создан отдельный sync-v2.folio, а текущий sync.folio будет только прочитан. Обновите все устройства и укажите новый адрес на каждом. Поздние правки по старому адресу не попадут в новый.',
+                              )),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context, false),
+                                  child: Text(lib.t('Cancel', 'Отмена')),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(context, true),
+                                  child: Text(lib.t('Prepare address', 'Подготовить адрес')),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (approved != true || !context.mounted) return;
+                          url.text = resolved.replace(pathSegments: [
+                            ...resolved.pathSegments.take(resolved.pathSegments.length - 1),
+                            'sync-v2.folio',
+                          ]).toString();
+                          update(() {});
+                        },
+                        child: Text(lib.t(
+                          'Prepare incremental sync address',
+                          'Подготовить адрес обмена изменениями',
+                        )),
+                      ),
+                    ),
                   const SizedBox(height: 12),
                   Row(
                     children: [

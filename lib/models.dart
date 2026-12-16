@@ -82,7 +82,71 @@ class Note {
   int created, updated;
   int? openedAt;
   int? deleted;
-  List<Map<String, dynamic>> blocks;
+  late List<Map<String, dynamic>> _blocks;
+  String? _lazyBlocks;
+  String? _lazyTitle;
+  String? _lazyPreview;
+  String? _initialTitle;
+  String? _initialTags;
+  Set<String>? _lazyTags;
+  Map<String, dynamic>? _lazyImage;
+
+  bool get isBodyDeferred => _lazyBlocks != null;
+
+  static List<Map<String, dynamic>> _decodeBlocks(String wire) =>
+      (jsonDecode(wire) as List).cast<Map<String, dynamic>>();
+
+  /// For predicates and serialization only. Don't edit this snapshot.
+  List<Map<String, dynamic>> get readBlocks =>
+      _lazyBlocks == null ? _blocks : _decodeBlocks(_lazyBlocks!);
+
+  List<Map<String, dynamic>> get blocks {
+    final wire = _lazyBlocks;
+    if (wire != null) blocks = _decodeBlocks(wire);
+    return _blocks;
+  }
+
+  set blocks(List<Map<String, dynamic>> value) {
+    _lazyBlocks = _lazyTitle = _lazyPreview = _initialTitle = _initialTags = null;
+    _lazyTags = null;
+    _lazyImage = null;
+    _blocks = value;
+  }
+
+  static final _imageName = RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false);
+
+  Map<String, dynamic>? get listImage => locked ? null :
+      isBodyDeferred ? _lazyImage : _firstImage(_blocks);
+
+  static Map<String, dynamic>? _firstImage(List<Map<String, dynamic>> blocks) {
+    for (final b in blocks) {
+      if (b['type'] == 'file' && (b['relPath'] is String ||
+          (b['data'] is String && (b['data'] as String).isNotEmpty)) &&
+          _imageName.hasMatch(b['name']?.toString() ?? '')) {
+        return Map.unmodifiable(b);
+      }
+    }
+    return null;
+  }
+
+  /// Materialize mutable editor maps only when requested. Keep the existing wire format.
+  static Note fromStorage(String payload) {
+    final note = Note.from(jsonDecode(payload));
+    if (payload.length < 8192 || note.locked || note.purged) return note;
+    note._lazyTitle = note.effectiveTitle;
+    note._lazyPreview = note.cardPreview;
+    note._lazyTags = note.tagSet;
+    note._lazyImage = _firstImage(note._blocks);
+    note._initialTitle = note.title;
+    note._initialTags = note.tags;
+    note._lazyBlocks = jsonEncode(note._blocks);
+    note._blocks = [];
+    return note;
+  }
+
+  bool get _hasLazyMetadata => isBodyDeferred &&
+      title == _initialTitle && tags == _initialTags;
+
 
   Note({
     required this.id,
@@ -101,7 +165,7 @@ class Note {
     List<Map<String, dynamic>>? blocks,
   }) : created = created ?? DateTime.now().millisecondsSinceEpoch,
        updated = updated ?? DateTime.now().millisecondsSinceEpoch,
-       blocks =
+       _blocks =
            blocks ??
            [
              {'id': uid(), 'type': 'text', 'text': '', 'marks': <dynamic>[]},
@@ -159,14 +223,15 @@ class Note {
     'updated': updated,
     if (openedAt != null) 'openedAt': openedAt,
     'deleted': deleted,
-    'blocks': locked ? [] : blocks,
+    'blocks': locked ? [] : readBlocks,
   };
 
   /// Explicit title if present, otherwise automatically derived from the first non-empty line.
   String get effectiveTitle {
     final trimmed = title.trim();
     if (trimmed.isNotEmpty) return trimmed;
-    for (final b in blocks) {
+    if (_hasLazyMetadata) return _lazyTitle!;
+    for (final b in readBlocks) {
       if (b['type'] == 'text' || b['type'] == 'check') {
         final raw = (b['text'] as String? ?? '').trim();
         if (raw.isNotEmpty) {
@@ -188,7 +253,7 @@ class Note {
   String get plain => [
     title,
     tags,
-    ...blocks.map(
+    ...readBlocks.map(
       (b) => switch (b['type']) {
         'table' => (b['cells'] as List).expand((r) => r as List).join(' '),
         'file' => b['name'] ?? '',
@@ -208,7 +273,13 @@ class Note {
     return text.replaceAll(RegExp(r'\s+'), ' ');
   }
 
+  String get cardPreview {
+    if (_hasLazyMetadata) return _lazyPreview!;
+    return String.fromCharCodes(previewText.runes.take(240));
+  }
+
   Set<String> get tagSet {
+    if (_hasLazyMetadata) return Set.of(_lazyTags!);
     final result = TagUtils.extract('$tags $plain');
     // Also recognize bare tag tokens stored explicitly in the `tags` metadata field
     // (e.g., legacy or imported notes where `#` was omitted).

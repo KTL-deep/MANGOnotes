@@ -14,6 +14,7 @@ class TableBlockWidget extends StatefulWidget {
   final int restoreVersion;
   final VoidCallback onChanged;
   final VoidCallback onConvertToText;
+  final Set<(int, int)> findCells;
 
   const TableBlockWidget({
     super.key,
@@ -22,6 +23,7 @@ class TableBlockWidget extends StatefulWidget {
     required this.restoreVersion,
     required this.onChanged,
     required this.onConvertToText,
+    this.findCells = const {},
   });
 
   @override
@@ -918,6 +920,15 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     );
   }
 
+  final _findCellKeys = <(int, int), GlobalKey>{};
+
+  void revealFindCell(int row, int col) {
+    final context = _findCellKeys[(row, col)]?.currentContext;
+    if (context == null) return;
+    Scrollable.ensureVisible(context, alignment: .35,
+        duration: const Duration(milliseconds: 150));
+  }
+
   Widget _buildCell(int r, int c, ColorScheme cs) {
     final selected = isCellSelected(r, c);
     final isAnchor = r == anchorRow && c == anchorCol;
@@ -929,6 +940,9 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     };
     final ctrl = _ctrlFor(r, c);
     return GestureDetector(
+      key: widget.findCells.contains((r, c))
+          ? _findCellKeys.putIfAbsent((r, c), () => GlobalKey())
+          : null,
       behavior: HitTestBehavior.translucent,
       onTapDown: (_) {
         final shift = HardwareKeyboard.instance.isShiftPressed;
@@ -947,7 +961,9 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          color: selected
+          color: widget.findCells.contains((r, c))
+              ? cs.tertiaryContainer
+              : selected
               ? cs.primary.withValues(alpha: isAnchor ? .12 : .18)
               : null,
           border: isAnchor

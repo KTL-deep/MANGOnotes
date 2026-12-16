@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -90,11 +91,15 @@ class NoteDatabase {
     return '$op (rc=$rc, ext=$ext: $msg)$sqlHint';
   }
 
-  Future<void> open(String directory) async {
+  bool _searchOnly = false;
+  bool get _native => Platform.isWindows || (_searchOnly && Platform.isLinux);
+
+  Future<void> open(String directory, {bool searchOnly = false}) async {
+    _searchOnly = searchOnly;
     _directory = directory;
-    await Directory(directory).create(recursive: true);
-    if (Platform.isWindows) {
-      _lib = DynamicLibrary.open('winsqlite3.dll');
+    if (!searchOnly) await Directory(directory).create(recursive: true);
+    if (_native) {
+      _lib = DynamicLibrary.open(Platform.isWindows ? 'winsqlite3.dll' : 'libsqlite3.so.0');
       _exec = _lib.lookupFunction<_ExecN, _ExecD>('sqlite3_exec');
       _prepare = _lib.lookupFunction<_PrepareN, _PrepareD>(
         'sqlite3_prepare_v2',
@@ -104,7 +109,7 @@ class NoteDatabase {
       _extErr = _lib.lookupFunction<_StepN, _StepD>('sqlite3_extended_errcode');
       _text = _lib.lookupFunction<_TextN, _TextD>('sqlite3_column_text');
       _errmsg = _lib.lookupFunction<_ErrmsgN, _ErrmsgD>('sqlite3_errmsg');
-      final path = dbFilePath.toNativeUtf8();
+      final path = (searchOnly ? ":memory:" : dbFilePath).toNativeUtf8();
       final out = calloc<Pointer<Void>>();
       final result = _lib.lookupFunction<_OpenN, _OpenD>('sqlite3_open')(
         path,
@@ -117,7 +122,11 @@ class NoteDatabase {
         throw StateError(_describeError('Cannot open the local note database', result));
       }
     } else {
-      await Native.call('dbOpen');
+      await Native.call(searchOnly ? 'searchDbOpen' : 'dbOpen');
+    }
+    if (searchOnly) {
+      await execute('PRAGMA temp_store=MEMORY');
+      return;
     }
     await execute('PRAGMA busy_timeout=5000');
     await _configureJournalMode();
@@ -153,8 +162,8 @@ class NoteDatabase {
   }
 
   Future<void> execute(String sql) async {
-    if (!Platform.isWindows) {
-      await Native.call('dbExec', {'sql': sql});
+    if (!_native) {
+      await Native.call(_searchOnly ? 'searchDbExec' : 'dbExec', {'sql': sql});
       return;
     }
     final ptr = sql.toNativeUtf8();
@@ -169,8 +178,8 @@ class NoteDatabase {
   }
 
   Future<List<String>> query(String sql) async {
-    if (!Platform.isWindows) {
-      return List<String>.from(await Native.call('dbQuery', {'sql': sql}));
+    if (!_native) {
+      return List<String>.from(await Native.call(_searchOnly ? 'searchDbQuery' : 'dbQuery', {'sql': sql}));
     }
     final ptr = sql.toNativeUtf8();
     final out = calloc<Pointer<Void>>();
@@ -216,9 +225,11 @@ class NoteDatabase {
   }
 
   void close() {
-    if (Platform.isWindows && _db != nullptr) {
+    if (_native && _db != nullptr) {
       _lib.lookupFunction<_StepN, _StepD>('sqlite3_close')(_db);
       _db = nullptr;
+    } else if (_searchOnly && Platform.isAndroid) {
+      unawaited(Native.call('searchDbClose').then<void>((_) {}, onError: (Object _) {}));
     }
   }
 }

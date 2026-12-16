@@ -36,10 +36,11 @@ android {
     }
     defaultConfig {
         applicationId = "studio.folio.app"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 22
-        versionName = "1.4.2"
+        versionCode = 23
+        versionName = "1.5.0"
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -61,6 +62,11 @@ android {
             }
         }
     }
+}
+
+dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 flutter { source = "../.." }

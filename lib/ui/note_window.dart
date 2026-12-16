@@ -36,6 +36,8 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Native.channel.setMessageHandler(_handleHostMessage);
+    final initialNote = note;
+    if (initialNote != null) lib.ensureNoteAttachmentsLoaded(initialNote);
     _syncTitle();
   }
 

@@ -26,11 +26,23 @@ public class MainActivity extends FlutterActivity {
   public static final String ACTION_QUICK_NOTE = "studio.folio.app.ACTION_QUICK_NOTE";
 
   SQLiteDatabase db;
+  SQLiteDatabase searchDb;
   BasicMessageChannel<String> nativeChannel;
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   JSONObject pendingHostEvent;
   final Handler handler = new Handler(Looper.getMainLooper());
+
+  final java.util.concurrent.ThreadPoolExecutor pdfPreviews =
+      new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+          java.util.concurrent.TimeUnit.MILLISECONDS,
+          new java.util.concurrent.ArrayBlockingQueue<>(4));
+
+  @Override
+  protected void onDestroy() {
+    pdfPreviews.shutdown();
+    super.onDestroy();
+  }
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -88,6 +100,19 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "renderPdfPage": {
+            final String payload = a.getString("data");
+            final int index = a.getInt("index"), edge = a.getInt("maxEdge");
+            pdfPreviews.execute(() -> {
+              try {
+                JSONObject rendered = PdfPreview.render(getCacheDir(), payload, index, edge);
+                handler.post(() -> ok(reply, rendered));
+              } catch (Exception e) {
+                handler.post(() -> fail(reply, e));
+              }
+            });
+            break;
+          }
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;
           case "consumePendingIntent": {
             JSONObject ev = pendingHostEvent;
@@ -95,6 +120,10 @@ public class MainActivity extends FlutterActivity {
             ok(reply, ev == null ? JSONObject.NULL : ev);
             break;
           }
+          case "searchDbOpen": if (searchDb != null) searchDb.close(); searchDb = SQLiteDatabase.create(null); ok(reply, true); break;
+          case "searchDbClose": if (searchDb != null) { searchDb.close(); searchDb = null; } ok(reply, true); break;
+          case "searchDbExec": { String sql = a.getString("sql"); if (sql.startsWith("PRAGMA")) { try (Cursor c = searchDb.rawQuery(sql, null)) { c.moveToFirst(); } } else searchDb.execSQL(sql); ok(reply, true); break; }
+          case "searchDbQuery": { JSONArray rows = new JSONArray(); try (Cursor c = searchDb.rawQuery(a.getString("sql"), null)) { while (c.moveToNext()) rows.put(c.getString(0)); } ok(reply, rows); break; }
           case "dbOpen": db = SQLiteDatabase.openOrCreateDatabase(new File(getFilesDir(), "folio.sqlite"), null); ok(reply, true); break;
           case "dbExec": { String sql = a.getString("sql"); if (sql.toUpperCase().startsWith("PRAGMA")) { try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); } } else db.execSQL(sql); ok(reply, true); break; }
           case "dbQuery": { JSONArray rows = new JSONArray(); try (Cursor c = db.rawQuery(a.getString("sql"), null)) { while (c.moveToNext()) rows.put(c.isNull(0) ? "" : c.getString(0)); } ok(reply, rows); break; }
