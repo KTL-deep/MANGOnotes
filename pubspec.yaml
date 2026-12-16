@@ -19,3 +19,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/pdf_fonts/
+    - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png

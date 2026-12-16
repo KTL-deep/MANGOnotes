@@ -36,6 +36,8 @@ Copy-IfChanged "$engine\windows-x64\icudtl.dat" "$out\data"
 Copy-IfChanged "$sdk\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf" "$assets\fonts"
 New-Item -ItemType Directory -Force "$assets\assets\pdf_fonts" | Out-Null
 Copy-Item "$PSScriptRoot\assets\pdf_fonts\*" "$assets\assets\pdf_fonts" -Recurse -Force
+New-Item -ItemType Directory -Force "$assets\android\app\src\main\res\mipmap-xxxhdpi" | Out-Null
+Copy-Item "$PSScriptRoot\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$assets\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" -Force
 [IO.File]::WriteAllText("$assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
 [IO.File]::WriteAllBytes("$assets\AssetManifest.bin", [byte[]](13,0))
 Write-Output "Built native Flutter application: $out\MANGOnotes.exe"

@@ -1,0 +1,246 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:folio/editor.dart';
+import 'package:folio/editor/table_block.dart';
+import 'package:folio/library.dart';
+import 'package:folio/models.dart';
+import 'package:folio/ui/theme.dart';
+
+Map<String, dynamic> paragraph(
+  String id,
+  String text, {
+  bool heading = false,
+}) => {
+  'id': id,
+  'type': 'text',
+  'text': text,
+  'marks': [
+    if (heading) {'a': 0, 'b': text.length, 's': 'heading'},
+  ],
+};
+
+Future<NoteEditorState> openEditor(
+  WidgetTester tester,
+  Note note, {
+  required Size size,
+  bool dark = false,
+  bool inlineTags = true,
+  double scale = 1,
+  double inset = 0,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  tester.view.viewInsets = FakeViewPadding(bottom: inset);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetViewInsets);
+  final lib = Library()
+    ..language = 'ru'
+    ..autoCorrect = false;
+  addTearDown(lib.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: FolioTheme.build(dark: dark, accentId: 'amber'),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: NoteEditor(
+          note: note,
+          lib: lib,
+          changed: () {},
+          showInlineTags: inlineTags,
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return tester.state<NoteEditorState>(find.byType(NoteEditor));
+}
+
+void main() {
+  testWidgets(
+    'Desktop Focus centers the document and preserves selection on quick format',
+    (tester) async {
+      final note = Note(
+        id: 'desktop',
+        title: 'Идеи для проекта',
+        blocks: [
+          paragraph('a', 'Основные направления', heading: true),
+          paragraph('b', 'Решение'),
+        ],
+      );
+      final editor = await openEditor(
+        tester,
+        note,
+        size: const Size(1400, 900),
+        inlineTags: false,
+      );
+      final shelf = find.byKey(const ValueKey('editor-toolbar'));
+      final title = find.byWidgetPredicate(
+        (w) => w is TextField && w.controller == editor.title,
+      );
+      expect(
+        tester.getBottomLeft(shelf).dy,
+        lessThan(tester.getTopLeft(title).dy),
+      );
+      expect(tester.getCenter(title).dx, closeTo(700, 1));
+      expect(tester.getSize(title).width, lessThanOrEqualTo(820));
+      expect(find.byKey(const ValueKey('focus-heading-a')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor-tags-bar')), findsNothing);
+      final body = editor.controller(note.blocks.last);
+      editor.focus('b').requestFocus();
+      await tester.pump();
+      body.selection = const TextSelection(baseOffset: 0, extentOffset: 4);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('focus-bold')));
+      await tester.pumpAndSettle();
+      expect(body.marks, [
+        {'a': 0, 'b': 4, 's': 'bold'},
+      ]);
+      expect(editor.focus('b').hasFocus, isTrue);
+      expect(
+        body.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 4),
+      );
+      editor.addTag('Проект, #проект');
+      await tester.pump();
+      expect(note.tags, '#проект');
+      editor.removeTag('Проект');
+      await tester.pump();
+      expect(note.tags, isEmpty);
+      editor.undo();
+      await tester.pumpAndSettle();
+      expect(note.tags, '#проект');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Graphite mobile shelf stays above the keyboard and overflow retains tools',
+    (tester) async {
+      final note = Note(
+        id: 'phone',
+        title: 'Идеи',
+        blocks: [paragraph('a', 'Текст')],
+      );
+      await openEditor(
+        tester,
+        note,
+        size: const Size(320, 640),
+        dark: true,
+        inset: 274,
+        scale: 1.15,
+      );
+      final shelf = find.byKey(const ValueKey('editor-toolbar'));
+      expect(tester.getBottomLeft(shelf).dy, lessThanOrEqualTo(640 - 274));
+      expect(tester.getTopLeft(shelf).dy, greaterThan(240));
+      expect(find.byKey(const ValueKey('editor-tags-bar')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('focus-format')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('format-panel')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Закрыть форматирование'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
+      await tester.pumpAndSettle();
+      for (final id in [
+        'focus-table',
+        'focus-draw',
+        'focus-find',
+        'focus-undo',
+        'focus-redo',
+        'continuous-document-mode',
+      ]) {
+        expect(find.byKey(ValueKey(id)), findsOneWidget);
+      }
+      await tester.ensureVisible(find.byKey(const ValueKey('focus-find')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('focus-find')));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Закрыть поиск'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Table controls remain usable after the document scrolls to a new task',
+    (tester) async {
+      final originalTable = <String, dynamic>{
+        'id': 'existing-table',
+        'type': 'table',
+        'cells': [
+          ['A', 'B'],
+          ['C', 'D'],
+        ],
+      };
+      final note = Note(
+        id: 'table-scroll',
+        title: 'План',
+        blocks: [
+          paragraph('a', 'Раздел', heading: true),
+          originalTable,
+          for (var i = 0; i < 20; i++) paragraph('text-$i', 'Абзац $i'),
+        ],
+      );
+      final editor = await openEditor(tester, note, size: const Size(782, 400));
+      editor.add('check');
+      await tester.pumpAndSettle();
+      editor.add('table');
+      await tester.pumpAndSettle();
+
+      final existing = find.byWidgetPredicate(
+        (w) => w is TableBlockWidget && w.block['id'] == 'existing-table',
+      );
+      final row = find.descendant(of: existing, matching: find.text('Строка'));
+      final column = find.descendant(
+        of: existing,
+        matching: find.text('Столбец'),
+      );
+      expect(row.hitTestable(), findsNothing);
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(originalTable['cells'], hasLength(3));
+
+      await tester.ensureVisible(column);
+      await tester.pumpAndSettle();
+      await tester.tap(column);
+      await tester.pumpAndSettle();
+      expect(originalTable['cells'], everyElement(hasLength(3)));
+      expect(note.blocks.last['cells'], hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Outline jumps preserve unrelated folds and locked notes reject tag edits',
+    (tester) async {
+      final note = Note(
+        id: 'outline',
+        title: 'Проект',
+        blocks: [
+          paragraph('one', 'Первая', heading: true)..['collapsed'] = true,
+          paragraph('child1', 'А'),
+          paragraph('two', 'Вторая', heading: true)..['collapsed'] = true,
+          paragraph('child2', 'Б'),
+        ],
+      );
+      final editor = await openEditor(tester, note, size: const Size(964, 720));
+      editor.focusSection('child2');
+      await tester.pumpAndSettle();
+      expect(note.blocks.first['collapsed'], isTrue);
+      expect(note.blocks[2]['collapsed'], isFalse);
+      expect(editor.focus('child2').hasFocus, isTrue);
+      note.locked = true;
+      editor.addTag('#тест');
+      expect(note.tags, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

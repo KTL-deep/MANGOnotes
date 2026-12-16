@@ -44,10 +44,10 @@ class FolioTheme {
       id: 'amber',
       en: 'Amber',
       ru: 'Янтарь',
-      seed: Color(0xffe6ac00),
-      lightPrimary: Color(0xffc79600),
-      darkPrimary: Color(0xffffd60a),
-      darkOnPrimary: Color(0xff30240c),
+      seed: Color(0xffffb51b),
+      lightPrimary: Color(0xffffbc33),
+      darkPrimary: Color(0xffffb90e),
+      darkOnPrimary: Color(0xff231b09),
     ),
     AccentOption(
       id: 'blue',
@@ -101,47 +101,51 @@ class FolioTheme {
 
   static ThemeData build({required bool dark, required String accentId}) {
     final accent = resolveAccent(accentId);
-    final surface = dark ? const Color(0xff18181b) : const Color(0xffffffff);
+    final surface = dark ? const Color(0xff1f2022) : const Color(0xffffffff);
     final surfaceLowest = dark
-        ? const Color(0xff111113)
+        ? const Color(0xff17181a)
         : const Color(0xffffffff);
-    final surfaceLow = dark
-        ? const Color(0xff141417)
-        : const Color(0xfff5f5f7);
-    final surfaceMid = dark
-        ? const Color(0xff242428)
-        : const Color(0xffececf0);
+    final surfaceLow = dark ? const Color(0xff191a1c) : const Color(0xfffbfaf8);
+    final surfaceMid = dark ? const Color(0xff2c2d30) : const Color(0xfff2f1ef);
     final surfaceHigh = dark
-        ? const Color(0xff1e1e22)
+        ? const Color(0xff27282b)
         : const Color(0xffffffff);
     final surfaceHighest = dark
-        ? const Color(0xff2c2c32)
-        : const Color(0xffe4e4ea);
+        ? const Color(0xff393a35)
+        : const Color(0xffe7e9e1);
 
     // Override ALL surfaceContainer tiers and disable surfaceTint so accent
     // seeds (like Amber) never tint dialogs, settings panels, or menus yellow.
-    final cs = ColorScheme.fromSeed(
-      seedColor: accent.seed,
-      brightness: dark ? Brightness.dark : Brightness.light,
-    ).copyWith(
-      primary: dark ? accent.darkPrimary : accent.lightPrimary,
-      onPrimary: dark ? accent.darkOnPrimary : Colors.white,
-      surface: surface,
-      surfaceContainerLowest: surfaceLowest,
-      surfaceContainerLow: surfaceLow,
-      surfaceContainer: surfaceMid,
-      surfaceContainerHigh: surfaceHigh,
-      surfaceContainerHighest: surfaceHighest,
-      surfaceTint: Colors.transparent,
-      outlineVariant: dark
-          ? const Color(0xff34343a)
-          : const Color(0xffdcdce2),
-      onSurface: dark ? const Color(0xfff5f5f7) : const Color(0xff18181b),
-      onSurfaceVariant: dark
-          ? const Color(0xff9a9aa2)
-          : const Color(0xff6b6b72),
-    );
+    final cs =
+        ColorScheme.fromSeed(
+          seedColor: accent.seed,
+          brightness: dark ? Brightness.dark : Brightness.light,
+        ).copyWith(
+          primary: dark ? accent.darkPrimary : accent.lightPrimary,
+          onPrimary: dark || accent.id == 'amber'
+              ? accent.darkOnPrimary
+              : Colors.white,
+          surface: surface,
+          surfaceContainerLowest: surfaceLowest,
+          surfaceContainerLow: surfaceLow,
+          surfaceContainer: surfaceMid,
+          surfaceContainerHigh: surfaceHigh,
+          surfaceContainerHighest: surfaceHighest,
+          surfaceTint: Colors.transparent,
+          outlineVariant: dark
+              ? const Color(0xff414245)
+              : const Color(0xffdededb),
+          onSurface: dark ? const Color(0xfff6f3eb) : const Color(0xff1b1f1b),
+          onSurfaceVariant: dark
+              ? const Color(0xffb7b7b4)
+              : const Color(0xff646660),
+        );
 
+    // The bright mango fill is for surfaces. Text-only actions on white
+    // use a darker shade to maintain contrast without changing custom accents.
+    final actionText = !dark && accent.id == 'amber'
+        ? const Color(0xff805000)
+        : cs.primary;
     return ThemeData(
       useMaterial3: true,
       splashFactory: NoSplash.splashFactory,
@@ -166,6 +170,7 @@ class FolioTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          foregroundColor: actionText,
           shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
           side: BorderSide(color: cs.outlineVariant.withValues(alpha: .8)),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -173,6 +178,7 @@ class FolioTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
+          foregroundColor: actionText,
           shape: RoundedRectangleBorder(borderRadius: AppRadii.brSm),
         ),
       ),
@@ -201,7 +207,9 @@ class FolioTheme {
         backgroundColor: cs.surface,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadii.xl)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(AppRadii.xl),
+          ),
         ),
       ),
       cardTheme: CardThemeData(
@@ -221,7 +229,9 @@ class FolioTheme {
           borderRadius: AppRadii.brMd,
         ),
         enabledBorder: OutlineInputBorder(
-          borderSide: BorderSide(color: cs.outlineVariant.withValues(alpha: .8)),
+          borderSide: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: .8),
+          ),
           borderRadius: AppRadii.brMd,
         ),
         border: OutlineInputBorder(borderRadius: AppRadii.brMd),

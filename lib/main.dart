@@ -20,6 +20,7 @@ import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
 import 'ui/collaboration_dialog.dart';
+import 'ui/focus_workspace.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -298,6 +299,202 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? _highlightSectionId;
   bool selectMode = false;
   String? _lastClickedNoteId;
+  bool _libraryCollapsed = false;
+  bool _inspectorOpen = true;
+  final _tagAnchor = GlobalKey();
+  final _foldersScroll = ScrollController();
+
+  bool _canInspect(Note? n) => n != null && !n.locked && !n.purged && n.deleted == null;
+
+  void _openSearch({bool all = false}) {
+    if (all || view == SystemFolders.attachments) choose(SystemFolders.all);
+    setState(() {
+      _libraryCollapsed = false;
+      mobilePage = 1;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) searchFocus.requestFocus();
+    });
+  }
+
+  void _showLibrary({bool tags = false}) {
+    setState(() {
+      _libraryCollapsed = false;
+      mobilePage = 0;
+    });
+    if (!lib.showFolders) {
+      guard(() => lib.preference('showFolders', 'true'));
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final anchor = _tagAnchor.currentContext;
+      if (tags && anchor != null) {
+        Scrollable.ensureVisible(anchor, duration: AppMotion.duration(context, AppMotion.normal));
+      } else if (_foldersScroll.hasClients) {
+        _foldersScroll.animateTo(0, duration: const Duration(milliseconds: 170), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  Widget _inspector(Note n, {BuildContext? sheet}) {
+    void close() {
+      if (sheet != null) {
+        Navigator.of(sheet).pop();
+      } else {
+        setState(() => _inspectorOpen = false);
+      }
+    }
+    bool editable() => mounted && selected == n && _canInspect(n);
+    return FocusInspector(
+      key: const ValueKey('focus-inspector'),
+      note: n, lib: lib, close: close,
+      jump: (blockId) {
+        if (sheet != null) close();
+        if (editable()) editor.currentState?.focusSection(blockId);
+      },
+      addTag: (raw) {
+        if (editable()) editor.currentState?.addTag(raw);
+      },
+      removeTag: (tag) {
+        if (editable()) editor.currentState?.removeTag(tag);
+      },
+    );
+  }
+
+  Future<void> _showStructure(Note n) async {
+    if (!_canInspect(n)) return;
+    if (MediaQuery.sizeOf(context).width >= _wideBreakpoint) {
+      setState(() => _inspectorOpen = !_inspectorOpen);
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      clipBehavior: Clip.antiAlias,
+      builder: (sheet) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
+        child: FractionallySizedBox(heightFactor: .68, child: ListenableBuilder(
+          listenable: lib,
+          builder: (_, _) => mounted && selected == n && _canInspect(n)
+              ? _inspector(n, sheet: sheet) : const SizedBox.shrink(),
+        )),
+      ),
+    );
+  }
+
+  Widget _wideWorkspace(BoxConstraints box) {
+    final cs = Theme.of(context).colorScheme;
+    final catalog = view == SystemFolders.attachments;
+    final showInspector = !catalog && _inspectorOpen && _canInspect(selected);
+    // Keep the user's existing split preferences, expressed as deltas from
+    // the default widths. The two left panes now share a single shelf.
+    final available = box.maxWidth - 60;
+    final navigationWidth = _libraryCollapsed ? 0.0 :
+        (318 + lib.sidebarWidth - Library.defaultSidebarWidth)
+            .clamp(262.0, (available - (showInspector ? 570 : 410)).clamp(262.0, 462.0));
+    final panelWidth = (236 + lib.listWidth - Library.defaultListWidth)
+        .clamp(168.0, (available - navigationWidth - 395).clamp(168.0, 438.0));
+    return Row(children: [
+      FocusRail(
+        key: const ValueKey('focus-rail'), lib: lib, compose: newNote,
+        folders: () => _showLibrary(),
+        pinned: () {
+          setState(() => _libraryCollapsed = false);
+          choose(SystemFolders.pinned);
+        },
+        tags: () => _showLibrary(tags: true), settings: settings,
+        showPinned: view == SystemFolders.pinned, collapsed: _libraryCollapsed,
+        collapse: () => setState(() => _libraryCollapsed = !_libraryCollapsed),
+      ),
+      if (!_libraryCollapsed) ...[
+        SizedBox(
+          key: const ValueKey('focus-library'), width: navigationWidth,
+          child: ColoredBox(color: cs.surfaceContainerLow,
+            child: Column(children: [
+              _searchField(),
+              Expanded(child: catalog ? sidebar() : FocusShelf(
+                showFolders: lib.showFolders, browsingFolders: mobilePage == 0,
+                folders: sidebar(), notes: noteList(),
+              )),
+            ])),
+        ),
+        SplitDivider(
+          key: const ValueKey('sidebar-divider'),
+          tooltip: lib.t('Drag to resize library (double-click to reset)', 'Ширина библиотеки (двойной клик — сброс)'),
+          onDelta: (dx) => setState(() {
+            lib.sidebarWidth = (navigationWidth - 82 + dx).clamp(180.0, 380.0);
+          }),
+          onDragEnd: () => lib.preference('sidebarWidth', lib.sidebarWidth.toStringAsFixed(1)),
+          onReset: () => lib.preference('sidebarWidth', Library.defaultSidebarWidth.toString()),
+        ),
+      ],
+      if (catalog) Expanded(child: AttachmentsCatalogView(
+        lib: lib,
+        onOpenSourceNote: (n) {
+          choose(SystemFolders.all);
+          _selectNoteSingle(n, phone: false);
+        },
+        onError: error,
+      )) else ...[
+        Expanded(child: detail(inspectorVisible: showInspector)),
+        if (showInspector) ...[
+          SplitDivider(
+            key: const ValueKey('list-divider'),
+            tooltip: lib.t('Drag to resize outline (double-click to reset)', 'Ширина структуры (двойной клик — сброс)'),
+            onDelta: (dx) => setState(() {
+              lib.listWidth = (panelWidth + 82 - dx).clamp(240.0, 520.0);
+            }),
+            onDragEnd: () => lib.preference('listWidth', lib.listWidth.toStringAsFixed(1)),
+            onReset: () => lib.preference('listWidth', Library.defaultListWidth.toString()),
+          ),
+          SizedBox(width: panelWidth, child: _inspector(selected!)),
+        ],
+      ],
+    ]);
+  }
+
+  Widget _searchField({bool launcher = false}) {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final openAll = launcher || view == SystemFolders.attachments;
+    final hint = lib.t('Search notes', 'Поиск заметок');
+    return Padding(
+      padding: EdgeInsets.fromLTRB(phone ? 16 : 14, 12, phone ? 16 : 14, 10),
+      child: TextField(
+        key: ValueKey(launcher ? 'focus-launch-search' : 'focus-search'),
+        controller: launcher ? null : search,
+        focusNode: launcher ? null : searchFocus,
+        readOnly: openAll, showCursor: !openAll,
+        onTap: openAll ? () => _openSearch(all: true) : null,
+        onChanged: (v) => setState(() => query = v),
+        textInputAction: TextInputAction.search,
+        style: TextStyle(fontSize: phone ? 16 : 14),
+        decoration: InputDecoration(
+          hintText: hint, prefixIcon: const Icon(AppIcons.search, size: 21),
+          suffixIcon: query.isEmpty || openAll ? null : IconButton(
+            tooltip: lib.t('Clear', 'Очистить'),
+            onPressed: () { search.clear(); setState(() => query = ''); },
+            icon: const Icon(AppIcons.clear, size: 18)),
+          filled: true, fillColor: cs.surfaceContainer,
+          enabledBorder: OutlineInputBorder(borderRadius: AppRadii.brSm,
+            borderSide: BorderSide(color: cs.outlineVariant.withValues(alpha: .55))),
+          focusedBorder: OutlineInputBorder(borderRadius: AppRadii.brSm,
+            borderSide: BorderSide(color: cs.primary, width: 1.4)),
+          contentPadding: EdgeInsets.symmetric(vertical: phone ? 13 : 10),
+          isDense: true,
+          prefixIconConstraints: BoxConstraints(minWidth: 42, minHeight: phone ? 48 : 40),
+        ),
+      ),
+    );
+  }
+
+  String _syncLabel() {
+    if (lib.syncing) return lib.t('Syncing…', 'Синхронизация…');
+    if (lib.lastSyncError.isNotEmpty) return lib.t('Sync error', 'Ошибка синхронизации');
+    if (lib.syncPending) return lib.t('Pending sync', 'Ожидает синхронизации');
+    if (lib.lastSyncedAt != null) return lib.t('Synced', 'Синхронизировано');
+    return lib.t('WebDAV ready', 'WebDAV настроен');
+  }
+
   int mobilePage = 0;
   int _mobileSwipeDir = 1; // +1 forward (left swipe), -1 back (right swipe)
   bool _editorFormattingOpen = false;
@@ -701,6 +898,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> toggleSidebar() async {
+    if (_libraryCollapsed) {
+      setState(() => _libraryCollapsed = false);
+      if (lib.showFolders) return;
+    }
     final next = !lib.showFolders;
     await lib.preference('showFolders', next.toString());
     if (mounted && MediaQuery.sizeOf(context).width < _wideBreakpoint) {
@@ -1876,8 +2077,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           _SearchIntent: CallbackAction<_SearchIntent>(
             onInvoke: (_) {
-              setState(() => mobilePage = 1);
-              searchFocus.requestFocus();
+              _openSearch();
               return null;
             },
           ),
@@ -2000,6 +2200,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Row(
                         children: [
+                          if (wide) ...[
+                            const FocusBrand(),
+                            VerticalDivider(width: 30, indent: 12, endIndent: 12,
+                              color: cs.outlineVariant),
+                            Icon(Icons.computer_outlined, size: 17, color: cs.onSurfaceVariant),
+                            const SizedBox(width: 7),
+                            Text(lib.t('Local notes', 'Локальные заметки'),
+                              style: const TextStyle(fontSize: 13)),
+                            const SizedBox(width: 10),
+                          ],
                           IconButton(
                             tooltip: lib.t(
                               'Toggle sidebar',
@@ -2040,6 +2250,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   )
                                 : const SizedBox.shrink(),
                           ),
+                          if (lib.hasWebDavConfig && wide)
+                            Flexible(child: Text(_syncLabel(), maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13))),
                           if (lib.hasWebDavConfig)
                             _SyncStatusDot(
                               key: const ValueKey('sync-status-dot-desktop'),
@@ -2162,105 +2375,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   Expanded(
                     child: wide
-                        ? LayoutBuilder(
-                            builder: (context, constraints) {
-                              final totalW = constraints.maxWidth;
-                              const minEditorW = 360.0;
-                              final sidebarW = lib.showFolders
-                                  ? lib.sidebarWidth.clamp(180.0, 380.0)
-                                  : 0.0;
-                              final maxListW = (totalW - sidebarW - minEditorW - 14)
-                                  .clamp(240.0, 520.0);
-                              final listW = lib.listWidth.clamp(240.0, maxListW);
-                              return Row(
-                                children: [
-                                  AnimatedSize(
-                                    duration: AppMotion.duration(
-                                      context,
-                                      AppMotion.normal,
-                                    ),
-                                    curve: AppMotion.enterCurve,
-                                    alignment: Alignment.centerLeft,
-                                    child: lib.showFolders
-                                        ? Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              SizedBox(
-                                                width: sidebarW,
-                                                child: sidebar(),
-                                              ),
-                                              SplitDivider(
-                                                key: const ValueKey(
-                                                  'sidebar-divider',
-                                                ),
-                                                tooltip: lib.t(
-                                                  'Drag to resize sidebar (double-click to reset)',
-                                                  'Потяните для изменения ширины (двойной клик — сброс)',
-                                                ),
-                                                onDelta: (dx) {
-                                                  setState(() {
-                                                    lib.sidebarWidth =
-                                                        (lib.sidebarWidth + dx)
-                                                            .clamp(
-                                                              180.0,
-                                                              380.0,
-                                                            );
-                                                  });
-                                                },
-                                                onDragEnd: () => lib.preference(
-                                                  'sidebarWidth',
-                                                  lib.sidebarWidth
-                                                      .toStringAsFixed(1),
-                                                ),
-                                                onReset: () => lib.preference(
-                                                  'sidebarWidth',
-                                                  '${Library.defaultSidebarWidth}',
-                                                ),
-                                              ),
-                                            ],
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
-                                  if (view == SystemFolders.attachments)
-                                    Expanded(
-                                      child: AttachmentsCatalogView(
-                                        lib: lib,
-                                        onOpenSourceNote: (n) {
-                                          choose(SystemFolders.all);
-                                          _selectNoteSingle(n, phone: false);
-                                        },
-                                        onError: error,
-                                      ),
-                                    )
-                                  else ...[
-                                    SizedBox(width: listW, child: noteList()),
-                                    SplitDivider(
-                                      key: const ValueKey('list-divider'),
-                                      tooltip: lib.t(
-                                        'Drag to resize note list (double-click to reset)',
-                                        'Потяните для изменения ширины (двойной клик — сброс)',
-                                      ),
-                                      onDelta: (dx) {
-                                        setState(() {
-                                          lib.listWidth = (lib.listWidth + dx)
-                                              .clamp(240.0, maxListW);
-                                        });
-                                      },
-                                      onDragEnd: () => lib.preference(
-                                        'listWidth',
-                                        lib.listWidth.toStringAsFixed(1),
-                                      ),
-                                      onReset: () => lib.preference(
-                                        'listWidth',
-                                        '${Library.defaultListWidth}',
-                                      ),
-                                    ),
-                                    Expanded(child: detail()),
-                                  ],
-                                ],
-                              );
-                            },
-                          )
+                        ? LayoutBuilder(builder: (_, box) => _wideWorkspace(box))
                         : medium
                         ? Row(
                             children: [
@@ -2397,8 +2512,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       margin: EdgeInsets.symmetric(horizontal: phone ? 16 : 10),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: phone ? cs.surface : Colors.transparent,
-        borderRadius: BorderRadius.circular(phone ? AppRadii.xl : AppRadii.sm),
+        color: Colors.transparent,
+        borderRadius: AppRadii.brSm,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2409,17 +2524,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       focusNode: sidebarFocus,
       child: Container(
         decoration: BoxDecoration(
-          color: cs.surfaceContainerLow,
+          color: phone ? cs.surface : cs.surfaceContainerLow,
         ),
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (phone)
+          if (phone) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
-              child: Row(
-                children: [
-                  const Spacer(),
+              padding: const EdgeInsets.fromLTRB(18, 8, 12, 0),
+              child: Row(children: [
+                const Expanded(child: FocusBrand(phone: true)),
                   if (lib.hasWebDavConfig)
                     _SyncStatusDot(
                       key: const ValueKey('sync-status-dot-folders'),
@@ -2431,32 +2545,41 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       },
                       onLongPress: settings,
                     ),
-                  IconButton(
-                    tooltip: lib.t('Settings', 'Настройки'),
-                    onPressed: settings,
-                    icon: const Icon(AppIcons.settings),
-                  ),
-                ],
-              ),
+                PopupMenuButton<String>(
+                  tooltip: lib.t('More', 'Ещё'),
+                  onSelected: (value) {
+                    if (value == 'collaboration') guard(_joinSharedNote);
+                    if (value == 'settings') settings();
+                    if (value == 'new') newNote();
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: 'new', child: Text(lib.t('New note', 'Новая заметка'))),
+                    PopupMenuItem(value: 'collaboration', child: Text(lib.t('Open shared note…', 'Открыть общую заметку…'))),
+                    PopupMenuItem(value: 'settings', child: Text(lib.t('Settings', 'Настройки'))),
+                  ],
+                ),
+              ]),
             ),
+            _searchField(launcher: true),
+          ],
           Padding(
-            padding: EdgeInsets.fromLTRB(
-              phone ? 20 : 18,
-              phone ? 8 : 18,
-              18,
-              18,
-            ),
-            child: Text(
-              lib.t('Folders', 'Папки'),
-              style: TextStyle(
-                fontSize: phone ? 34 : 23,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -.8,
+            padding: EdgeInsets.fromLTRB(phone ? 20 : 18, phone ? 6 : 0, 12, 2),
+            child: Row(children: [
+              Expanded(child: Text(
+                lib.t('Folders', 'Папки'), maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: phone ? 21 : 16, fontWeight: FontWeight.w700,
+                    letterSpacing: -.3))),
+              IconButton(
+                tooltip: lib.t('New folder', 'Новая папка'),
+                onPressed: () => guard(() => newFolder()),
+                icon: const Icon(Icons.add, size: 21),
               ),
-            ),
+            ]),
           ),
           Expanded(
             child: SingleChildScrollView(
+              controller: _foldersScroll,
+              primary: false,
               physics: AppMotion.scrollPhysics(context),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2472,18 +2595,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       AppIcons.quickNote,
                       lib.t('Quick Notes', 'Быстрые заметки'),
                     ),
-                    nav(
-                      SystemFolders.recent,
-                      AppIcons.recent,
-                      lib.t('Recently Opened', 'Недавно открытые'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.pinned,
-                      AppIcons.pinned,
-                      lib.t('Pinned', 'Закреплённые'),
-                    ),
                   ]),
+
                   DragTarget<_FolderDrag>(
                     onWillAcceptWithDetails: (d) {
                       final f = lib.folders
@@ -2503,23 +2616,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       color: candidates.isNotEmpty
                           ? cs.primary.withValues(alpha: .16)
                           : null,
-                      padding: const EdgeInsets.fromLTRB(22, 24, 12, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              lib.t('On My Device', 'На устройстве'),
-                              style: const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          PopupMenuButton<String>(
-                            tooltip: lib.t('Create folder', 'Создать папку'),
-                            icon: const Icon(Icons.more_horiz, size: 20),
-                            onSelected: (v) =>
-                                guard(() => newFolder(smart: v == 'smart')),
+                      padding: const EdgeInsets.fromLTRB(20, 2, 12, 2),
+                      child: Row(children: [
+                        Expanded(child: Text(lib.t('On My Device', 'На устройстве'),
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant))),
+                        PopupMenuButton<String>(
+                          tooltip: lib.t('Create folder', 'Создать папку'),
+                          icon: const Icon(Icons.more_horiz, size: 18),
+                          onSelected: (v) => guard(() => newFolder(smart: v == 'smart')),
                             itemBuilder: (_) => [
                               PopupMenuItem(
                                 value: 'folder',
@@ -2536,8 +2642,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
-                        ],
-                      ),
+                      ]),
                     ),
                   ),
                   group([
@@ -2555,46 +2660,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           _folderReorderSlot(null, roots.length, 0),
                       ];
                     }(),
-                    nav(
-                      SystemFolders.imported,
-                      AppIcons.imported,
-                      lib.t('Imported Notes', 'Импортированные заметки'),
-                      smart: true,
-                    ),
-                    if (lib.hasCallRecordings)
-                      nav(
-                        SystemFolders.callRecordings,
-                        AppIcons.call,
-                        lib.t('Call Recordings', 'Записи разговоров'),
-                        smart: true,
-                      ),
-                    nav(
-                      SystemFolders.checklist,
-                      AppIcons.checklist,
-                      lib.t('Checklists', 'Списки дел'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.attachments,
-                      AppIcons.attachments,
-                      lib.t('Attachments', 'Вложения'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.deleted,
-                      AppIcons.trash,
-                      lib.t('Recently Deleted', 'Недавно удалённые'),
-                    ),
                   ]),
                   if (tags.isNotEmpty) ...[
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 24, 14, 10),
+                      key: _tagAnchor,
+                      padding: const EdgeInsets.fromLTRB(19, 12, 14, 6),
                       child: Row(
                         children: [
                           Text(
                             lib.t('Tags', 'Теги'),
                             style: const TextStyle(
-                              fontSize: 22,
+                              fontSize: 17,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -2646,7 +2722,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     if (selectedTags.length > 1)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
-                        child: Row(
+                        child: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             ChoiceChip(
                               key: const ValueKey('tag-match-all'),
@@ -2709,44 +2786,66 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ]),
                   ],
-                  const SizedBox(height: 24),
+                  Divider(height: 22, indent: 18, endIndent: 18, color: cs.outlineVariant.withValues(alpha: .6)),
+                  group([
+                    nav(
+                      SystemFolders.recent,
+                      AppIcons.recent,
+                      lib.t('Recently Opened', 'Недавно открытые'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.pinned,
+                      AppIcons.pinned,
+                      lib.t('Pinned', 'Закреплённые'),
+                    ),
+                    nav(
+                      SystemFolders.imported,
+                      AppIcons.imported,
+                      lib.t('Imported Notes', 'Импортированные заметки'),
+                      smart: true,
+                    ),
+                    if (lib.hasCallRecordings)
+                      nav(
+                        SystemFolders.callRecordings,
+                        AppIcons.call,
+                        lib.t('Call Recordings', 'Записи разговоров'),
+                        smart: true,
+                      ),
+                    nav(
+                      SystemFolders.checklist,
+                      AppIcons.checklist,
+                      lib.t('Checklists', 'Списки дел'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.attachments,
+                      AppIcons.attachments,
+                      lib.t('Attachments', 'Вложения'),
+                      smart: true,
+                    ),
+                    nav(
+                      SystemFolders.deleted,
+                      AppIcons.trash,
+                      lib.t('Recently Deleted', 'Недавно удалённые'),
+                    ),
+                  ]),
+                  const SizedBox(height: 16),
                 ],
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: lib.t('New folder', 'Новая папка'),
-                  onPressed: () => guard(() => newFolder()),
-                  icon: const Icon(Icons.create_new_folder_outlined),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: lib.t('Search notes', 'Поиск заметок'),
-                  onPressed: () {
-                    choose('all');
-                    searchFocus.requestFocus();
-                  },
-                  icon: const Icon(Icons.search),
-                ),
-                AnimatedPressScale(
-                  haptic: true,
-                  child: IconButton(
-                    tooltip: lib.t('New note', 'Новая заметка'),
-                    onPressed: newNote,
-                    icon: FolioIcon(
-                      FolioGlyph.compose,
-                      size: 22,
-                      color: cs.primary,
-                    ),
-                  ),
-                ),
-              ],
+          if (phone)
+            FocusMobileNav(
+              key: const ValueKey('focus-bottom-nav'),
+              lib: lib, settings: settings,
+              folders: () {
+                if (_foldersScroll.hasClients) _foldersScroll.animateTo(
+                  0, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+              },
+              onNotes: () => choose(SystemFolders.all),
+              onSearch: () => _openSearch(all: true),
             ),
-          ),
         ],
       ),
     ),
@@ -2975,7 +3074,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final active = view == id;
     final count = lib.countForView(id);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
       child: GestureDetector(
         onSecondaryTapDown: (folder != null && folder.id != 'notes')
             ? (d) async {
@@ -3041,8 +3140,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           duration: AppMotion.duration(context, AppMotion.fast),
           curve: AppMotion.enterCurve,
           decoration: BoxDecoration(
-            color: active && !phone
-                ? cs.primary.withValues(alpha: .15)
+            color: active
+                ? cs.primary.withValues(alpha: .17)
                 : Colors.transparent,
             borderRadius: AppRadii.brSm,
           ),
@@ -3059,8 +3158,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 padding: EdgeInsets.only(
                   left: 10 + depth * 12.0,
                   right: 10,
-                  top: phone ? 15 : 9,
-                  bottom: phone ? 15 : 9,
+                  top: phone ? 13 : 7,
+                  bottom: phone ? 13 : 7,
                 ),
                 child: Row(
                   children: [
@@ -3082,12 +3181,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                 Icon(
                   icon,
-                  size: phone ? 25 : 19,
-                  color: active
+                  size: phone ? 22 : 19,
+                  color: active && cs.brightness == Brightness.dark
                       ? cs.primary
-                      : smart
-                      ? cs.onSurfaceVariant
-                      : cs.primary.withValues(alpha: .85),
+                      : smart ? cs.onSurfaceVariant : cs.onSurface,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -3109,8 +3206,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     color: cs.onSurfaceVariant,
                   ),
                 ),
-                if (phone)
-                  Icon(AppIcons.forward, size: 21, color: cs.outlineVariant),
                 if (folder != null && folder.id != 'notes' && !hideFolderDots)
                   SizedBox(
                     key: ValueKey('folder-dots-${folder.id}'),
@@ -3325,9 +3420,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         return KeyEventResult.ignored;
       },
-      child: Container(
-        decoration: BoxDecoration(
-          color: phone ? cs.surfaceContainerLow : cs.surface,
+      child: Stack(fit: StackFit.expand, children: [
+        Container(
+          decoration: BoxDecoration(
+            color: phone ? cs.surface : cs.surfaceContainerLow,
         ),
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3337,33 +3433,87 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: Row(
               children: [
                 if (parentFolder != null)
-                  TextButton.icon(
+                  IconButton(
                     key: const ValueKey('parent-folder-back'),
+                    tooltip: parentFolder.name,
                     onPressed: () {
                       AppMotion.hapticSelection();
                       choose(parentFolder.id);
                     },
-                    icon: const Icon(AppIcons.back, size: 24),
-                    label: Text(
-                      parentFolder.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: phone ? 17 : 14.5),
-                    ),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 22),
                   )
                 else if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
-                  TextButton.icon(
-                    onPressed: () => setState(() {
-                      _mobileSwipeDir = -1;
-                      mobilePage = 0;
-                    }),
-                    icon: const Icon(AppIcons.back, size: 26),
-                    label: Text(
-                      lib.t('Folders', 'Папки'),
-                      style: const TextStyle(fontSize: 17),
+                  IconButton(
+                    key: const ValueKey('back-to-folders'),
+                    tooltip: lib.t('Folders', 'Папки'),
+                    onPressed: () {
+                      searchFocus.unfocus();
+                      setState(() {
+                        _mobileSwipeDir = -1;
+                        mobilePage = 0;
+                      });
+                    },
+                    icon: const Icon(Icons.arrow_back_rounded, size: 22),
+                  )
+                else const SizedBox(width: 9),
+                Expanded(child: _editingFolderHeading
+                ? Focus(
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.escape) {
+                        _commitFolderHeadingRename(cancel: true);
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: TextField(
+                      key: const ValueKey('folder-heading-input'),
+                      controller: _folderHeadingCtrl,
+                      focusNode: _folderHeadingFocus,
+                      autofocus: true,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _commitFolderHeadingRename(),
+                      style: TextStyle(
+                        fontSize: phone ? 20 : 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.6,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: AppRadii.brMd,
+                        ),
+                      ),
+                    ),
+                  )
+                : GestureDetector(
+                    key: const ValueKey('folder-heading-title'),
+                    onDoubleTap: _editableCurrentFolder != null
+                        ? _startEditingFolderHeading
+                        : null,
+                    child: Tooltip(
+                      message: _editableCurrentFolder != null
+                          ? lib.t(
+                              'Double-click to rename folder',
+                              'Нажмите дважды, чтобы переименовать папку',
+                            )
+                          : '',
+                      child: Text(
+                        view == SystemFolders.all && !phone ? lib.t('Notes', 'Заметки') : heading,
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: phone ? 21 : 16,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.3,
+                        ),
+                      ),
                     ),
                   ),
-                const Spacer(),
+                ),
                 if (phone && lib.hasWebDavConfig)
                   _SyncStatusDot(
                     key: const ValueKey('sync-status-dot-list'),
@@ -3411,7 +3561,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       : PopupMenuButton<String>(
                   key: const ValueKey('list-more-menu'),
                   tooltip: lib.t('List options', 'Параметры списка'),
-                  icon: Icon(AppIcons.more, color: cs.primary),
+                  icon: Icon(phone ? AppIcons.more : Icons.sort_rounded, color: cs.onSurface, size: 21),
                   onSelected: (v) async {
                       if (v == 'trash_delete_all') {
                         await guard(() async {
@@ -3561,103 +3711,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
-            child: _editingFolderHeading
-                ? Focus(
-                    onKeyEvent: (_, event) {
-                      if (event is KeyDownEvent &&
-                          event.logicalKey == LogicalKeyboardKey.escape) {
-                        _commitFolderHeadingRename(cancel: true);
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: TextField(
-                      key: const ValueKey('folder-heading-input'),
-                      controller: _folderHeadingCtrl,
-                      focusNode: _folderHeadingFocus,
-                      autofocus: true,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => _commitFolderHeadingRename(),
-                      style: TextStyle(
-                        fontSize: phone ? 30 : 24,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -.6,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: AppRadii.brMd,
-                        ),
-                      ),
-                    ),
-                  )
-                : GestureDetector(
-                    key: const ValueKey('folder-heading-title'),
-                    onDoubleTap: _editableCurrentFolder != null
-                        ? _startEditingFolderHeading
-                        : null,
-                    child: Tooltip(
-                      message: _editableCurrentFolder != null
-                          ? lib.t(
-                              'Double-click to rename folder',
-                              'Нажмите дважды, чтобы переименовать папку',
-                            )
-                          : '',
-                      child: Text(
-                        heading,
-                        style: TextStyle(
-                          fontSize: phone ? 34 : 26,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -.8,
-                        ),
-                      ),
-                    ),
-                  ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: TextField(
-              controller: search,
-              focusNode: searchFocus,
-              onChanged: (v) => setState(() => query = v),
-              style: const TextStyle(fontSize: 17),
-              decoration: InputDecoration(
-                hintText: lib.t('Search', 'Поиск'),
-                prefixIcon: const Icon(AppIcons.search, size: 21),
-                suffixIcon: query.isEmpty
-                    ? null
-                    : IconButton(
-                        onPressed: () {
-                          search.clear();
-                          setState(() => query = '');
-                        },
-                        icon: const Icon(AppIcons.clear, size: 18),
-                      ),
-                filled: true,
-                fillColor: cs.surfaceContainer,
-                border: OutlineInputBorder(
-                  borderRadius: AppRadii.brLg,
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: AppRadii.brLg,
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: AppRadii.brLg,
-                  borderSide: BorderSide(color: cs.primary, width: 1.4),
-                ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-              ),
-            ),
-          ),
-          const SizedBox(height: 22),
+          if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
+            _searchField(),
+          const SizedBox(height: 5),
           if (view == SystemFolders.deleted)
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
@@ -3689,7 +3745,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   )
                 : ListView.builder(
                     physics: AppMotion.scrollPhysics(context),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    primary: false,
+                    padding: EdgeInsets.fromLTRB(12, 0, 12, phone ? 96 : 12),
                     itemCount: notes.length + (hasSubfolders ? 1 : 0),
                     itemBuilder: (context, rawIndex) {
                       if (hasSubfolders && rawIndex == 0) {
@@ -3834,14 +3891,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             Padding(
                               padding: EdgeInsets.fromLTRB(
                                 2,
-                                index == 0 ? 0 : 24,
+                                index == 0 ? 0 : 14,
                                 0,
-                                12,
+                                6,
                               ),
                               child: Text(
                                 group,
                                 style: const TextStyle(
-                                  fontSize: 21,
+                                  fontSize: 14,
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
@@ -3960,6 +4017,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     },
                   ),
           ),
+          if (selectedIds.isNotEmpty || selectMode ||
+              (!phone && MediaQuery.sizeOf(context).width < _wideBreakpoint))
           Container(
             height: 56,
             decoration: BoxDecoration(
@@ -4150,7 +4209,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         ],
       ),
-    ),
+        ),
+        if (phone && !selectMode && selectedIds.isEmpty && view != SystemFolders.deleted)
+          Positioned(
+            right: 20, bottom: 20,
+            child: FloatingActionButton(
+              key: const ValueKey('focus-compose-mobile'), heroTag: null,
+              tooltip: lib.t('New note', 'Новая заметка'),
+              onPressed: newNote, elevation: 3,
+              foregroundColor: cs.onPrimary, backgroundColor: cs.primary,
+              shape: RoundedRectangleBorder(borderRadius: AppRadii.brLg),
+              child: const FolioIcon(FolioGlyph.compose, size: 25),
+            ),
+          ),
+      ]),
     );
   }
 
@@ -4187,18 +4259,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       child: AnimatedContainer(
         duration: AppMotion.duration(context, AppMotion.fast),
         curve: AppMotion.enterCurve,
-        color: isMultiSelected || (selected?.id == n.id && !phone)
-            ? Color.alphaBlend(
-                cs.primary.withValues(alpha: isMultiSelected ? .20 : .14),
-                cs.surface,
-              )
-            : cs.surface,
+        decoration: BoxDecoration(
+          borderRadius: AppRadii.brSm,
+          color: isMultiSelected || selected?.id == n.id
+              ? Color.alphaBlend(cs.primary.withValues(alpha: isMultiSelected ? .26 : .18),
+                  phone ? cs.surface : cs.surfaceContainerLow)
+              : phone ? cs.surface : cs.surfaceContainerLow,
+        ),
+        clipBehavior: Clip.antiAlias,
         child: Material(
           color: Colors.transparent,
           child: InkWell(
             onTap: () => _handleNoteTap(n, currentList, phone: phone),
             child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: EdgeInsets.fromLTRB(14, phone ? 13 : 10, 14, phone ? 13 : 10),
               decoration: BoxDecoration(
                 border: Border(
                   bottom: BorderSide(
@@ -4271,11 +4345,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}  ${n.locked
+                        n.locked
                             ? lib.t('Locked', 'Заблокировано')
                             : preview.isEmpty
                             ? lib.t('No additional text', 'Нет дополнительного текста')
-                            : preview}',
+                            : preview,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -4283,33 +4357,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           color: cs.onSurfaceVariant,
                         ),
                       ),
-                      if (view == SystemFolders.all ||
-                          view == SystemFolders.recent ||
-                          view == SystemFolders.pinned)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.folder_outlined,
-                                size: 16,
-                                color: cs.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  folderDisplayName(n.folder),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      const SizedBox(height: 3),
+                      Row(children: [
+                        Flexible(child: Text(
+                          MaterialLocalizations.of(context).formatMediumDate(date),
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: phone ? 13 : 12, color: cs.onSurfaceVariant))),
+                        if ((view == SystemFolders.all || view == SystemFolders.recent ||
+                            view == SystemFolders.pinned) && n.folder != SystemFolders.notes) ...[
+                          const SizedBox(width: 8),
+                          Icon(Icons.folder_outlined, size: 13, color: cs.onSurfaceVariant),
+                          const SizedBox(width: 4),
+                          Flexible(child: Text(folderDisplayName(n.folder),
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
+                        ],
+                      ]),
                     ],
                   ),
                 ),
@@ -4344,7 +4407,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Widget detail() {
+  Widget detail({bool inspectorVisible = false}) {
     final n = selected;
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
@@ -4361,13 +4424,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         Container(
           height: 55,
           padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: cs.outlineVariant.withValues(alpha: .7),
-              ),
-            ),
-          ),
+          color: cs.surface,
           child: Row(
             children: [
               if (phone)
@@ -4385,68 +4442,62 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.back),
                 ),
               if (_quickNoteBanner) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: .14),
-                    borderRadius: AppRadii.brPill,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(AppIcons.quickNote, size: 14, color: cs.primary),
-                      const SizedBox(width: 5),
-                      Text(
-                        lib.t('Quick Note', 'Быстрая заметка'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: cs.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                TextButton(
+                Flexible(child: Text(
+                  lib.t('Quick Note', 'Быстрая заметка'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+                IconButton(
+                  tooltip: lib.t('New', 'Новая'),
                   onPressed: () => _openAndroidQuickNote(forceNew: true),
-                  child: Text(lib.t('New', 'Новая')),
+                  icon: const Icon(Icons.add),
                 ),
-              ] else
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: AppRadii.brPill,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      n.locked ? AppIcons.lock : AppIcons.folder,
-                      size: 14,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      folderDisplayName(n.folder),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              ] else if (!phone)
+                Expanded(child: Align(alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    key: const ValueKey('focus-folder-button'),
+                    onPressed: n.deleted == null ? () => guard(() => move(n)) : null,
+                    style: TextButton.styleFrom(foregroundColor: cs.onSurface,
+                        padding: const EdgeInsets.symmetric(horizontal: 6)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(n.locked ? AppIcons.lock : Icons.folder_outlined, size: 19),
+                      const SizedBox(width: 7),
+                      Flexible(child: Text(folderDisplayName(n.folder),
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      if (n.deleted == null) const Icon(Icons.keyboard_arrow_down, size: 16),
+                    ]),
+                  ),
+                )),
               if (n.pinned && n.deleted == null) ...[
                 const SizedBox(width: 8),
                 Icon(AppIcons.pinned, size: 15, color: cs.primary),
               ],
-              const Spacer(),
+              if (phone || _quickNoteBanner) const Spacer(),
+              if (_canInspect(n) && !_quickNoteBanner && !showMobileDone) ...[
+                if (MediaQuery.sizeOf(context).width >= _wideBreakpoint)
+                  IconButton(
+                    key: const ValueKey('inspector-toggle'),
+                    tooltip: lib.t('Outline and tags', 'Структура и теги'),
+                    onPressed: () => _showStructure(n),
+                    icon: Icon(Icons.view_sidebar_outlined, size: 20,
+                      color: inspectorVisible ? cs.onSurface : cs.onSurfaceVariant),
+                  ),
+                if (MediaQuery.sizeOf(context).width >= 1100)
+                  OutlinedButton.icon(
+                    key: const ValueKey('focus-share'),
+                    onPressed: () => guard(() => showExportNoteDialog(n)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: cs.onSurface, padding: const EdgeInsets.symmetric(horizontal: 12)),
+                    icon: const Icon(AppIcons.share, size: 17),
+                    label: Text(lib.t('Share', 'Поделиться')),
+                  )
+                else
+                  IconButton(
+                    key: const ValueKey('focus-share'),
+                    tooltip: lib.t('Share', 'Поделиться'),
+                    onPressed: () => guard(() => showExportNoteDialog(n)),
+                    icon: const Icon(AppIcons.share, size: 20),
+                  ),
+              ],
               if (!n.locked && n.deleted == null && _collaboration.linkFor(n) != null)
                 IconButton(
                   tooltip: _collaborationTooltip(n),
@@ -4489,6 +4540,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.more, size: 20),
                   onSelected: (v) => guard(() async {
                     switch (v) {
+                      case 'structure':
+                        await _showStructure(n);
                       case 'pin':
                         n.pinned = !n.pinned;
                         lib.changed(n);
@@ -4540,7 +4593,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         children: [
                           const Icon(AppIcons.move, size: 18),
                           const SizedBox(width: 10),
-                          Text(lib.t('Move to folder', 'Переместить в папку')),
+                          Flexible(child: Text(lib.t('Move to folder', 'Переместить в папку'))),
                         ],
                       ),
                     ),
@@ -4551,12 +4604,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const FolioIcon(FolioGlyph.popout, size: 17),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(child: Text(
                               lib.t(
                                 'Open in new window',
                                 'Открыть в новом окне',
                               ),
-                            ),
+                            )),
                           ],
                         ),
                       ),
@@ -4569,12 +4622,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             size: 18,
                           ),
                           const SizedBox(width: 10),
-                          Text(
+                          Flexible(child: Text(
                             lib.t(
                               n.locked ? 'Lock now' : 'Protect note',
                               n.locked ? 'Заблокировать' : 'Защитить заметку',
                             ),
-                          ),
+                          )),
                         ],
                       ),
                     ),
@@ -4590,6 +4643,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                     if (!n.locked) ...[
+                      PopupMenuItem(
+                        value: 'structure',
+                        child: Row(children: [
+                          const Icon(Icons.toc_rounded, size: 20), const SizedBox(width: 10),
+                          Flexible(child: Text(lib.t('Outline and tags', 'Структура и теги'))),
+                        ]),
+                      ),
                       const PopupMenuDivider(),
                       if (_collaboration.linkFor(n) == null)
                         PopupMenuItem(
@@ -4598,7 +4658,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             children: [
                               const Icon(AppIcons.share, size: 18),
                               const SizedBox(width: 10),
-                              Text(lib.t('Collaborate…', 'Совместное редактирование…')),
+                              Flexible(child: Text(lib.t('Collaborate…', 'Совместное редактирование…'))),
                             ],
                           ),
                         ),
@@ -4618,9 +4678,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const Icon(AppIcons.copy, size: 18),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(child: Text(
                               lib.t('Copy to folder…', 'Скопировать в папку…'),
-                            ),
+                            )),
                           ],
                         ),
                       ),
@@ -4642,10 +4702,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         children: [
                           Icon(AppIcons.trash, size: 18, color: cs.error),
                           const SizedBox(width: 10),
-                          Text(
+                          Flexible(child: Text(
                             lib.t('Move to Recently Deleted', 'Удалить'),
                             style: TextStyle(color: cs.error),
-                          ),
+                          )),
                         ],
                       ),
                     ),
@@ -4729,6 +4789,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   absorbing: n.deleted != null,
                   child: NoteEditor(
                     key: _keyForEditor(n),
+                    showInlineTags: !inspectorVisible,
                     note: n,
                     lib: lib,
                     changed: () => lib.changed(n),
@@ -6157,6 +6218,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _collaboration.dispose();
+    _foldersScroll.dispose();
     search.dispose();
     searchFocus.dispose();
     sidebarFocus.dispose();

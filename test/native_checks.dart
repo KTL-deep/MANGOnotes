@@ -105,11 +105,13 @@ void main(List<String> args) async {
   try {
     await lib.open(directory: path);
     check(lib.notes.isEmpty, 'Fresh library contains no sample notes');
-    final render = await Native.call('renderPdfPage', {
-      'data': _onePagePdf(),
-      'index': 0,
-      'maxEdge': 160,
-    }) as Map<String, dynamic>;
+    final render =
+        await Native.call('renderPdfPage', {
+              'data': _onePagePdf(),
+              'index': 0,
+              'maxEdge': 160,
+            })
+            as Map<String, dynamic>;
     final png = base64Decode(render['data'] as String);
     check(
       render['pageCount'] == 1 &&
@@ -280,7 +282,10 @@ void main(List<String> args) async {
     await storage.flush();
     final afterFailure = Library();
     await afterFailure.open(directory: storagePath);
-    await afterFailure.ensureNoteAttachmentsLoaded(afterFailure.notes.single, requireBytes: true);
+    await afterFailure.ensureNoteAttachmentsLoaded(
+      afterFailure.notes.single,
+      requireBytes: true,
+    );
     check(
       protectFailed &&
           !doc.locked &&
@@ -338,15 +343,21 @@ void main(List<String> args) async {
     await File('$storagePath/$pendingPath').writeAsBytes([1, 2]);
     final pendingDb = NoteDatabase();
     await pendingDb.open(storagePath);
-    await pendingDb.execute('INSERT INTO attachment_cleanup VALUES '
-        '(${NoteDatabase.quote(pendingPath)})');
+    await pendingDb.execute(
+      'INSERT INTO attachment_cleanup VALUES '
+      '(${NoteDatabase.quote(pendingPath)})',
+    );
     pendingDb.close();
     final recovered = Library();
     await recovered.open(directory: storagePath);
-    check(recovered.notes.single.locked &&
-        !await File('$storagePath/$pendingPath').exists() &&
-        (await recovered.db.query('SELECT rel_path FROM attachment_cleanup')).isEmpty,
-        'Reopening retries committed plaintext cleanup without removing the protected note');
+    check(
+      recovered.notes.single.locked &&
+          !await File('$storagePath/$pendingPath').exists() &&
+          (await recovered.db.query(
+            'SELECT rel_path FROM attachment_cleanup',
+          )).isEmpty,
+      'Reopening retries committed plaintext cleanup without removing the protected note',
+    );
     recovered.dispose();
 
     // Real force-kill between attachment file creation and SQLite COMMIT
@@ -355,12 +366,7 @@ void main(List<String> args) async {
     await crashSeed.open(directory: crashDir);
     final committedNote = crashSeed.create();
     committedNote.blocks = [
-      {
-        'type': 'file',
-        'id': uid(),
-        'data': 'Q1JB',
-        'name': 'committed.bin',
-      },
+      {'type': 'file', 'id': uid(), 'data': 'Q1JB', 'name': 'committed.bin'},
     ];
     crashSeed.changed(committedNote);
     await crashSeed.flush();
@@ -415,7 +421,10 @@ void main(List<String> args) async {
     }
     final afterKill = Library();
     await afterKill.open(directory: crashDir);
-    await afterKill.ensureNoteAttachmentsLoaded(afterKill.notes.single, requireBytes: true);
+    await afterKill.ensureNoteAttachmentsLoaded(
+      afterKill.notes.single,
+      requireBytes: true,
+    );
     final integrity = await afterKill.db.query('PRAGMA integrity_check');
     check(
       afterKill.notes.length == 1 &&
@@ -480,7 +489,10 @@ void main(List<String> args) async {
     final migratedNote = migratedLib.notes.firstWhere(
       (x) => x.id == 'legacy-note-1',
     );
-    await migratedLib.ensureNoteAttachmentsLoaded(migratedNote, requireBytes: true);
+    await migratedLib.ensureNoteAttachmentsLoaded(
+      migratedNote,
+      requireBytes: true,
+    );
     final migratedRaw = (await migratedLib.db.query(
       "SELECT payload FROM records WHERE id='legacy-note-1'",
     )).single;
@@ -494,14 +506,21 @@ void main(List<String> args) async {
     migratedLib.dispose();
     final recoveryDir = Directory('$legacyDir/restored');
     await recoveryDir.create();
-    await File('$legacyDir/folio.sqlite.bak-v0').copy('${recoveryDir.path}/folio.sqlite');
+    await File(
+      '$legacyDir/folio.sqlite.bak-v0',
+    ).copy('${recoveryDir.path}/folio.sqlite');
     final recoveryDb = NoteDatabase();
     await recoveryDb.open(recoveryDir.path);
-    final legacyRecord = jsonDecode((await recoveryDb.query(
-        "SELECT payload FROM records WHERE id='legacy-note-1'")).single);
-    check((await recoveryDb.query('PRAGMA integrity_check')).single == 'ok' &&
-        legacyRecord['blocks'][0]['data'] == legacyPdfB64,
-        'Migration snapshot restores the original note and inline bytes independently');
+    final legacyRecord = jsonDecode(
+      (await recoveryDb.query(
+        "SELECT payload FROM records WHERE id='legacy-note-1'",
+      )).single,
+    );
+    check(
+      (await recoveryDb.query('PRAGMA integrity_check')).single == 'ok' &&
+          legacyRecord['blocks'][0]['data'] == legacyPdfB64,
+      'Migration snapshot restores the original note and inline bytes independently',
+    );
     recoveryDb.close();
 
     // --- Stage 2: First-line title, copy, recent notes, system folders, folder move/reorder, per-folder sort, bulk ops ---
@@ -535,7 +554,11 @@ void main(List<String> args) async {
       'Folders support reparenting and prevent cyclic nesting',
     );
     await s2.moveFolder(fBeta, newParentId: null);
-    final reordered = await s2.moveFolderToPosition(fBeta, parentId: null, targetIndex: 0);
+    final reordered = await s2.moveFolderToPosition(
+      fBeta,
+      parentId: null,
+      targetIndex: 0,
+    );
     final rootOrder = s2
         .childFolders(null)
         .where((f) => f.id != 'notes')
@@ -1076,12 +1099,16 @@ void main(List<String> args) async {
       n.blocks.where((b) => b['type'] == 'table').length == 2,
       'Table toolbar adds an editable table',
     );
+    await uiController.ensureVisible(find.text('Row').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('Row').first);
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       (n.blocks[2]['cells'] as List).length == 3,
       'Table row control changes the document',
     );
+    await uiController.ensureVisible(find.text('Column').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('Column').first);
     await uiController.pump(const Duration(milliseconds: 150));
     check(
@@ -1295,6 +1322,30 @@ void main(List<String> args) async {
     n.blocks.remove(mlHeading);
     editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 150));
+    final inspectorToggle = find.byKey(const ValueKey('inspector-toggle'));
+    if (inspectorToggle.evaluate().isNotEmpty) {
+      if (find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
+        await uiController.tap(inspectorToggle);
+        await uiController.pump(const Duration(milliseconds: 300));
+      }
+      check(
+        find
+                .byKey(const ValueKey('inspector-tag-#ideas'))
+                .evaluate()
+                .isNotEmpty &&
+            find
+                .byKey(const ValueKey('inspector-add-tag'))
+                .evaluate()
+                .isNotEmpty,
+        'Focus inspector displays note tags and an add-tag action',
+      );
+      await uiController.tap(inspectorToggle);
+      await uiController.pump(const Duration(milliseconds: 300));
+      check(
+        find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty,
+        'Focus inspector can be collapsed while editing',
+      );
+    }
     check(
       find.byKey(const ValueKey('sidebar-tag-#ideas')).evaluate().isNotEmpty &&
           find
@@ -1454,6 +1505,17 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 350));
     await screenshot('$path/../editor.png');
     // --- Stage 1: Windows UI shell, resizable panes, accents, toolbar, fullscreen, multi-window ---
+    if (inspectorToggle.evaluate().isNotEmpty &&
+        find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
+      await uiController.tap(inspectorToggle);
+      await uiController.pump(const Duration(milliseconds: 300));
+    }
+    check(
+      find.byKey(const ValueKey('focus-rail')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('focus-library')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
+      'Focus desktop rail, combined library and inspector are present',
+    );
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty,
@@ -1567,15 +1629,19 @@ void main(List<String> args) async {
     final amberDark = FolioTheme.build(dark: true, accentId: 'amber');
     check(
       amberLight.dialogTheme.backgroundColor == const Color(0xffffffff) &&
-          amberLight.colorScheme.surfaceContainerHigh == const Color(0xffffffff) &&
+          amberLight.colorScheme.surfaceContainerHigh ==
+              const Color(0xffffffff) &&
           amberLight.colorScheme.surfaceTint == Colors.transparent &&
-          amberDark.dialogTheme.backgroundColor == const Color(0xff18181b) &&
+          amberDark.dialogTheme.backgroundColor == const Color(0xff1f2022) &&
           amberDark.colorScheme.surfaceTint == Colors.transparent,
       'Settings and dialog surfaces stay neutral white/dark with zero yellow tint under Amber accent',
     );
     check(
       find.byKey(const ValueKey('toggle-select-mode')).evaluate().isEmpty &&
-          find.byKey(const ValueKey('workspace-more-menu')).evaluate().isNotEmpty &&
+          find
+              .byKey(const ValueKey('workspace-more-menu'))
+              .evaluate()
+              .isNotEmpty &&
           find.byKey(const ValueKey('list-more-menu')).evaluate().isNotEmpty,
       'Top bars are decluttered and retain their overflow menus',
     );
@@ -1597,10 +1663,12 @@ void main(List<String> args) async {
       find.byKey(const ValueKey('bulk-action-bar')).evaluate().isNotEmpty,
       'Multi-select mode shows the bulk operations bar when notes are selected',
     );
-    await uiController.tap(find.descendant(
-      of: find.byKey(const ValueKey('bulk-action-bar')),
-      matching: find.byTooltip('Cancel'),
-    ));
+    await uiController.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('bulk-action-bar')),
+        matching: find.byTooltip('Cancel'),
+      ),
+    );
     await uiController.pump(const Duration(milliseconds: 200));
     final nowDt = DateTime.now();
     final old30 = lib.create()
@@ -2211,7 +2279,8 @@ void main(List<String> args) async {
     await lib.folderSave(retroChild);
     final retroNote = lib.create(retroChild.id)
       ..title = 'Existing Legacy Note'
-      ..tags = 'legacy_tag' // bare tag without `#`
+      ..tags =
+          'legacy_tag' // bare tag without `#`
       ..blocks = [
         {'id': uid(), 'type': 'text', 'text': 'Old note', 'marks': <dynamic>[]},
         {
@@ -2370,8 +2439,16 @@ void main(List<String> args) async {
     s5Editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 120));
     // Sidebar multi-tag AND/OR filter UI
+    await uiController.ensureVisible(
+      find.byKey(const ValueKey('sidebar-tag-#ideas')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.byKey(const ValueKey('sidebar-tag-#ideas')));
     await uiController.pump(const Duration(milliseconds: 150));
+    await uiController.ensureVisible(
+      find.byKey(const ValueKey('sidebar-tag-#личное')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.byKey(const ValueKey('sidebar-tag-#личное')));
     await uiController.pump(const Duration(milliseconds: 150));
     check(
@@ -2379,13 +2456,25 @@ void main(List<String> args) async {
           find.byKey(const ValueKey('tag-match-any')).evaluate().isNotEmpty,
       'Selecting multiple sidebar tags exposes AND/OR filter toggle',
     );
+    await uiController.ensureVisible(
+      find.byKey(const ValueKey('tag-match-any')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.byKey(const ValueKey('tag-match-any')));
     await uiController.pump(const Duration(milliseconds: 120));
     check(
       lib.tagMatchMode == 'any',
       'Tag match toggle switches between AND and OR filter modes',
     );
+    await uiController.ensureVisible(
+      find.byKey(const ValueKey('tag-match-all')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.byKey(const ValueKey('tag-match-all')));
+    await uiController.ensureVisible(
+      find.byKey(const ValueKey('tag-filter-clear')),
+    );
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.byKey(const ValueKey('tag-filter-clear')));
     await uiController.pump(const Duration(milliseconds: 150));
     // Smart Folder Rule Builder Dialog visual & functional check
@@ -2424,7 +2513,9 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 200));
     await uiController.tap(find.text(n.title).first);
     await uiController.pump(const Duration(milliseconds: 420));
-    final s61Editor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final s61Editor = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
     s61Editor.setFormattingVisible(true);
     await uiController.pump(const Duration(milliseconds: 260));
     final paragraphStyles = find.byKey(const ValueKey('format-panel'));
@@ -2461,12 +2552,17 @@ tags: [работа, #план]
 
 Текст с **жирным**, *курсивом*, ~~зачёркнутым~~, `кодом` и [ссылкой](https://example.com).
 ''';
-    final mdParsed = MarkdownImporter.parse(mdSample, fallbackTitle: 'fallback');
+    final mdParsed = MarkdownImporter.parse(
+      mdSample,
+      fallbackTitle: 'fallback',
+    );
     check(
       mdParsed.title == 'Импорт Markdown' &&
           mdParsed.tags.contains('#работа') &&
           mdParsed.blocks.any((b) => b['type'] == 'divider') &&
-          mdParsed.blocks.any((b) => b['type'] == 'check' && b['done'] == true) &&
+          mdParsed.blocks.any(
+            (b) => b['type'] == 'check' && b['done'] == true,
+          ) &&
           mdParsed.blocks.any((b) => b['type'] == 'table') &&
           mdParsed.blocks.any((b) => b['quote'] == true) &&
           mdParsed.blocks.any((b) => b['list'] == 'bullet') &&
@@ -2514,11 +2610,13 @@ tags: [работа, #план]
           exportPdfObjects.contains('https://example.com'),
       'Exported PDF includes Unicode text mapping and a real link annotation',
     );
-    final exportRender = await Native.call('renderPdfPage', {
-      'data': base64Encode(expPdf),
-      'index': 0,
-      'maxEdge': 160,
-    }) as Map<String, dynamic>;
+    final exportRender =
+        await Native.call('renderPdfPage', {
+              'data': base64Encode(expPdf),
+              'index': 0,
+              'maxEdge': 160,
+            })
+            as Map<String, dynamic>;
     check(
       (exportRender['pageCount'] as int) >= 1 &&
           base64Decode(exportRender['data'] as String).take(4).join(',') ==
@@ -2599,7 +2697,9 @@ tags: [работа, #план]
     final swipeFinder = find.byKey(ValueKey('swipe-${gNote2.id}'));
     await uiController.drag(swipeFinder, const Offset(110, 0));
     await uiController.pump(const Duration(milliseconds: 360));
-    final pinTrayShown = find.byKey(ValueKey('swipe-pin-${gNote2.id}')).evaluate().isNotEmpty && !gNote2.pinned;
+    final pinTrayShown =
+        find.byKey(ValueKey('swipe-pin-${gNote2.id}')).evaluate().isNotEmpty &&
+        !gNote2.pinned;
     await uiController.drag(swipeFinder, const Offset(110, 0));
     await uiController.pump(const Duration(milliseconds: 360));
     final secondSwipePinned = gNote2.pinned;
@@ -2607,13 +2707,22 @@ tags: [работа, #план]
     await uiController.pump(const Duration(milliseconds: 360));
     final actionTrayShown =
         find.byKey(ValueKey('swipe-move-${gNote2.id}')).evaluate().isNotEmpty &&
-        find.byKey(ValueKey('swipe-share-${gNote2.id}')).evaluate().isNotEmpty &&
-        find.byKey(ValueKey('swipe-delete-${gNote2.id}')).evaluate().isNotEmpty &&
+        find
+            .byKey(ValueKey('swipe-share-${gNote2.id}'))
+            .evaluate()
+            .isNotEmpty &&
+        find
+            .byKey(ValueKey('swipe-delete-${gNote2.id}'))
+            .evaluate()
+            .isNotEmpty &&
         gNote2.deleted == null;
     await uiController.drag(swipeFinder, const Offset(-140, 0));
     await uiController.pump(const Duration(milliseconds: 360));
     check(
-      pinTrayShown && secondSwipePinned && actionTrayShown && gNote2.deleted != null,
+      pinTrayShown &&
+          secondSwipePinned &&
+          actionTrayShown &&
+          gNote2.deleted != null,
       'Two-step swipe reveals Pin / Move+Share+Delete trays on first swipe and executes on second swipe',
     );
 
@@ -2622,13 +2731,21 @@ tags: [работа, #план]
     await uiController.pump(const Duration(milliseconds: 280));
     final catalogItems = lib.attachmentCatalog();
     check(
-      find.byKey(const ValueKey('attachments-catalog-view')).evaluate().isNotEmpty &&
+      find
+              .byKey(const ValueKey('attachments-catalog-view'))
+              .evaluate()
+              .isNotEmpty &&
           catalogItems.isNotEmpty &&
-          find.byKey(ValueKey('att-source-${catalogItems.first.id}')).evaluate().isNotEmpty,
+          find
+              .byKey(ValueKey('att-source-${catalogItems.first.id}'))
+              .evaluate()
+              .isNotEmpty,
       'Attachments tab renders concrete attachments with clickable source-note badges',
     );
     await screenshot('$path/../stage63-attachments.png');
-    await uiController.tap(find.byKey(ValueKey('att-source-${catalogItems.first.id}')));
+    await uiController.tap(
+      find.byKey(ValueKey('att-source-${catalogItems.first.id}')),
+    );
     await uiController.pump(const Duration(milliseconds: 300));
     check(
       find.byType(NoteEditor).evaluate().isNotEmpty,
@@ -2637,7 +2754,11 @@ tags: [работа, #план]
 
     // Startup last note preference & WebDAV test connection validation
     await lib.preference('openLastNoteOnStartup', 'true');
-    final badDav = await lib.testWebDavConnection('http://insecure.local', 'u', 'p');
+    final badDav = await lib.testWebDavConnection(
+      'http://insecure.local',
+      'u',
+      'p',
+    );
     check(
       lib.openLastNoteOnStartup &&
           lib.resolveLastOpenedNote() != null &&
@@ -2648,35 +2769,36 @@ tags: [работа, #план]
     // WebDAV URL auto-completion (Nextcloud login URL, dot login, subfolder, concrete file)
     check(
       Library.normalizeWebDavEndpoint(
-            'https://cloud.example/remote.php/dav/files/alice/',
-            'alice',
-          ) ==
-          'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
-          Library.normalizeWebDavEndpoint(
-            'https://cloud.example/remote.php/dav/files/john.doe',
-            'john.doe',
-          ) ==
-              'https://cloud.example/remote.php/dav/files/john.doe/MANGOnotes/sync.folio' &&
-          Library.normalizeWebDavEndpoint(
-            'https://cloud.example/remote.php/dav/files/',
-            'alice',
-          ) ==
+                'https://cloud.example/remote.php/dav/files/alice/',
+                'alice',
+              ) ==
               'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
           Library.normalizeWebDavEndpoint(
-            'https://cloud.example/remote.php/dav/files/alice/Notes/',
-            'alice',
-          ) ==
+                'https://cloud.example/remote.php/dav/files/john.doe',
+                'john.doe',
+              ) ==
+              'https://cloud.example/remote.php/dav/files/john.doe/MANGOnotes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+                'https://cloud.example/remote.php/dav/files/',
+                'alice',
+              ) ==
+              'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
+          Library.normalizeWebDavEndpoint(
+                'https://cloud.example/remote.php/dav/files/alice/Notes/',
+                'alice',
+              ) ==
               'https://cloud.example/remote.php/dav/files/alice/Notes/sync.folio' &&
           Library.normalizeWebDavEndpoint(
-            'https://cloud.example/remote.php/dav/files/alice/custom.folio',
-            'alice',
-          ) ==
+                'https://cloud.example/remote.php/dav/files/alice/custom.folio',
+                'alice',
+              ) ==
               'https://cloud.example/remote.php/dav/files/alice/custom.folio',
       'WebDAV endpoint normalization auto-appends /MANGOnotes/sync.folio after Nextcloud login',
     );
     // Encrypted WebDAV credentials & startup/edit sync preferences persist silently via DPAPI
     await lib.saveWebDavConfig(
-      url: 'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio',
+      url:
+          'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio',
       user: 'alice',
       password: 'app-pass-secret-123',
       syncOnStartup: true,
@@ -2994,7 +3116,9 @@ tags: [работа, #план]
     final pastedImgOk = await s6Editor.pasteClipboardAttachment();
     await uiController.pump(const Duration(milliseconds: 120));
     final caretId = s6Editor.activeId;
-    final caretIndex = linkHostNote.blocks.indexWhere((b) => b['id'] == caretId);
+    final caretIndex = linkHostNote.blocks.indexWhere(
+      (b) => b['id'] == caretId,
+    );
     check(
       clipImgOk &&
           pastedImgOk &&
@@ -3004,7 +3128,8 @@ tags: [работа, #план]
           caretIndex > 0 &&
           linkHostNote.blocks[caretIndex - 1]['type'] == 'file' &&
           s6Editor.focus(caretId).hasFocus &&
-          s6Editor.active?.selection == const TextSelection.collapsed(offset: 0),
+          s6Editor.active?.selection ==
+              const TextSelection.collapsed(offset: 0),
       'Pasting an image moves the caret to the paragraph immediately below it',
     );
     // Verify left sidebar tags are flush-left aligned & New Folder dialog offers Make Smart Folder
@@ -3012,7 +3137,11 @@ tags: [работа, #план]
         .getTopLeft(find.byKey(const ValueKey('sidebar-tag-#ideas')))
         .dx;
     check(
-      sidebarTagX < 36,
+      sidebarTagX -
+              uiController
+                  .getTopLeft(find.byKey(const ValueKey('focus-library')))
+                  .dx <
+          36,
       'Tags in the left sidebar are aligned to the left edge',
     );
     await uiController.tap(find.byTooltip('New folder').first);
@@ -3175,8 +3304,30 @@ tags: [работа, #план]
       find.byType(NoteEditor).evaluate().isNotEmpty,
       'Narrow layout retains the selected note',
     );
-    await uiController.tap(find.byTooltip('Рисовать'));
-    await uiController.pump(const Duration(milliseconds: 150));
+    final drawControl = find.byKey(const ValueKey('focus-draw'));
+    if (drawControl.hitTestable().evaluate().isEmpty) {
+      await uiController.tap(find.byKey(const ValueKey('editor-text-tools')));
+      await uiController.pump(const Duration(milliseconds: 500));
+      final menuDraw = find.text('Рисовать').hitTestable();
+      check(
+        menuDraw.evaluate().isNotEmpty,
+        'Drawing is available in the phone toolbar overflow',
+      );
+      await uiController.tap(menuDraw);
+    } else {
+      await uiController.tap(drawControl);
+    }
+    for (
+      var frame = 0;
+      frame < 12 && find.byType(InkSheet).evaluate().isEmpty;
+      frame++
+    ) {
+      await uiController.pump(const Duration(milliseconds: 100));
+    }
+    check(
+      find.byType(InkSheet).evaluate().isNotEmpty,
+      'Drawing opens from the Focus toolbar on a phone',
+    );
     await screenshot('$path/../phone-drawing.png');
     await uiController.tap(find.text('Готово').last);
     await uiController.pump(const Duration(milliseconds: 300));
@@ -3185,8 +3336,9 @@ tags: [работа, #план]
       'Drawing can be saved and closed at phone width',
     );
     await uiController.tap(find.byTooltip('Заметки'));
-    final visibleListMenu =
-        find.byKey(const ValueKey('list-more-menu')).hitTestable();
+    final visibleListMenu = find
+        .byKey(const ValueKey('list-more-menu'))
+        .hitTestable();
     bool phoneListShown() =>
         visibleListMenu.evaluate().isNotEmpty &&
         find.byType(NoteEditor).hitTestable().evaluate().isEmpty;
@@ -3215,10 +3367,10 @@ tags: [работа, #план]
       !n.pinned && find.text('Сегодня').evaluate().isNotEmpty,
       'Swiping a selected note can unpin it and regroup it by date',
     );
-    await uiController.tap(find.text('Папки'));
+    await uiController.tap(find.byKey(const ValueKey('back-to-folders')));
     await uiController.pump(const Duration(milliseconds: 400));
     check(
-      find.text('На устройстве').evaluate().isNotEmpty,
+      find.byKey(const ValueKey('focus-bottom-nav')).evaluate().isNotEmpty,
       'Phone back navigation opens the grouped folders screen',
     );
     await screenshot('$path/../phone-folders.png');
@@ -3241,8 +3393,14 @@ tags: [работа, #план]
         await uiController.longPress(folderTextFinder.first);
         await uiController.pump(const Duration(milliseconds: 350));
         final hasSheet =
-            find.byKey(const ValueKey('folder-sheet-rename')).evaluate().isNotEmpty &&
-            find.byKey(const ValueKey('folder-sheet-delete')).evaluate().isNotEmpty;
+            find
+                .byKey(const ValueKey('folder-sheet-rename'))
+                .evaluate()
+                .isNotEmpty &&
+            find
+                .byKey(const ValueKey('folder-sheet-delete'))
+                .evaluate()
+                .isNotEmpty;
         check(
           hasSheet,
           'Long-pressing a folder on mobile opens the folder settings bottom sheet',
@@ -3276,7 +3434,9 @@ tags: [работа, #план]
       'Swiping left from the right edge of the notes list opens the last opened note',
     );
     // Stage 6.4: Android IME Enter in title (onChanged newline fallback) moves focus & trailing text to body
-    final phoneEd = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final phoneEd = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
     final origTitle = phoneEd.note.title;
     final firstTextBlk = phoneEd.note.blocks
         .where((b) => b['type'] == 'text' || b['type'] == 'check')

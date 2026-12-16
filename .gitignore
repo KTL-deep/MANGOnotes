@@ -41,3 +41,6 @@ Thumbs.db
 
 # Local user materials (never push to GitHub)
 inbox/
+
+# Flutter-generated Android registrant
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java

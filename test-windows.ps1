@@ -30,6 +30,8 @@ Copy-Item "$engine\windows-x64\icudtl.dat" "$runner\data" -Force
 Copy-Item "$sdk\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf" "$runner\data\flutter_assets\fonts" -Force
 New-Item -ItemType Directory -Force "$runner\data\flutter_assets\assets\pdf_fonts" | Out-Null
 Copy-Item "$PSScriptRoot\assets\pdf_fonts\*" "$runner\data\flutter_assets\assets\pdf_fonts" -Recurse -Force
+New-Item -ItemType Directory -Force "$runner\data\flutter_assets\android\app\src\main\res\mipmap-xxxhdpi" | Out-Null
+Copy-Item "$PSScriptRoot\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$runner\data\flutter_assets\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" -Force
 [IO.File]::WriteAllText("$runner\data\flutter_assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
 [IO.File]::WriteAllBytes("$runner\data\flutter_assets\AssetManifest.bin", [byte[]](13,0))
 Copy-Item "$runner\data\flutter_assets\*" "$bundle\data\flutter_assets" -Recurse -Force

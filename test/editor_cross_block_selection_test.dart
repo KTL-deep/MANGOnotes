@@ -168,7 +168,7 @@ void main() {
     expect(note.blocks.last['marks'], [{'a': 0, 'b': 3, 's': 'bold'}]);
   });
 
-  testWidgets('bottom tools appear in order without shortcut hints', (
+  testWidgets('Focus shelf keeps formatting, lists and file actions in order', (
     tester,
   ) async {
     final lib = Library()..autoCorrect = false;
@@ -181,14 +181,23 @@ void main() {
     final labels = tester.widgetList<Tooltip>(
       find.descendant(of: toolbar, matching: find.byType(Tooltip)),
     ).map((tip) => tip.message).whereType<String>().toList();
-    expect(labels.take(6), [
+    expect(labels.take(10), [
       'Formatting',
+      'Bold',
+      'Italic',
+      'Underline',
+      'Strikethrough',
+      'Bulleted list',
+      'Numbered list',
       'Add checklist item',
-      'Attach a file',
       'Add / Edit Link',
-      'Add table',
-      'Draw',
+      'Attach a file',
     ]);
+    expect(labels, contains('Add table'));
+    await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
+    await tester.pumpAndSettle();
+    expect(find.text('Draw'), findsOneWidget);
+    expect(find.text('Copy with formatting'), findsOneWidget);
   });
 
   testWidgets('Ctrl+A selects a contiguous checklist, then the document', (
