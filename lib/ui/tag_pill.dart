@@ -20,7 +20,10 @@ class TagColors {
   ];
 
   static Color accentFor(String tag, {required bool dark}) {
-    final normalized = tag.trim().toLowerCase().replaceFirst(RegExp(r'^#+'), '');
+    final normalized = tag.trim().toLowerCase().replaceFirst(
+      RegExp(r'^#+'),
+      '',
+    );
     final digest = sha256.convert(utf8.encode(normalized)).bytes;
     final pair = _palette[digest[0] % _palette.length];
     return dark ? pair.dark : pair.light;
@@ -72,25 +75,29 @@ class TagPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: '#',
-                  style: TextStyle(
-                    letterSpacing: 1.5,
-                    color: hue.withValues(alpha: .82),
+          Flexible(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: '#',
+                    style: TextStyle(
+                      letterSpacing: 1.5,
+                      color: hue.withValues(alpha: .82),
+                    ),
                   ),
-                ),
-                TextSpan(text: labelText),
-              ],
-            ),
-            style: TextStyle(
-              fontSize: fontSize,
-              height: 1.15,
-              leadingDistribution: TextLeadingDistribution.even,
-              fontWeight: FontWeight.w600,
-              color: hue,
+                  TextSpan(text: labelText),
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: fontSize,
+                height: 1.15,
+                leadingDistribution: TextLeadingDistribution.even,
+                fontWeight: FontWeight.w600,
+                color: hue,
+              ),
             ),
           ),
           if (onRemove != null) ...[
