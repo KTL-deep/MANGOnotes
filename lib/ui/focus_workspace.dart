@@ -15,110 +15,16 @@ class FocusBrand extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = phone ? 30.0 : 25.0;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Image.asset(
-          'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
-          width: size,
-          height: size,
-          filterQuality: FilterQuality.medium,
-          excludeFromSemantics: true,
-        ),
-        const SizedBox(width: 9),
-        Flexible(
-          child: Text(
-            'MANGOnotes',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: phone ? 20 : 16,
-              letterSpacing: -.4,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Folder & note lists have independent scroll positions. This split adjusts
-/// only the current workspace, leaving stored desktop widths unchanged.
-class FocusShelf extends StatefulWidget {
-  final Widget folders;
-  final Widget Function(bool needsFolderBack) notesBuilder;
-  final Widget? footer;
-  final bool showFolders, browsingFolders, footerExpanded;
-  const FocusShelf({
-    super.key,
-    required this.folders,
-    required this.notesBuilder,
-    required this.showFolders,
-    required this.browsingFolders,
-    this.footer,
-    this.footerExpanded = true,
-  });
-  @override
-  State<FocusShelf> createState() => _FocusShelfState();
-}
-
-class _FocusShelfState extends State<FocusShelf> {
-  static const _defaultRatio = .50;
-  double _ratio = _defaultRatio;
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return LayoutBuilder(
-      builder: (context, box) {
-        final height = box.maxHeight;
-        final footerLimit = widget.footer == null || height < 110
-            ? 0.0
-            : (height * .32).clamp(42.0, widget.footerExpanded ? 176.0 : 44.0);
-        final bodyHeight = height - footerLimit;
-        final split = widget.showFolders && bodyHeight >= 320;
-        final folderHeight = split
-            ? (bodyHeight * _ratio).clamp(115.0, bodyHeight - 185)
-            : 0.0;
-        return Column(
-          children: [
-            if (split) ...[
-              SizedBox(height: folderHeight, child: widget.folders),
-              MouseRegion(
-                cursor: SystemMouseCursors.resizeRow,
-                child: GestureDetector(
-                  key: const ValueKey('focus-shelf-divider'),
-                  behavior: HitTestBehavior.opaque,
-                  onDoubleTap: () => setState(() => _ratio = _defaultRatio),
-                  onVerticalDragUpdate: (d) => setState(() {
-                    _ratio = ((folderHeight + d.delta.dy) / bodyHeight).clamp(
-                      .15,
-                      .78,
-                    );
-                  }),
-                  child: Divider(
-                    height: 9,
-                    thickness: 1,
-                    indent: 14,
-                    endIndent: 14,
-                    color: cs.outlineVariant.withValues(alpha: .7),
-                  ),
-                ),
-              ),
-            ],
-            Expanded(
-              child: !split && widget.showFolders && widget.browsingFolders
-                  ? widget.folders
-                  : widget.notesBuilder(!split && widget.showFolders),
-            ),
-            if (widget.footer case final footer? when footerLimit > 0)
-              ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: footerLimit),
-                child: footer,
-              ),
-          ],
-        );
-      },
+    return Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: 1,
+      child: Image.asset(
+        'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
+        width: size,
+        height: size,
+        filterQuality: FilterQuality.medium,
+        semanticLabel: 'MANGOnotes',
+      ),
     );
   }
 }

@@ -71,6 +71,7 @@ class AttachmentCatalogItem {
 class Library extends ChangeNotifier {
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
+  static const double defaultOutlineWidth = 236;
   final db = NoteDatabase();
   late AttachmentStore attachments;
   String dataDirectory = '';
@@ -92,6 +93,8 @@ class Library extends ChangeNotifier {
   String? lastOpenedNoteId;
   double sidebarWidth = defaultSidebarWidth;
   double listWidth = defaultListWidth;
+  double outlineWidth = defaultOutlineWidth;
+  bool showOutline = false;
   bool showFolders = true;
   bool showGlobalTags = true;
   bool typographicReplacements = true;
@@ -355,6 +358,11 @@ class Library extends ChangeNotifier {
         (double.tryParse(await db.getSetting('listWidth') ?? '') ??
                 defaultListWidth)
             .clamp(240.0, 520.0);
+    outlineWidth =
+        (double.tryParse(await db.getSetting('outlineWidth') ?? '') ??
+                defaultOutlineWidth)
+            .clamp(168.0, 360.0);
+    showOutline = (await db.getSetting('showOutline')) == 'true';
     showFolders = (await db.getSetting('showFolders') ?? 'true') != 'false';
     showGlobalTags = (await db.getSetting('showGlobalTags')) != 'false';
     typographicReplacements =
@@ -1779,6 +1787,13 @@ class Library extends ChangeNotifier {
           240.0,
           520.0,
         );
+      case 'outlineWidth':
+        outlineWidth = (double.tryParse(value) ?? defaultOutlineWidth).clamp(
+          168.0,
+          360.0,
+        );
+      case 'showOutline':
+        showOutline = value == 'true';
       case 'showFolders':
         showFolders = value != 'false';
       case 'showGlobalTags':
@@ -1824,9 +1839,13 @@ class Library extends ChangeNotifier {
   Future<void> resetLayout() async {
     sidebarWidth = defaultSidebarWidth;
     listWidth = defaultListWidth;
+    outlineWidth = defaultOutlineWidth;
+    showOutline = false;
     showFolders = true;
     await db.setting('sidebarWidth', '$defaultSidebarWidth');
     await db.setting('listWidth', '$defaultListWidth');
+    await db.setting('outlineWidth', '$defaultOutlineWidth');
+    await db.setting('showOutline', 'false');
     await db.setting('showFolders', 'true');
     notifyListeners();
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -1324,6 +1325,11 @@ void main(List<String> args) async {
     editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 150));
     final inspectorToggle = find.byKey(const ValueKey('inspector-toggle'));
+    check(
+      !lib.showOutline &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty,
+      'Outline is closed by default in the three-column workspace',
+    );
     if (inspectorToggle.evaluate().isNotEmpty) {
       if (find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
         await uiController.tap(inspectorToggle);
@@ -1506,6 +1512,17 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 350));
     await screenshot('$path/../editor.png');
     // --- Stage 1: Windows UI shell, resizable panes, accents, toolbar, fullscreen, multi-window ---
+    // Optional native QA stress viewport: exercise responsive divider limits on
+    // a large monitor without changing the user or system display settings.
+    final stressWidth = double.tryParse(Platform.environment['MANGO_STRESS_LAYOUT_WIDTH'] ?? '');
+    if (stressWidth != null) {
+      final stressDpr = View.of(uiController.element(find.byType(app.Home))).devicePixelRatio;
+      await Native.call('testWindowSize', {
+        'width': (stressWidth * stressDpr).round(),
+        'height': (800 * stressDpr).round(),
+      });
+      await uiController.pump(const Duration(milliseconds: 350));
+    }
     if (inspectorToggle.evaluate().isNotEmpty &&
         find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
       await uiController.tap(inspectorToggle);
@@ -1516,8 +1533,11 @@ void main(List<String> args) async {
           find.byKey(const ValueKey('folder-sidebar-toggle')).hitTestable().evaluate().isNotEmpty &&
           find.byKey(const ValueKey('close-inspector')).evaluate().isEmpty &&
           find.byKey(const ValueKey('focus-library')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
-      'Workspace shows the combined library and inspector without the old rail or inspector X',
+          find.byKey(const ValueKey('focus-notes-column')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('notes-compose')).hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty &&
+          find.text('MANGOnotes').evaluate().isEmpty,
+      'Folders, notes, compose and optional outline render without the removed chrome',
     );
     final focusModeButton = find.byKey(const ValueKey('workspace-focus-mode'));
     final editorBeforeFocus = uiController.state<NoteEditorState>(
@@ -1536,6 +1556,11 @@ void main(List<String> args) async {
               .hitTestable()
               .evaluate()
               .isEmpty &&
+          find
+               .byKey(const ValueKey('focus-notes-column'))
+               .hitTestable()
+               .evaluate()
+               .isEmpty &&
           find
               .byKey(const ValueKey('focus-inspector'))
               .hitTestable()
@@ -1556,6 +1581,11 @@ void main(List<String> args) async {
               .hitTestable()
               .evaluate()
               .isNotEmpty &&
+          find
+               .byKey(const ValueKey('focus-notes-column'))
+               .hitTestable()
+               .evaluate()
+               .isNotEmpty &&
           find
               .byKey(const ValueKey('focus-inspector'))
               .hitTestable()
@@ -1590,8 +1620,9 @@ void main(List<String> args) async {
     check(!lib.compactNoteList, 'Standard note list density can be restored');
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty,
-      'Resizable split-pane dividers render in desktop layout',
+          find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('inspector-divider')).evaluate().isNotEmpty,
+      'Folders, notes and outline each have their own width divider',
     );
     final initialSidebarW = lib.sidebarWidth;
     await uiController.drag(
@@ -1603,19 +1634,62 @@ void main(List<String> args) async {
       lib.sidebarWidth > initialSidebarW + 20,
       'Dragging sidebar divider resizes the navigation pane',
     );
+    // A docked outline consumes extra width. Close it before exercising the
+    // independent notes divider so even a narrow CI monitor has room to drag.
+    // Reopen it afterward to verify its own saved width was not overwritten.
+    final initialOutlineW = lib.outlineWidth;
+    await uiController.tap(inspectorToggle);
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      !lib.showOutline &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty,
+      'Outline can close independently before resizing notes',
+    );
+    final noteColumn = find.byKey(const ValueKey('focus-notes-column'));
+    final initialNoteColumnW = uiController.getSize(noteColumn).width;
+    final initialListW = lib.listWidth;
+    final editorWidth = uiController.getSize(find.byType(NoteEditor)).width;
+    // Negative drag is intentional when the responsive editor minimum
+    // prevents growth; in either direction the actual column must move.
+    final dx = editorWidth > 392 ? 36.0 : -36.0;
+    await uiController.drag(
+      find.byKey(const ValueKey('list-divider')),
+      Offset(dx, 0),
+    );
+    await uiController.pump(const Duration(milliseconds: 220));
+    final savedDelta = lib.listWidth - initialListW;
+    final renderedDelta = uiController.getSize(noteColumn).width - initialNoteColumnW;
+    check(
+      savedDelta * dx > 12 * dx.abs() &&
+          renderedDelta * dx > 12 * dx.abs() &&
+          lib.outlineWidth == initialOutlineW,
+      'Resizing notes does not overwrite the saved outline width',
+    );
+    await uiController.tap(inspectorToggle);
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      lib.showOutline && lib.outlineWidth == initialOutlineW &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
+      'Reopening outline restores its independent saved width',
+    );
     await lib.flush();
     final layoutRead = Library();
     await layoutRead.open(directory: path);
     check(
-      (layoutRead.sidebarWidth - lib.sidebarWidth).abs() < 1.5,
-      'Resized panel width persists across reopening',
+      (layoutRead.sidebarWidth - lib.sidebarWidth).abs() < 1.5 &&
+          (layoutRead.listWidth - lib.listWidth).abs() < 1.5 &&
+          (layoutRead.outlineWidth - initialOutlineW).abs() < 1.5 &&
+          layoutRead.showOutline,
+      'Independent column widths and explicit outline visibility persist after reopening',
     );
     layoutRead.dispose();
     await lib.resetLayout();
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       lib.sidebarWidth == Library.defaultSidebarWidth &&
-          lib.listWidth == Library.defaultListWidth,
+          lib.listWidth == Library.defaultListWidth &&
+          lib.outlineWidth == Library.defaultOutlineWidth &&
+          !lib.showOutline,
       'Reset layout restores default panel widths',
     );
     final libraryToggle = find.byKey(const ValueKey('folder-sidebar-toggle'));
@@ -1630,8 +1704,10 @@ void main(List<String> args) async {
     await uiController.tap(libraryToggle);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
-      libraryPane.evaluate().isEmpty && libraryToggle.hitTestable().evaluate().isNotEmpty,
-      'Bottom library chevron collapses the pane and remains available to reopen it',
+      libraryPane.evaluate().isEmpty &&
+          libraryToggle.hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('focus-notes-column')).evaluate().isNotEmpty,
+      'Collapsing the folder column keeps notes/compose visible and folders reopenable',
     );
     await uiController.tap(libraryToggle);
     await uiController.pump(const Duration(milliseconds: 200));
@@ -3349,27 +3425,101 @@ tags: [работа, #план]
           linkTargetNote.id,
       'Clicking an internal link navigates to the target note',
     );
-    await uiController.tap(find.byKey(const ValueKey('nav-back')));
+    check(
+      find.byKey(const ValueKey('nav-back')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('nav-forward')).evaluate().isEmpty,
+      'The title bar no longer shows the history buttons',
+    );
+    // Windows sends both KeyData and the corresponding flutter/keyevent
+    // payload. Deliver the pair to the actual binding: calling
+    // HardwareKeyboard.handleKeyEvent alone bypasses focused Shortcuts.
+    Future<bool> sendWindowsKey(
+      PhysicalKeyboardKey physical,
+      LogicalKeyboardKey logical, {
+      required bool down,
+    }) async {
+      final handledData = ui.PlatformDispatcher.instance.onKeyData!(
+        ui.KeyData(
+          type: down ? ui.KeyEventType.down : ui.KeyEventType.up,
+          physical: physical.usbHidUsage,
+          logical: logical.keyId,
+          timeStamp: Duration.zero,
+          character: null,
+          synthesized: false,
+        ),
+      );
+      final raw = SystemChannels.keyEvent;
+      final response = Completer<bool>();
+      ui.channelBuffers.push(
+        raw.name,
+        raw.codec.encodeMessage(
+          KeyEventSimulator.getKeyData(
+            logical,
+            physicalKey: physical,
+            platform: 'windows',
+            isDown: down,
+          ),
+        ),
+        (data) {
+          final decoded = raw.codec.decodeMessage(data) as Map?;
+          response.complete(decoded?['handled'] == true);
+        },
+      );
+      return (await response.future) || handledData;
+    }
+
+    Future<void> historyShortcut({required bool forward}) async {
+      final current = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+      current.titleFocus.requestFocus();
+      await uiController.pump(const Duration(milliseconds: 100));
+      if (!current.titleFocus.hasPrimaryFocus) {
+        throw StateError('History QA could not focus the note title');
+      }
+      final arrow = forward ? PhysicalKeyboardKey.arrowRight : PhysicalKeyboardKey.arrowLeft;
+      final logical = forward ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft;
+      await sendWindowsKey(PhysicalKeyboardKey.altLeft, LogicalKeyboardKey.altLeft, down: true);
+      try {
+        try {
+          if (!await sendWindowsKey(arrow, logical, down: true)) {
+            throw StateError('Windows Alt+${logical.keyLabel} was not handled');
+          }
+        } finally {
+          await sendWindowsKey(arrow, logical, down: false);
+        }
+      } finally {
+        await sendWindowsKey(PhysicalKeyboardKey.altLeft, LogicalKeyboardKey.altLeft, down: false);
+      }
+    }
+    await historyShortcut(forward: false);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
       uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
           linkHostNote.id,
-      'Back button navigates to the previous note in history',
+      'Alt+Left navigates to the previous note in history',
     );
-    await uiController.tap(find.byKey(const ValueKey('nav-forward')));
+    await historyShortcut(forward: true);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
       uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
           linkTargetNote.id,
-      'Forward button returns to the linked note in history',
+      'Alt+Right returns to the linked note in history',
     );
     // Deleted target handling: trash target note -> host shows broken-link badge safely
     lib.trash(linkTargetNote);
-    await uiController.tap(find.byKey(const ValueKey('nav-back')));
+    await historyShortcut(forward: false);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
-      find.textContaining('deleted').evaluate().isNotEmpty,
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+              linkHostNote.id &&
+          find.textContaining('deleted').evaluate().isNotEmpty,
       'Links to deleted target notes display a clear broken-link indicator',
+    );
+    await historyShortcut(forward: true);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+          linkHostNote.id,
+      'Alt+Right does not open a deleted history target',
     );
     // Native Windows Quick Note floating window, TopMost, Hide, Hot Corner & Browser Capture
     final qnCount = await Native.openQuickNote();
@@ -3687,8 +3837,9 @@ tags: [работа, #план]
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('focus-notes-column')).evaluate().isNotEmpty &&
           find.byType(NoteEditor).evaluate().isNotEmpty,
-      'Tablet width (>= 900dp) uses the full 3-pane desktop layout',
+      'Tablet width uses three full-height columns without squeezing in an outline',
     );
     await screenshot('$path/../tablet.png');
     await Native.call('testWindowSize', {'width': 450, 'height': 650});
