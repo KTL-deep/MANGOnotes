@@ -10,6 +10,7 @@ import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'editor/note_find.dart';
 import 'editor/note_find_bar.dart';
 import 'editor/focus_toolbar.dart';
+import 'editor/file_drop_target.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
 import 'data/shortcut_config.dart';
@@ -656,6 +657,7 @@ class NoteEditor extends StatefulWidget {
   /// The currently visible section in document order, or null before it.
   /// Only called after layout, and never with a protected note's headings.
   final ValueChanged<String?>? onActiveSectionChanged;
+  final bool Function()? canReceiveFileDrop;
   final String? highlightSectionBlockId;
 
   /// The desktop inspector may host tag controls outside the document.
@@ -668,6 +670,7 @@ class NoteEditor extends StatefulWidget {
     this.onNavigateToNote,
     this.onFormattingChanged,
     this.onActiveSectionChanged,
+    this.canReceiveFileDrop,
     this.highlightSectionBlockId,
     this.showInlineTags = true,
   });
@@ -774,8 +777,8 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _history = [];
   final List<String> _future = [];
   Timer? _spellTimer;
-  List<String> _predictiveSuggestions = const [];
   String? _softBreakBlockId;
+  ({String blockId, TextEditingValue value})? _pendingQuoteEnter;
 
   String document() => jsonEncode({
     'title': note.title,
@@ -795,6 +798,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void restoreSnapshot(String snapshot) {
+    _pendingQuoteEnter = null;
     _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
     final saved = jsonDecode(snapshot);
@@ -1231,15 +1235,19 @@ class NoteEditorState extends State<NoteEditor> {
     return controllers.putIfAbsent(id, () {
       final c = MarkController(block['text'] ?? '', block['marks'] ?? []);
       c.addListener(() {
+        final pending = _pendingQuoteEnter;
+        if (pending?.blockId == id && pending?.value != c.value) {
+          _pendingQuoteEnter = null;
+        }
         if (block['text'] != c.text ||
             jsonEncode(block['marks'] ?? []) != jsonEncode(c.marks)) {
           block['text'] = c.text;
           block['marks'] = c.marks;
-          _updatePredictions(c);
+          _updateInlineCompletions(c);
           _scheduleSpellCheck(block, c);
           recordChange();
         } else if (activeId == id) {
-          _updatePredictions(c);
+          _updateInlineCompletions(c);
           if ((showFormatting || LinkUtils.extractBlockLinks(block).isNotEmpty) &&
               mounted) {
             setState(() {});
@@ -1286,26 +1294,15 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
-  void _updatePredictions(MarkController c) {
-    if (!c.selection.isValid || !c.selection.isCollapsed) {
-      if (_predictiveSuggestions.isNotEmpty ||
-          _tagSuggestions.isNotEmpty ||
-          _linkSuggestions.isNotEmpty) {
+  void _updateInlineCompletions(MarkController c) {
+    final selection = c.selection;
+    final offset = selection.baseOffset;
+    if (!selection.isValid ||
+        !selection.isCollapsed ||
+        offset < 1 ||
+        offset > c.text.length) {
+      if (_tagSuggestions.isNotEmpty || _linkSuggestions.isNotEmpty) {
         setState(() {
-          _predictiveSuggestions = const [];
-          _tagSuggestions = const [];
-          _linkSuggestions = const [];
-        });
-      }
-      return;
-    }
-    final offset = c.selection.baseOffset;
-    if (offset < 1 || offset > c.text.length) {
-      if (_predictiveSuggestions.isNotEmpty ||
-          _tagSuggestions.isNotEmpty ||
-          _linkSuggestions.isNotEmpty) {
-        setState(() {
-          _predictiveSuggestions = const [];
           _tagSuggestions = const [];
           _linkSuggestions = const [];
         });
@@ -1313,74 +1310,36 @@ class NoteEditorState extends State<NoteEditor> {
       return;
     }
     final prefix = c.text.substring(0, offset);
-    // Internal note/section link autocomplete triggered by `>>`
+
+    // Explicit >> note/section links and # tags remain available.
     final linkMatch = RegExp(r'>>([^\n]{0,40})$').firstMatch(prefix);
     if (linkMatch != null) {
-      final q = linkMatch.group(1)!;
       final targets = LinkUtils.searchTargets(
         lib.notes,
-        q,
+        linkMatch.group(1)!,
         excludeNoteId: note.id,
         limit: 8,
       );
       setState(() {
         _linkSuggestions = targets;
         _tagSuggestions = const [];
-        _predictiveSuggestions = const [];
       });
       return;
     }
-    if (_linkSuggestions.isNotEmpty) {
-      setState(() => _linkSuggestions = const []);
-    }
-    // Inline `#tag` autocomplete right inside note body text
+
     final tagMatch = RegExp(
       r'(?:^|[^\p{L}\p{N}_-])#([\p{L}\p{N}_-]*)$',
       unicode: true,
     ).firstMatch(prefix);
-    if (tagMatch != null) {
-      final typedTag = tagMatch.group(1)!;
-      final tagHits = TagUtils.suggestions(lib.tags(), typedTag, limit: 6);
-      if (tagHits.join('|') != _tagSuggestions.join('|') ||
-          _predictiveSuggestions.isNotEmpty) {
-        setState(() {
-          _tagSuggestions = tagHits;
-          _predictiveSuggestions = const [];
-        });
-      }
-      return;
-    }
-    if (_tagSuggestions.isNotEmpty) {
-      setState(() => _tagSuggestions = const []);
-    }
-    if (offset < 3) {
-      if (_predictiveSuggestions.isNotEmpty) {
-        setState(() => _predictiveSuggestions = const []);
-      }
-      return;
-    }
-    final m = RegExp(r'([\p{L}]{3,})$', unicode: true).firstMatch(prefix);
-    if (m == null) {
-      if (_predictiveSuggestions.isNotEmpty) {
-        setState(() => _predictiveSuggestions = const []);
-      }
-      return;
-    }
-    final typed = m.group(1)!.toLowerCase();
-    final vocab = <String>{
-      ...lib.customDictionary,
-      for (final word in RegExp(
-        r'[\p{L}]{4,}',
-        unicode: true,
-      ).allMatches(note.plain).map((x) => x.group(0)!))
-        word,
-    };
-    final matches = vocab
-        .where((w) => w.toLowerCase().startsWith(typed) && w.toLowerCase() != typed)
-        .take(3)
-        .toList();
-    if (matches.join('|') != _predictiveSuggestions.join('|')) {
-      setState(() => _predictiveSuggestions = matches);
+    final tagHits = tagMatch == null
+        ? const <String>[]
+        : TagUtils.suggestions(lib.tags(), tagMatch.group(1)!, limit: 6);
+    if (_linkSuggestions.isNotEmpty ||
+        tagHits.join('|') != _tagSuggestions.join('|')) {
+      setState(() {
+        _linkSuggestions = const [];
+        _tagSuggestions = tagHits;
+      });
     }
   }
 
@@ -1872,7 +1831,27 @@ class NoteEditorState extends State<NoteEditor> {
     return true;
   }
 
-  void _insertAttachment(Map<String, dynamic> file, {required int index}) {
+  void _insertAttachment(Map<String, dynamic> file, {required int index}) =>
+      _insertAttachments(
+        [(name: file['name'] as String, data: file['data'] as String)],
+        index: index,
+      );
+
+  bool get _canReceiveFileDrop =>
+      mounted && _canFind && !note.locked &&
+      (widget.canReceiveFileDrop?.call() ?? true);
+
+  void _insertDroppedAttachments(List<DroppedAttachment> files) {
+    if (!_canReceiveFileDrop || files.isEmpty) return;
+    final activeIndex = note.blocks.indexWhere((b) => b['id'] == activeId);
+    _insertAttachments(
+      files,
+      index: activeIndex < 0 ? note.blocks.length : activeIndex + 1,
+    );
+  }
+
+  void _insertAttachments(List<DroppedAttachment> files, {required int index}) {
+    final targetNote = note;
     final after = index < note.blocks.length ? note.blocks[index] : null;
     final reuseParagraph =
         after != null &&
@@ -1890,24 +1869,28 @@ class NoteEditorState extends State<NoteEditor> {
             'marks': <dynamic>[],
           };
     setState(() {
-      note.blocks.insert(index, {
-        'id': uid(),
-        'type': 'file',
-        'name': file['name'],
-        'data': file['data'],
-      });
-      if (!reuseParagraph) note.blocks.insert(index + 1, paragraph);
+      note.blocks.insertAll(index, [
+        for (final file in files)
+          {
+            'id': uid(),
+            'type': 'file',
+            'name': file.name,
+            'data': file.data,
+          },
+      ]);
+      if (!reuseParagraph) note.blocks.insert(index + files.length, paragraph);
       for (var i = 0; i < index; i++) {
         final block = note.blocks[i];
         if (block['collapsed'] == true &&
-            SectionTree.sectionEnd(note.blocks, i) > index + 1) {
+            SectionTree.sectionEnd(note.blocks, i) > index + files.length) {
           block['collapsed'] = false;
         }
       }
     });
     recordChange();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !note.blocks.contains(paragraph)) return;
+      if (!mounted || !identical(note, targetNote) ||
+          !note.blocks.contains(paragraph)) return;
       final id = paragraph['id'] as String;
       active = controller(paragraph);
       activeId = id;
@@ -2014,22 +1997,6 @@ class NoteEditorState extends State<NoteEditor> {
     } else if (choice == 'remove') {
       removeLinkMark(b, link);
     }
-  }
-
-  void _acceptPrediction(String word) {
-    final c = active;
-    if (c == null || !c.selection.isValid || !c.selection.isCollapsed) return;
-    final offset = c.selection.baseOffset;
-    final prefix = c.text.substring(0, offset);
-    final m = RegExp(r'([\p{L}]{3,})$', unicode: true).firstMatch(prefix);
-    if (m == null) return;
-    final nextText = c.text.replaceRange(m.start, offset, '$word ');
-    c.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: m.start + word.length + 1),
-    );
-    setState(() => _predictiveSuggestions = const []);
-    if (activeId != null) focuses[activeId]?.requestFocus();
   }
 
   FocusNode focus(String id) => focuses.putIfAbsent(
@@ -2145,23 +2112,19 @@ class NoteEditorState extends State<NoteEditor> {
           return KeyEventResult.handled;
         }
 
-        // Quote block Enter handling:
-        // - Ctrl+Enter inserts a newline inside the quote (press twice for a blank line inside quote)
-        // - Double Enter (Enter on an empty line inside quote) exits quote mode into a normal paragraph below
-        if (b['type'] == 'text' &&
-            b['quote'] == true &&
-            (event.logicalKey == LogicalKeyboardKey.enter ||
-                event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-            !alt) {
-          if (ctrl && !shift) {
-            if (handleQuoteEnter(b, controller(b), ctrl: true)) {
-              return KeyEventResult.handled;
-            }
-          } else if (!ctrl && !shift) {
-            if (handleQuoteEnter(b, controller(b), ctrl: false)) {
-              return KeyEventResult.handled;
-            }
-          }
+        // Explicitly consume Shift+Enter within a quote. Ctrl+Enter remains
+        // a soft-break alias. Only two ordinary presses can end the quote.
+        final enter = key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter;
+        if (enter && b['type'] == 'text' && b['quote'] == true && !alt &&
+            !HardwareKeyboard.instance.isMetaPressed && !(ctrl && shift)) {
+          final c = controller(b);
+          if (!_canFind || _hasComposition(c.value)) return KeyEventResult.ignored;
+          final soft = shift || ctrl;
+          if (!soft && event is KeyRepeatEvent) return KeyEventResult.handled;
+          return _handleQuoteKey(b, c, soft: soft)
+              ? KeyEventResult.handled
+              : KeyEventResult.ignored;
         }
 
         // Seamless document-wide arrow navigation across title, paragraphs,
@@ -2241,6 +2204,8 @@ class NoteEditorState extends State<NoteEditor> {
             active = controllers[id];
             activeId = id;
           });
+        } else if (_pendingQuoteEnter?.blockId == id) {
+          _pendingQuoteEnter = null;
         }
       }),
   );
@@ -3307,163 +3272,150 @@ class NoteEditorState extends State<NoteEditor> {
     return false;
   }
 
-  /// Handles Enter inside a quote block:
-  /// - `ctrl: true`: always inserts `\n` inside the quote (two presses create a blank line inside the quote).
-  /// - `ctrl: false`: on a second Enter (empty trailing line) or empty quote, exits quote mode into a plain paragraph below.
-  bool handleQuoteEnter(
-    Map<String, dynamic> b,
+  bool _isEmptyQuoteLine(TextEditingValue value) {
+    final selection = value.selection;
+    if (!selection.isValid || !selection.isCollapsed) return false;
+    final text = value.text;
+    final caret = selection.baseOffset;
+    return caret >= 0 &&
+        caret <= text.length &&
+        (caret == 0 || text[caret - 1] == '\n') &&
+        (caret == text.length || text[caret] == '\n');
+  }
+
+  bool _shouldEndQuote(String id, TextEditingValue value) =>
+      _pendingQuoteEnter == (blockId: id, value: value) &&
+      _isEmptyQuoteLine(value);
+
+  bool _hasComposition(TextEditingValue value) =>
+      value.isComposingRangeValid && !value.composing.isCollapsed;
+
+  bool _handleQuoteKey(
+    Map<String, dynamic> block,
     MarkController c, {
-    required bool ctrl,
+    required bool soft,
   }) {
-    if (b['type'] != 'text' || b['quote'] != true) return false;
-    final text = c.text;
-    final sel = c.selection;
-    final a = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
-    final e = sel.isValid ? sel.end.clamp(a, text.length) : text.length;
-
-    if (ctrl) {
-      final next = text.replaceRange(a, e, '\n');
-      c.value = TextEditingValue(
-        text: next,
-        selection: TextSelection.collapsed(offset: a + 1),
-      );
-      b['text'] = c.text;
-      b['marks'] = c.marks;
-      recordChange();
-      return true;
+    final value = c.value;
+    final id = block['id'] as String;
+    if (!soft && _shouldEndQuote(id, value)) {
+      return _endQuote(block, c);
     }
-
-    if (a != e) return false;
-    if (text.isEmpty) {
-      setState(() => b.remove('quote'));
-      recordChange();
-      return true;
-    }
-
-    final onEmptyLineAfterBreak =
-        a > 0 && text[a - 1] == '\n' && (a == text.length || text[a] == '\n');
-    if (!onEmptyLineAfterBreak) return false;
-
-    final idx = note.blocks.indexOf(b);
-    if (idx < 0) return false;
-
-    final beforeText = text.substring(0, a - 1);
-    final afterText = a < text.length ? text.substring(a + 1) : '';
-
-    final beforeMarks = <Map<String, dynamic>>[];
-    final afterMarks = <Map<String, dynamic>>[];
-    for (final m in c.marks) {
-      final ma = (m['a'] as num).toInt();
-      final mb = (m['b'] as num).toInt();
-      final s = m['s'] as String;
-      if (ma < beforeText.length) {
-        final nb = mb.clamp(0, beforeText.length);
-        if (nb > ma) beforeMarks.add({'a': ma, 'b': nb, 's': s});
-      }
-      if (afterText.isNotEmpty && mb > a + 1) {
-        final na = (ma - (a + 1)).clamp(0, afterText.length);
-        final nb = (mb - (a + 1)).clamp(0, afterText.length);
-        if (nb > na) afterMarks.add({'a': na, 'b': nb, 's': s});
-      }
-    }
-
-    b['text'] = beforeText;
-    b['marks'] = beforeMarks;
-    c.marks = beforeMarks;
-    c.value = TextEditingValue(
-      text: beforeText,
-      selection: TextSelection.collapsed(offset: beforeText.length),
+    final selection = value.selection;
+    final a = selection.isValid ? selection.start : value.text.length;
+    final b = selection.isValid ? selection.end : value.text.length;
+    final next = TextEditingValue(
+      text: value.text.replaceRange(a, b, '\n'),
+      selection: TextSelection.collapsed(offset: a + 1),
     );
-
-    final nextBlock = <String, dynamic>{
-      'id': uid(),
-      'type': 'text',
-      'text': afterText,
-      'marks': afterMarks,
-    };
-    setState(() {
-      note.blocks.insert(idx + 1, nextBlock);
-    });
-    recordChange();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        final nc = controller(nextBlock);
-        nc.selection = const TextSelection.collapsed(offset: 0);
-        active = nc;
-        activeId = nextBlock['id'] as String;
-        focus(nextBlock['id'] as String).requestFocus();
-      }
-    });
+    _pendingQuoteEnter = !soft && _isEmptyQuoteLine(next)
+        ? (blockId: id, value: next)
+        : null;
+    c.value = next;
+    _ensureActiveBlockVisible();
     return true;
   }
 
-  /// Handles quote exit from software keyboards (Android IME) via `onChanged`:
-  /// - Single Enter in an empty quote (`"\n"`) unwraps it to a normal paragraph.
-  /// - Double Enter (`"\n\n"` right before caret) cleanly exits the quote and
-  ///   creates a normal paragraph below, preserving marks before and after.
-  bool handleQuoteEnterFromInput(Map<String, dynamic> b, MarkController c) {
-    if (b['type'] != 'text' || b['quote'] != true) return false;
-    final text = c.text;
-    if (text == '\n') {
-      setState(() {
-        b.remove('quote');
-        b['text'] = '';
-        b['marks'] = <dynamic>[];
+  /// A software keyboard reports an edit, not a physical key. Recognize only
+  /// a single newline replacing the old selection, never pasted paragraphs or
+  /// composing edits. Defer a structural split until EditableText is done.
+  TextEditingValue _formatQuoteInput(
+    Map<String, dynamic> block,
+    MarkController c,
+    TextEditingValue oldValue,
+    TextEditingValue nextValue,
+  ) {
+    final selection = oldValue.selection;
+    if (_hasComposition(oldValue) ||
+        _hasComposition(nextValue) ||
+        !selection.isValid ||
+        nextValue.selection !=
+            TextSelection.collapsed(offset: selection.start + 1) ||
+        oldValue.text.replaceRange(selection.start, selection.end, '\n') !=
+            nextValue.text) {
+      return nextValue;
+    }
+    final id = block['id'] as String;
+    if (_shouldEndQuote(id, oldValue)) {
+      _pendingQuoteEnter = null;
+      final target = note;
+      scheduleMicrotask(() {
+        if (mounted &&
+            identical(note, target) &&
+            controllers[id] == c &&
+            c.value == oldValue &&
+            _canFind &&
+            block['quote'] == true) {
+          _endQuote(block, c);
+        }
       });
-      c.marks = <Map<String, dynamic>>[];
-      c.value = const TextEditingValue(
-        text: '',
-        selection: TextSelection.collapsed(offset: 0),
-      );
-      AppMotion.hapticSelection();
-      recordChange();
-      return true;
+      return oldValue;
     }
-    final sel = c.selection;
-    final caret = sel.isValid && sel.isCollapsed
-        ? sel.baseOffset.clamp(0, text.length)
-        : text.length;
-    if (caret < 2 || text.substring(caret - 2, caret) != '\n\n') {
-      return false;
-    }
-    final idx = note.blocks.indexOf(b);
-    if (idx < 0) return false;
+    _pendingQuoteEnter = _isEmptyQuoteLine(nextValue)
+        ? (blockId: id, value: nextValue)
+        : null;
+    return nextValue;
+  }
 
-    final beforeEnd = caret - 2;
-    final beforeText = text.substring(0, beforeEnd);
-    final afterText = caret < text.length ? text.substring(caret) : '';
+  bool _endQuote(Map<String, dynamic> block, MarkController c) {
+    final index = note.blocks.indexOf(block);
+    final caret = c.selection.baseOffset;
+    if (index < 0 || caret < 1 || !_isEmptyQuoteLine(c.value)) return false;
+
+    _pendingQuoteEnter = null;
+    final text = c.text;
+    final beforeEnd = caret - 1;
+    final afterStart = caret < text.length ? caret + 1 : caret;
+    final before = text.substring(0, beforeEnd);
+    final after = text.substring(afterStart);
     final beforeMarks = _sliceMarks(c.marks, 0, beforeEnd);
-    final afterMarks = afterText.isNotEmpty
-        ? _sliceMarks(c.marks, caret, text.length)
-        : <Map<String, dynamic>>[];
-
-    b['text'] = beforeText;
-    b['marks'] = beforeMarks;
-    c.marks = beforeMarks;
-    c.value = TextEditingValue(
-      text: beforeText,
-      selection: TextSelection.collapsed(offset: beforeText.length),
-    );
-
-    final nextBlock = <String, dynamic>{
+    final afterMarks = _sliceMarks(c.marks, afterStart, text.length);
+    final emptyQuote = before.isEmpty;
+    final replacementText = emptyQuote ? after : before;
+    final replacementMarks = emptyQuote ? afterMarks : beforeMarks;
+    final targetNote = note;
+    final paragraph = <String, dynamic>{
       'id': uid(),
       'type': 'text',
-      'text': afterText,
+      'text': after,
       'marks': afterMarks,
     };
+
     setState(() {
-      note.blocks.insert(idx + 1, nextBlock);
+      block['text'] = replacementText;
+      block['marks'] = replacementMarks;
+      if (emptyQuote) {
+        block.remove('quote');
+      } else {
+        note.blocks.insert(index + 1, paragraph);
+      }
+      // Text and marks were already changed as one document operation. Do not
+      // let the controller apply a second diff or save an intermediate state.
+      c.marks = replacementMarks;
+      c.previous = replacementText;
+      c.value = TextEditingValue(
+        text: replacementText,
+        selection: TextSelection.collapsed(offset: emptyQuote ? 0 : beforeEnd),
+      );
     });
-    AppMotion.hapticSelection();
     recordChange();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final nc = controller(nextBlock);
-      nc.selection = const TextSelection.collapsed(offset: 0);
-      active = nc;
-      activeId = nextBlock['id'] as String;
-      focus(nextBlock['id'] as String).requestFocus();
-    });
+
+    if (!emptyQuote) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !identical(note, targetNote) ||
+            !note.blocks.contains(paragraph) ||
+            !_canFind) {
+          return;
+        }
+        final id = paragraph['id'] as String;
+        final controller = this.controller(paragraph);
+        controller.selection = const TextSelection.collapsed(offset: 0);
+        active = controller;
+        activeId = id;
+        focus(id).requestFocus();
+        _ensureActiveBlockVisible();
+      });
+    }
     return true;
   }
 
@@ -5981,7 +5933,7 @@ class NoteEditorState extends State<NoteEditor> {
     final findHit = hits.isEmpty ? null : hits[findIndex];
     // Searching can reveal a hidden match without changing stored fold state.
     final hiddenIds = hits.isEmpty ? sections.hiddenIds : const <String>{};
-    return CallbackShortcuts(
+    final editor = CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
       child: LayoutBuilder(
         builder: (context, size) {
@@ -6019,9 +5971,7 @@ class NoteEditorState extends State<NoteEditor> {
                     ),
                   ),
                 ),
-              if (_linkSuggestions.isNotEmpty ||
-                  _tagSuggestions.isNotEmpty ||
-                  _predictiveSuggestions.isNotEmpty)
+              if (_linkSuggestions.isNotEmpty || _tagSuggestions.isNotEmpty)
                 Row(
                   children: [
                     if (_linkSuggestions.isNotEmpty)
@@ -6072,29 +6022,6 @@ class NoteEditorState extends State<NoteEditor> {
                                     tag: tag,
                                     fontSize: 12,
                                     onTap: () => _acceptInlineTag(tag),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      )
-                    else if (_predictiveSuggestions.isNotEmpty)
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.only(left: 16),
-                          child: Row(
-                            children: [
-                              for (final word in _predictiveSuggestions)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: ActionChip(
-                                    visualDensity: VisualDensity.compact,
-                                    label: Text(
-                                      word,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    onPressed: () => _acceptPrediction(word),
                                   ),
                                 ),
                             ],
@@ -6388,6 +6315,19 @@ class NoteEditorState extends State<NoteEditor> {
           );
         },
       ),
+    );
+    final surface = Material(type: MaterialType.transparency, child: editor);
+    final target = Theme.of(context).platform;
+    if (target != TargetPlatform.windows && target != TargetPlatform.android) {
+      return surface;
+    }
+    return NoteFileDropTarget(
+      document: note,
+      enabled: _canReceiveFileDrop,
+      russian: lib.ru,
+      canReceive: () => _canReceiveFileDrop,
+      insert: _insertDroppedAttachments,
+      child: surface,
     );
   }
 
@@ -6778,6 +6718,11 @@ class NoteEditorState extends State<NoteEditor> {
             c.selection.isValid && !c.selection.isCollapsed && activeId == b['id'];
         Widget field = TextField(
           controller: c,
+          inputFormatters: isQuote
+              ? [TextInputFormatter.withFunction(
+                  (oldValue, nextValue) => _formatQuoteInput(b, c, oldValue, nextValue),
+                )]
+              : null,
           readOnly: _rangeAnchor != null,
           onTap: () {
             _preferredCaretX = -1;
@@ -6801,7 +6746,7 @@ class NoteEditorState extends State<NoteEditor> {
               autoCorrect: lib.autoCorrect,
               ru: lib.ru,
             );
-            if (handleQuoteEnterFromInput(b, c)) {
+            if (b['quote'] == true) {
               _ensureActiveBlockVisible();
               return;
             }

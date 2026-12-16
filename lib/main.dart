@@ -37,7 +37,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.6.2',
+  defaultValue: '1.6.3',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2837,6 +2837,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       onLongPress: settings,
                     ),
                 PopupMenuButton<String>(
+                  key: const ValueKey('folders-more-menu'),
                   tooltip: lib.t('More', 'Ещё'),
                   onSelected: (value) {
                     if (value == 'collaboration') guard(_joinSharedNote);
@@ -3002,7 +3003,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
           ),
-          if (phone)
+          // Android already has search, All Notes and settings above.
+          // Preserve the existing tabs in narrow desktop windows.
+          if (phone && Theme.of(context).platform != TargetPlatform.android)
             FocusMobileNav(
               key: const ValueKey('focus-bottom-nav'),
               lib: lib, settings: settings,
@@ -4961,6 +4964,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   absorbing: n.deleted != null,
                   child: NoteEditor(
                     key: _keyForEditor(n),
+                    canReceiveFileDrop: () => mounted && identical(selected, n) &&
+                        (MediaQuery.sizeOf(context).width >= _phoneBreakpoint ||
+                            mobilePage == 2),
                      showInlineTags: !inspectorVisible && !concentrating,
                      onActiveSectionChanged: (id) => _onActiveSectionChanged(n, id),
                     note: n,

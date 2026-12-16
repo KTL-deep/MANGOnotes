@@ -47,6 +47,7 @@ internal sealed class FlutterWindow : Form
     readonly bool isQuickNote;
     IntPtr controller, child, messenger;
     readonly Engine.MessageCallback callback;
+    FileDropTarget? fileDrop;
     bool closing;
     bool closingRequested;
     TaskCompletionSource<bool>? pendingCloseReply;
@@ -371,14 +372,16 @@ internal sealed class FlutterWindow : Form
         base.OnHandleDestroyed(e);
     }
 
-    public void SendHostEvent(string payload)
+    public void SendHostEvent(string payload) => SendHostMessage("folio/native", payload);
+
+    void SendHostMessage(string channel, string payload)
     {
         if (IsDisposed || messenger == IntPtr.Zero) return;
         void send()
         {
             if (IsDisposed || messenger == IntPtr.Zero) return;
             var bytes = Encoding.UTF8.GetBytes(payload);
-            Engine.FlutterDesktopMessengerSend(messenger, "folio/native", bytes, (nuint)bytes.Length);
+            Engine.FlutterDesktopMessengerSend(messenger, channel, bytes, (nuint)bytes.Length);
         }
         if (InvokeRequired) BeginInvoke((Action)send);
         else send();
@@ -435,6 +438,7 @@ internal sealed class FlutterWindow : Form
         child = Engine.FlutterDesktopViewGetHWND(Engine.FlutterDesktopViewControllerGetView(controller));
         Engine.SetParent(child, Handle);
         Engine.MoveWindow(child, 0, 0, ClientSize.Width, ClientSize.Height, true);
+        fileDrop = new FileDropTarget(child, payload => SendHostMessage("folio/file-drop", payload));
         if (!capture && !secondaryQa) Engine.SetFocus(child);
         if (capture) redraw.Start();
     }
@@ -544,6 +548,16 @@ internal sealed class FlutterWindow : Form
                         break;
                     case "authAvailability":
                         value = await Hello.Availability();
+                        break;
+                    case "setFileDropTarget":
+                        value = fileDrop?.SetArea(a) == true;
+                        break;
+                    case "clearFileDropTarget":
+                        value = fileDrop?.ClearArea(a.GetProperty("token").GetString()) == true;
+                        break;
+                    case "testFileDrop":
+                        if (!arguments.Contains("--qa")) throw new NotSupportedException();
+                        value = fileDrop?.Simulate(a) == true;
                         break;
                     case "testWindowSize":
                         if (!arguments.Contains("--qa")) throw new NotSupportedException();
@@ -866,6 +880,8 @@ internal sealed class FlutterWindow : Form
         StopQuickNoteAnimation();
         redraw.Stop();
         redraw.Dispose();
+        fileDrop?.Dispose();
+        fileDrop = null;
         var old = controller;
         controller = IntPtr.Zero;
         if (old != IntPtr.Zero) Engine.FlutterDesktopViewControllerDestroy(old);
