@@ -2549,6 +2549,20 @@ void main(List<String> args) async {
     final acCtrl = s5Editor.controller(acBlk);
     s5Editor.active = acCtrl;
     s5Editor.activeId = acBlk['id'] as String;
+    const completionSource = 'Calendrical\nCalend';
+    lib.customDictionary.add('Calendarium');
+    acCtrl.value = TextEditingValue(
+      text: completionSource,
+      selection: TextSelection.collapsed(offset: completionSource.length),
+    );
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      find.widgetWithText(ActionChip, 'Calendrical').evaluate().isEmpty &&
+          find.widgetWithText(ActionChip, 'Calendarium').evaluate().isEmpty &&
+          acCtrl.text == completionSource,
+      'Ordinary typing does not show note or dictionary word predictions',
+    );
+    lib.customDictionary.remove('Calendarium');
     acCtrl.value = const TextEditingValue(
       text: 'Check #id',
       selection: TextSelection.collapsed(offset: 9),
@@ -3357,79 +3371,6 @@ tags: [работа, #план]
     );
     await uiController.tap(find.text('Cancel').last);
     await uiController.pump(const Duration(milliseconds: 120));
-    // Verify quote double-Enter exits quote mode, while 2x Ctrl+Enter creates a blank line inside the quote
-    final quoteTestBlk = <String, dynamic>{
-      'id': uid(),
-      'type': 'text',
-      'text': 'Quoted line 1',
-      'quote': true,
-      'marks': <dynamic>[],
-    };
-    linkHostNote.blocks.add(quoteTestBlk);
-    s6Editor.recordChange();
-    await uiController.pump(const Duration(milliseconds: 100));
-    final qCtrl = s6Editor.controller(quoteTestBlk);
-    qCtrl.selection = const TextSelection.collapsed(offset: 13);
-    s6Editor.handleQuoteEnter(quoteTestBlk, qCtrl, ctrl: true);
-    s6Editor.handleQuoteEnter(quoteTestBlk, qCtrl, ctrl: true);
-    qCtrl.value = TextEditingValue(
-      text: '${qCtrl.text}Quoted line 2',
-      selection: TextSelection.collapsed(offset: qCtrl.text.length + 13),
-    );
-    await uiController.pump(const Duration(milliseconds: 80));
-    check(
-      quoteTestBlk['quote'] == true &&
-          quoteTestBlk['text'] == 'Quoted line 1\n\nQuoted line 2',
-      'Two Ctrl+Enter presses create a blank line inside a quote block',
-    );
-    // Simulate first Enter -> trailing newline, then second Enter -> exits quote into a plain paragraph below
-    qCtrl.value = TextEditingValue(
-      text: '${qCtrl.text}\n',
-      selection: TextSelection.collapsed(offset: qCtrl.text.length + 1),
-    );
-    final exitedQuote = s6Editor.handleQuoteEnter(
-      quoteTestBlk,
-      qCtrl,
-      ctrl: false,
-    );
-    await uiController.pump(const Duration(milliseconds: 120));
-    final afterQuoteBlk = linkHostNote.blocks.last;
-    check(
-      exitedQuote &&
-          quoteTestBlk['quote'] == true &&
-          quoteTestBlk['text'] == 'Quoted line 1\n\nQuoted line 2' &&
-          afterQuoteBlk['id'] != quoteTestBlk['id'] &&
-          afterQuoteBlk['quote'] != true &&
-          afterQuoteBlk['text'] == '',
-      'Double Enter exits quote mode into a fresh normal text paragraph below',
-    );
-    linkHostNote.blocks.remove(afterQuoteBlk);
-    linkHostNote.blocks.remove(quoteTestBlk);
-    s6Editor.recordChange();
-    await uiController.pump(const Duration(milliseconds: 100));
-    // Place cursor on inline link -> action chip appears -> navigate -> Back -> Forward
-    final hostCtrl = s6Editor.controller(linkHostNote.blocks.first);
-    s6Editor.active = hostCtrl;
-    s6Editor.activeId = hostLinkBlkId;
-    hostCtrl.selection = const TextSelection.collapsed(offset: 40);
-    await uiController.pump(const Duration(milliseconds: 150));
-    final internalChip = find.byKey(
-      ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'),
-    );
-    await uiController.ensureVisible(internalChip);
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(internalChip);
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(
-      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
-          linkTargetNote.id,
-      'Clicking an internal link navigates to the target note',
-    );
-    check(
-      find.byKey(const ValueKey('nav-back')).evaluate().isEmpty &&
-          find.byKey(const ValueKey('nav-forward')).evaluate().isEmpty,
-      'The title bar no longer shows the history buttons',
-    );
     // Windows sends both KeyData and the corresponding flutter/keyevent
     // payload. Deliver the pair to the actual binding: calling
     // HardwareKeyboard.handleKeyEvent alone bypasses focused Shortcuts.
@@ -3468,6 +3409,112 @@ tags: [работа, #план]
       return (await response.future) || handledData;
     }
 
+    // Enter through Windows' normal keyboard dispatch in the focused editor.
+    final quoteTestBlk = <String, dynamic>{
+      'id': uid(),
+      'type': 'text',
+      'text': 'Quoted line 1',
+      'quote': true,
+      'marks': <dynamic>[],
+    };
+    linkHostNote.blocks.add(quoteTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    final qCtrl = s6Editor.controller(quoteTestBlk);
+    final quoteId = quoteTestBlk['id'] as String;
+    qCtrl.selection = TextSelection.collapsed(offset: qCtrl.text.length);
+    s6Editor.focus(quoteId).requestFocus();
+    await uiController.pump(const Duration(milliseconds: 120));
+
+    Future<void> quoteEnter({bool shift = false}) async {
+      if (shift) {
+        await sendWindowsKey(
+          PhysicalKeyboardKey.shiftLeft,
+          LogicalKeyboardKey.shiftLeft,
+          down: true,
+        );
+      }
+      try {
+        try {
+          if (!await sendWindowsKey(
+            PhysicalKeyboardKey.enter,
+            LogicalKeyboardKey.enter,
+            down: true,
+          )) {
+            throw StateError('The quote editor did not handle Enter');
+          }
+        } finally {
+          await sendWindowsKey(
+            PhysicalKeyboardKey.enter,
+            LogicalKeyboardKey.enter,
+            down: false,
+          );
+        }
+      } finally {
+        if (shift) {
+          await sendWindowsKey(
+            PhysicalKeyboardKey.shiftLeft,
+            LogicalKeyboardKey.shiftLeft,
+            down: false,
+          );
+        }
+      }
+      await uiController.pump(const Duration(milliseconds: 120));
+    }
+
+    for (var i = 0; i < 5; i++) {
+      await quoteEnter(shift: true);
+    }
+    const soft = 'Quoted line 1\n\n\n\n\n';
+    check(
+      quoteTestBlk['quote'] == true &&
+          qCtrl.text == soft &&
+          s6Editor.focus(quoteId).hasPrimaryFocus,
+      'Repeated Shift+Enter stays in a quote, including on empty lines',
+    );
+    await quoteEnter();
+    check(
+      quoteTestBlk['quote'] == true && qCtrl.text == '$soft\n',
+      'One ordinary Enter does not exit a quote after soft line breaks',
+    );
+    await quoteEnter();
+    final afterQuoteBlk = linkHostNote.blocks.last;
+    check(
+      quoteTestBlk['quote'] == true &&
+          quoteTestBlk['text'] == soft &&
+          afterQuoteBlk['id'] != quoteId &&
+          afterQuoteBlk['quote'] != true &&
+          afterQuoteBlk['text'] == '' &&
+          s6Editor.focus(afterQuoteBlk['id'] as String).hasPrimaryFocus,
+      'Two ordinary Enters finish a quote and focus a regular paragraph',
+    );
+    linkHostNote.blocks.remove(afterQuoteBlk);
+    linkHostNote.blocks.remove(quoteTestBlk);
+    s6Editor.recordChange();
+    await uiController.pump(const Duration(milliseconds: 100));
+    // Place cursor on inline link -> action chip appears -> navigate -> Back -> Forward
+    final hostCtrl = s6Editor.controller(linkHostNote.blocks.first);
+    s6Editor.active = hostCtrl;
+    s6Editor.activeId = hostLinkBlkId;
+    hostCtrl.selection = const TextSelection.collapsed(offset: 40);
+    await uiController.pump(const Duration(milliseconds: 150));
+    final internalChip = find.byKey(
+      ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'),
+    );
+    await uiController.ensureVisible(internalChip);
+    await uiController.pump(const Duration(milliseconds: 100));
+    await uiController.tap(internalChip);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+          linkTargetNote.id,
+      'Clicking an internal link navigates to the target note',
+    );
+    check(
+      find.byKey(const ValueKey('nav-back')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('nav-forward')).evaluate().isEmpty,
+      'The title bar no longer shows the history buttons',
+    );
     Future<void> historyShortcut({required bool forward}) async {
       final current = uiController.state<NoteEditorState>(find.byType(NoteEditor));
       current.titleFocus.requestFocus();
@@ -3845,6 +3892,116 @@ tags: [работа, #план]
     await Native.call('testWindowSize', {'width': 450, 'height': 650});
     await uiController.pump(const Duration(milliseconds: 250));
     await screenshot('$path/../compact.png');
+    // Real Windows OLE host, with a synthesized CF_HDROP from test fixtures
+    // (no physical mouse events and no files taken from the user's library).
+    await Native.call('testWindowSize', {
+      'width': (1260 * tabletDpr).round(),
+      'height': (780 * tabletDpr).round(),
+    });
+    final dropNote = lib.create(n.folder)..title = 'QA drag/drop destination';
+    final otherDropNote = lib.create(n.folder)
+      ..title = 'QA drag/drop other note';
+    lib.changed(dropNote);
+    lib.changed(otherDropNote);
+    await uiController.pump(const Duration(milliseconds: 350));
+    Future<void> selectDropNote(Note target) async {
+      final tile = find.byKey(ValueKey('swipe-${target.id}'));
+      await uiController.ensureVisible(tile);
+      await uiController.pump(const Duration(milliseconds: 100));
+      await uiController.tap(tile);
+      await uiController.pump(const Duration(milliseconds: 300));
+      check(
+        uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
+            target.id,
+        'Synthetic native drag QA selected ${target.title}',
+      );
+    }
+
+    await selectDropNote(dropNote);
+    final dropPdf = File('$path\\QA dropped document.pdf');
+    final dropImage = File('$path\\QA dropped image.png');
+    final dropText = File('$path\\QA dropped text.txt');
+    await dropPdf.writeAsBytes(base64Decode(_onePagePdf()));
+    await dropImage.writeAsBytes(imageBytes.buffer.asUint8List());
+    await dropText.writeAsString('isolated drag-and-drop fixture');
+    final paths = [dropPdf.path, dropImage.path, dropText.path];
+    final dropFeedback = find.byKey(const ValueKey('note-file-drop-feedback'));
+    Future<bool> simulateDrop(String phase) async =>
+        await Native.call('testFileDrop', {'phase': phase, 'paths': paths}) ==
+        true;
+    check(
+      await simulateDrop('hover'),
+      'The Windows OLE host accepts a file drag over the open editor',
+    );
+    await uiController.pump(const Duration(milliseconds: 120));
+    check(
+      dropFeedback.evaluate().isNotEmpty,
+      'The native file drag highlights the drop target',
+    );
+    await selectDropNote(otherDropNote);
+    check(
+      !await simulateDrop('continue') &&
+          dropNote.blocks.every((b) => b['type'] != 'file') &&
+          otherDropNote.blocks.every((b) => b['type'] != 'file'),
+      'Changing the selected note before releasing a file drag rejects the stale OLE drop',
+    );
+    await selectDropNote(dropNote);
+    check(
+      await simulateDrop('drop'),
+      'The native Windows OLE host accepts multiple file paths',
+    );
+    for (
+      var frame = 0;
+      frame < 20 &&
+          dropNote.blocks.where((b) => b['type'] == 'file').length < 3;
+      frame++
+    ) {
+      await uiController.pump(const Duration(milliseconds: 100));
+    }
+    final dropped = dropNote.blocks.where((b) => b['type'] == 'file').toList();
+    check(
+      dropped.map((b) => b['name']).join('|') ==
+              'QA dropped document.pdf|QA dropped image.png|QA dropped text.txt' &&
+          dropFeedback.evaluate().isEmpty,
+      'The editor inserts dropped PDF, image and text files as one ordered batch',
+    );
+    await lib.flush();
+    final droppedRead = Library();
+    try {
+      await droppedRead.open(directory: path);
+      final persistedDrop = droppedRead.notes.firstWhere(
+        (note) => note.id == dropNote.id,
+      );
+      final types = persistedDrop.blocks
+          .where((b) => b['type'] == 'file')
+          .map((b) => b['mime'])
+          .join('|');
+      check(
+        types == 'application/pdf|image/png|text/plain',
+        'Dropped files survive storage with the correct MIME types',
+      );
+    } finally {
+      droppedRead.dispose();
+    }
+    final dragEditor = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
+    dragEditor.undo();
+    await uiController.pump(const Duration(milliseconds: 150));
+    check(
+      dropNote.blocks.every((b) => b['type'] != 'file'),
+      'One Undo removes the entire attachment batch',
+    );
+    dropNote.locked = true;
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 180));
+    check(
+      !await simulateDrop('drop'),
+      'A locked note does not accept a native file drop',
+    );
+    dropNote.locked = false;
+    lib.notifyListeners();
+    await uiController.pump(const Duration(milliseconds: 120));
     check(errors.isEmpty, 'No Flutter rendering or layout exceptions');
   } catch (e, stack) {
     failures.add('$e\n$stack');

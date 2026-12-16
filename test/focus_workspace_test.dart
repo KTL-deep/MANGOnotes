@@ -94,6 +94,86 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  for (final phone in [false, true]) {
+    testWidgets(
+      'Ordinary typing has no word chips but tag and link completion remain '
+      '(phone: $phone)',
+      (tester) async {
+        final lib = await _open(
+          tester,
+          phone ? const Size(390, 844) : const Size(1280, 800),
+        );
+        final note = lib.notes.single;
+        lib.customDictionary.add('Капитан');
+        note.blocks.add({
+          'id': 'word-prediction-fixture',
+          'type': 'text',
+          'text': 'Капитализация',
+          'marks': <dynamic>[],
+        });
+        lib.notes.add(
+          Note(
+            id: 'word-completion-target',
+            folder: 'work',
+            title: 'Системный обзор',
+          ),
+        );
+        lib.changed(note);
+        await tester.pumpAndSettle();
+        if (phone) await _tap(tester, find.text('Все заметки').first);
+        await _tap(tester, _k('swipe-sample'));
+
+        final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+        final body = editor.controller(
+          note.blocks.singleWhere((b) => b['id'] == 'body'),
+        );
+        final input = find.byWidgetPredicate(
+          (w) => w is TextField && w.controller == body,
+        );
+        await tester.enterText(input, 'Кап');
+        await tester.pumpAndSettle();
+        expect(find.widgetWithText(ActionChip, 'Капитализация'), findsNothing);
+        expect(find.widgetWithText(ActionChip, 'Капитан'), findsNothing);
+        expect(body.text, 'Кап');
+
+        // Compose through the real TextField without interrupting the IME.
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: 'かな',
+            selection: TextSelection.collapsed(offset: 2),
+            composing: TextRange(start: 0, end: 2),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(body.text, 'かな');
+        expect(body.value.composing, const TextRange(start: 0, end: 2));
+
+        await tester.enterText(input, '#про');
+        await tester.pumpAndSettle();
+        final tag = _k('inline-tag-suggest-#проект');
+        expect(tag, findsOneWidget);
+        await _tap(tester, tag);
+        expect(body.text, '#проект ');
+
+        await tester.enterText(input, '>>Сист');
+        await tester.pumpAndSettle();
+        final link = _k('link-suggest-word-completion-target');
+        expect(link, findsOneWidget);
+        await _tap(tester, link);
+        expect(body.text, 'Системный обзор ');
+        expect(
+          body.marks.any(
+            (m) => (m['s'] as String).startsWith('note:word-completion-target'),
+          ),
+          isTrue,
+        );
+      },
+      variant: TargetPlatformVariant.only(
+        phone ? TargetPlatform.android : TargetPlatform.windows,
+      ),
+    );
+  }
+
   testWidgets('Header hides history arrows but Alt navigation still works', (
     tester,
   ) async {
@@ -477,7 +557,10 @@ void main() {
         );
         expect(appLogo(), findsOneWidget);
         expect(find.text('MANGOnotes'), findsNothing);
-        if (wide) await _tap(tester, _k('workspace-more-menu'));
+        await _tap(
+          tester,
+          _k(wide ? 'workspace-more-menu' : 'folders-more-menu'),
+        );
         await _tap(tester, find.text('Настройки').first);
         final settings = _k('settings-dialog');
         expect(settings, findsOneWidget);
@@ -838,7 +921,7 @@ void main() {
       expect(appLogo(), findsOneWidget);
       expect(_k('folder-sidebar-toggle'), findsNothing);
       expect(_k('inspector-toggle'), findsNothing);
-      expect(_k('focus-bottom-nav'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
       await tester.ensureVisible(toggle);
       await tester.pumpAndSettle();
       expect(tester.getSize(toggle).shortestSide, greaterThanOrEqualTo(48));
@@ -960,7 +1043,7 @@ void main() {
       'Narrow Android editor swipes to tools with keyboard open (dark: $dark)',
       (tester) async {
         final lib = await _open(tester, const Size(320, 640), dark: dark);
-        await _tap(tester, find.text('Заметки').first);
+        await _tap(tester, find.text('Все заметки').first);
         await _tap(tester, _k('swipe-sample'));
         final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
         final body = editor.controller(lib.notes.single.blocks.last);
@@ -1019,7 +1102,7 @@ void main() {
       tester,
     ) async {
       final lib = await _open(tester, const Size(390, 844), dark: dark);
-      expect(_k('focus-bottom-nav'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
       await _tap(tester, find.text('Работа').first);
       expect(_k('focus-compose-mobile'), findsOneWidget);
       await _tap(tester, _k('swipe-sample'));
@@ -1061,12 +1144,54 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Compact Windows retains the existing four navigation tabs',
+    (tester) async {
+      await _open(tester, const Size(390, 844));
+      expect(_k('focus-bottom-nav'), findsOneWidget);
+      expect(find.byType(NavigationDestination), findsNWidgets(4));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Android folders fill the safe area without tabs, and Back returns to folders',
+    (tester) async {
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      addTearDown(tester.view.resetPadding);
+      await _open(tester, const Size(390, 844));
+      final folders = find.ancestor(
+        of: find.text('Все заметки'),
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(tester.getBottomLeft(folders).dy, 844 - 24);
+      await _tap(tester, _k('folders-more-menu'));
+      await _tap(tester, find.text('Настройки'));
+      expect(_k('settings-dialog'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_k('settings-dialog'), findsNothing);
+      await _tap(tester, find.text('Все заметки'));
+      await _tap(tester, _k('swipe-sample'));
+      expect(find.byType(NoteEditor), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_k('back-to-folders'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_k('focus-launch-search').hitTestable(), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('Phone navigation works on a narrow device', (tester) async {
     await _open(tester, const Size(320, 568));
-    await _tap(tester, find.text('Заметки').first);
+    await _tap(tester, find.text('Все заметки').first);
     expect(_k('swipe-sample'), findsOneWidget);
     await _tap(tester, _k('back-to-folders'));
-    await _tap(tester, find.text('Поиск').last);
+    await _tap(tester, _k('focus-launch-search'));
     expect(_k('focus-search'), findsOneWidget);
     final field = tester.widget<TextField>(_k('focus-search'));
     expect(field.focusNode!.hasFocus, isTrue);

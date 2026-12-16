@@ -28,6 +28,7 @@ public class MainActivity extends FlutterActivity {
   SQLiteDatabase db;
   SQLiteDatabase searchDb;
   BasicMessageChannel<String> nativeChannel;
+  AndroidFileDrop fileDrop;
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   JSONObject pendingHostEvent;
@@ -40,6 +41,7 @@ public class MainActivity extends FlutterActivity {
 
   @Override
   protected void onDestroy() {
+    if (fileDrop != null) fileDrop.close();
     pdfPreviews.shutdown();
     super.onDestroy();
   }
@@ -47,6 +49,7 @@ public class MainActivity extends FlutterActivity {
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    if (fileDrop != null) fileDrop.attach(findViewById(android.R.id.content));
     captureIntentPayload(getIntent(), false);
   }
 
@@ -91,6 +94,7 @@ public class MainActivity extends FlutterActivity {
     super.configureFlutterEngine(engine);
     // Screenshots and app-switcher thumbnails must not expose protected notes.
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    fileDrop = new AndroidFileDrop(this, engine.getDartExecutor().getBinaryMessenger());
     nativeChannel = new BasicMessageChannel<>(
         engine.getDartExecutor().getBinaryMessenger(),
         "folio/native",
@@ -100,6 +104,8 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "setFileDropTarget": ok(reply, fileDrop.setTarget(a)); break;
+          case "clearFileDropTarget": ok(reply, fileDrop.clearTarget(a.getString("token"))); break;
           case "renderPdfPage": {
             final String payload = a.getString("data");
             final int index = a.getInt("index"), edge = a.getInt("maxEdge");

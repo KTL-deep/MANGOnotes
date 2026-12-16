@@ -38,7 +38,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const ValueKey('folders-more-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
 
     final settings = find.byKey(const ValueKey('settings-dialog'));
