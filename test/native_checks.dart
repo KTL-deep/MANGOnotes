@@ -1229,8 +1229,9 @@ void main(List<String> args) async {
         .getTopLeft(find.byKey(ValueKey('quote-${liveBody['id']}')))
         .dx;
     check(
-      collapseBtn.evaluate().isNotEmpty && afterHoverDx > beforeHoverDx + 10,
-      'Heading stays flush-left normally and reveals collapse chevron on hover',
+      collapseBtn.evaluate().isNotEmpty &&
+          (afterHoverDx - beforeHoverDx).abs() < 1,
+      'Heading stays aligned when its collapse chevron appears on hover',
     );
     await uiController.tap(collapseBtn);
     await uiController.pump(const Duration(milliseconds: 150));
@@ -2657,6 +2658,8 @@ tags: [работа, #план]
     lib.changed(gNote2);
     await lib.setGroupForView(grpFolder.id, 'tags');
     await uiController.pump(const Duration(milliseconds: 160));
+    await uiController.ensureVisible(find.text('Stage63 Folder').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('Stage63 Folder').first);
     await uiController.pump(const Duration(milliseconds: 220));
     check(
@@ -2727,6 +2730,8 @@ tags: [работа, #план]
     );
 
     // Attachments tab renders the dedicated Attachments Catalog with source note badges
+    await uiController.ensureVisible(find.text('Attachments').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('Attachments').first);
     await uiController.pump(const Duration(milliseconds: 280));
     final catalogItems = lib.attachmentCatalog();
@@ -2820,6 +2825,8 @@ tags: [работа, #план]
     await lib.purge(gNote1);
     await lib.purge(gNote2);
     await lib.removeFolder(grpFolder);
+    await uiController.ensureVisible(find.text('All Notes').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('All Notes').first);
     await uiController.pump(const Duration(milliseconds: 220));
     await uiController.tap(find.text(n.title).first);
@@ -2939,6 +2946,8 @@ tags: [работа, #план]
     await lib.flush();
     lib.notifyListeners();
     await uiController.pump(const Duration(milliseconds: 200));
+    await uiController.ensureVisible(find.text('Stage 6 Links Hub').first);
+    await uiController.pump(const Duration(milliseconds: 100));
     await uiController.tap(find.text('Stage 6 Links Hub').first);
     await uiController.pump(const Duration(milliseconds: 420));
     final s6Editor = uiController.state<NoteEditorState>(

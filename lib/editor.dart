@@ -5770,91 +5770,99 @@ class NoteEditorState extends State<NoteEditor> {
                       _lastBottomInset = bottomInset;
                       if (grew) _ensureActiveBlockVisible();
                     }
+                    final gutter = phone ? 24.0 : 32.0;
+                    final trailing = phone ? 18.0 : 32.0;
+                    Widget inDocumentColumn(Widget child) => Padding(
+                      padding: EdgeInsets.only(left: gutter, right: trailing),
+                      child: child,
+                    );
                     final scrollView = SingleChildScrollView(
                       controller: _scrollController,
                       physics: AppMotion.scrollPhysics(context),
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.manual,
-                      padding: EdgeInsets.fromLTRB(
-                        phone ? 18 : 32,
-                        phone ? 8 : 20,
-                        phone ? 18 : 32,
-                        48,
-                      ),
+                      padding: EdgeInsets.only(top: phone ? 8 : 20, bottom: 48),
                       child: Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 820),
+                          constraints: BoxConstraints(
+                            maxWidth: 820 + gutter + trailing,
+                          ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              ColoredBox(
-                                color: findHit?.block == -1
-                                    ? cs.tertiaryContainer
-                                    : Colors.transparent,
-                                child: TextField(
-                                  key: _titleKey,
-                                  controller: title,
-                                  focusNode: titleFocus,
-                                  onTap: () => _preferredCaretX = -1,
-                                  autofocus: note.title.isEmpty && !_findOpen,
-                                  maxLines: null,
-                                  textInputAction: TextInputAction.next,
-                                  onSubmitted: (_) => focusFirstBlock(
-                                    atStart: true,
-                                    insertBeforeSpecial: true,
-                                  ),
-                                  selectionControls: Platform.isAndroid
-                                      ? null
-                                      : CupertinoTextSelectionControls(),
-                                  onChanged: handleTitleEnterFromInput,
-                                  style: _titleTextStyle().copyWith(
-                                    color: cs.onSurface,
-                                  ),
-                                  decoration: InputDecoration(
-                                    hintText: lib.t('Title', 'Название'),
-                                    border: InputBorder.none,
-                                    enabledBorder: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    isCollapsed: true,
-                                    contentPadding: EdgeInsets.zero,
-                                    hintStyle: TextStyle(
-                                      color: cs.onSurfaceVariant.withValues(
-                                        alpha: .5,
+                              inDocumentColumn(
+                                ColoredBox(
+                                  color: findHit?.block == -1
+                                      ? cs.tertiaryContainer
+                                      : Colors.transparent,
+                                  child: TextField(
+                                    key: _titleKey,
+                                    controller: title,
+                                    focusNode: titleFocus,
+                                    onTap: () => _preferredCaretX = -1,
+                                    autofocus: note.title.isEmpty && !_findOpen,
+                                    maxLines: null,
+                                    textInputAction: TextInputAction.next,
+                                    onSubmitted: (_) => focusFirstBlock(
+                                      atStart: true,
+                                      insertBeforeSpecial: true,
+                                    ),
+                                    selectionControls: Platform.isAndroid
+                                        ? null
+                                        : CupertinoTextSelectionControls(),
+                                    onChanged: handleTitleEnterFromInput,
+                                    style: _titleTextStyle().copyWith(
+                                      color: cs.onSurface,
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: lib.t('Title', 'Название'),
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      isCollapsed: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      hintStyle: TextStyle(
+                                        color: cs.onSurfaceVariant.withValues(
+                                          alpha: .5,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                               const SizedBox(height: 7),
-                              Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: Tooltip(
-                                  message: lib.t(
-                                    showCreatedDate
-                                        ? 'Showing created date (click for edited)'
-                                        : 'Showing edited date (click for created)',
-                                    showCreatedDate
-                                        ? 'Дата создания (нажмите для даты изменения)'
-                                        : 'Дата изменения (нажмите для даты создания)',
-                                  ),
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(6),
-                                    onTap: () => setState(
-                                      () => showCreatedDate = !showCreatedDate,
+                              inDocumentColumn(
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Tooltip(
+                                    message: lib.t(
+                                      showCreatedDate
+                                          ? 'Showing created date (click for edited)'
+                                          : 'Showing edited date (click for created)',
+                                      showCreatedDate
+                                          ? 'Дата создания (нажмите для даты изменения)'
+                                          : 'Дата изменения (нажмите для даты создания)',
                                     ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 0,
-                                        vertical: 2,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => setState(
+                                        () =>
+                                            showCreatedDate = !showCreatedDate,
                                       ),
-                                      child: Text(
-                                        showCreatedDate
-                                            ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
-                                            : _date(note.updated),
-                                        style: TextStyle(
-                                          fontSize: phone ? 13 : 14,
-                                          color: cs.onSurfaceVariant,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 0,
+                                          vertical: 2,
+                                        ),
+                                        child: Text(
+                                          showCreatedDate
+                                              ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
+                                              : _date(note.updated),
+                                          style: TextStyle(
+                                            fontSize: phone ? 13 : 14,
+                                            color: cs.onSurfaceVariant,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -5903,134 +5911,28 @@ class NoteEditorState extends State<NoteEditor> {
                                         : (isPlainPara && nextIsPlainPara)
                                         ? (compactMobile ? 7.0 : 10.0)
                                         : (compactMobile ? 10.0 : 14.0);
-                                    final isCollapsible =
-                                        SectionTree.isCollapsible(b);
-                                    final isCollapsed = b['collapsed'] == true;
-                                    final alwaysShowChevron =
-                                        Platform.isAndroid || phone;
-                                    final showChevron =
-                                        isCollapsible &&
-                                        (alwaysShowChevron ||
-                                            _hoveredHeadingId == b['id'] ||
-                                            isCollapsed);
-
-                                    Widget rowBody = Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        if (isCollapsible)
-                                          Container(
-                                            key: ValueKey(
-                                              'focus-heading-${b['id']}',
-                                            ),
-                                            margin: const EdgeInsets.only(
-                                              top: 5,
-                                              right: 9,
-                                            ),
-                                            width: 4,
-                                            height: SectionTree.levelOf(b) == 1
-                                                ? 25
-                                                : 20,
-                                            decoration: BoxDecoration(
-                                              color: cs.primary,
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
-                                            ),
-                                          ),
-                                        if (isCollapsible)
-                                          AnimatedContainer(
-                                            duration: const Duration(
-                                              milliseconds: 140,
-                                            ),
-                                            curve: Curves.easeOutCubic,
-                                            width: showChevron
-                                                ? (alwaysShowChevron ? 28 : 24)
-                                                : 0,
-                                            clipBehavior: Clip.hardEdge,
-                                            decoration: const BoxDecoration(),
-                                            child: AnimatedOpacity(
-                                              duration: const Duration(
-                                                milliseconds: 120,
-                                              ),
-                                              opacity: showChevron ? 1 : 0,
-                                              child: Padding(
-                                                padding: EdgeInsets.only(
-                                                  top: alwaysShowChevron
-                                                      ? 4
-                                                      : 5,
-                                                  right: 2,
-                                                ),
-                                                child: InkWell(
-                                                  key: ValueKey(
-                                                    'collapse-${b['id']}',
-                                                  ),
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                  onTap: () =>
-                                                      toggleCollapse(b),
-                                                  child: Padding(
-                                                    padding: EdgeInsets.all(
-                                                      alwaysShowChevron ? 3 : 2,
-                                                    ),
-                                                    child: AnimatedRotation(
-                                                      turns: isCollapsed
-                                                          ? -0.25
-                                                          : 0,
-                                                      duration: const Duration(
-                                                        milliseconds: 160,
-                                                      ),
-                                                      curve:
-                                                          Curves.easeOutCubic,
-                                                      child: Icon(
-                                                        Icons
-                                                            .expand_more_rounded,
-                                                        size: alwaysShowChevron
-                                                            ? 20
-                                                            : 18,
-                                                        color:
-                                                            cs.onSurfaceVariant,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        Expanded(child: block(b)),
-                                      ],
-                                    );
-
-                                    if (isCollapsible) {
-                                      rowBody = MouseRegion(
-                                        key: ValueKey(
-                                          'heading-hover-${b['id']}',
-                                        ),
-                                        onEnter: (_) {
-                                          if (_hoveredHeadingId != b['id']) {
-                                            setState(
-                                              () => _hoveredHeadingId =
-                                                  b['id'] as String,
-                                            );
-                                          }
-                                        },
-                                        onExit: (_) {
-                                          if (_hoveredHeadingId == b['id']) {
-                                            setState(
-                                              () => _hoveredHeadingId = null,
-                                            );
-                                          }
-                                        },
-                                        child: rowBody,
-                                      );
-                                    }
-
-                                    return Padding(
-                                      key: ValueKey(b['id']),
-                                      padding: EdgeInsets.only(
-                                        bottom: bottomGap,
-                                        left: (b['indent'] as int? ?? 0) * 20.0,
+                                    final indent =
+                                        (b['indent'] as int? ?? 0) * 20.0;
+                                    final body = Padding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        gutter + indent,
+                                        0,
+                                        trailing,
+                                        bottomGap,
                                       ),
-                                      child: rowBody,
+                                      child: block(b),
+                                    );
+                                    return KeyedSubtree(
+                                      key: ValueKey(b['id']),
+                                      child: SectionTree.isCollapsible(b)
+                                          ? _headingWithChevron(
+                                              b,
+                                              body,
+                                              gutter,
+                                              indent,
+                                              phone,
+                                            )
+                                          : body,
                                     );
                                   }(),
                               GestureDetector(
@@ -6047,7 +5949,8 @@ class NoteEditorState extends State<NoteEditor> {
                                 },
                                 child: const SizedBox(height: 70),
                               ),
-                              if (widget.showInlineTags) _buildTagsEditor(cs),
+                              if (widget.showInlineTags)
+                                inDocumentColumn(_buildTagsEditor(cs)),
                             ],
                           ),
                         ),
@@ -6138,6 +6041,63 @@ class NoteEditorState extends State<NoteEditor> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// Keep the disclosure control inside the row's hit area but out of the
+  /// document text column, so revealing it never reflows a heading.
+  Widget _headingWithChevron(
+    Map<String, dynamic> block,
+    Widget body,
+    double gutter,
+    double indent,
+    bool phone,
+  ) {
+    final id = block['id'] as String;
+    final collapsed = block['collapsed'] == true;
+    final touch = phone || Theme.of(context).platform == TargetPlatform.android;
+    final show = touch || collapsed || _hoveredHeadingId == id;
+    final foreground = Theme.of(context).colorScheme.onSurfaceVariant;
+    return MouseRegion(
+      key: ValueKey('heading-hover-$id'),
+      onEnter: (_) => setState(() => _hoveredHeadingId = id),
+      onExit: (_) {
+        if (_hoveredHeadingId == id) {
+          setState(() => _hoveredHeadingId = null);
+        }
+      },
+      child: Stack(
+        children: [
+          body,
+          if (show)
+            Positioned(
+              left: indent,
+              width: gutter,
+              top: 0,
+              height: SectionTree.levelOf(block) == 1 ? 36 : 32,
+              child: Tooltip(
+                message: collapsed
+                    ? lib.t('Expand section', 'Развернуть раздел')
+                    : lib.t('Collapse section', 'Свернуть раздел'),
+                child: InkWell(
+                  key: ValueKey('collapse-$id'),
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: () => toggleCollapse(block),
+                  child: AnimatedRotation(
+                    turns: collapsed ? -.25 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: touch ? 20 : 18,
+                      color: foreground,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -6729,14 +6689,14 @@ class NoteEditorState extends State<NoteEditor> {
 
         if (isQuote) {
           final isDark = Theme.of(context).brightness == Brightness.dark;
+          final amber = FolioTheme.resolveAccent('amber');
+          final mango = isDark ? amber.darkPrimary : amber.lightPrimary;
           contentRow = Container(
             key: ValueKey('quote-${b['id']}'),
             padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
             decoration: BoxDecoration(
-              color: cs.primary.withValues(alpha: isDark ? .14 : .09),
-              border: Border(
-                left: BorderSide(color: cs.primary, width: 4),
-              ),
+              color: mango.withValues(alpha: isDark ? .14 : .09),
+              border: Border(left: BorderSide(color: mango, width: 4)),
               borderRadius: const BorderRadius.horizontal(
                 right: Radius.circular(8),
               ),

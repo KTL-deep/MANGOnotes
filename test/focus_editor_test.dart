@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -25,6 +27,8 @@ Future<NoteEditorState> openEditor(
   Note note, {
   required Size size,
   bool dark = false,
+  String accent = 'amber',
+  TargetPlatform? platform,
   bool inlineTags = true,
   double scale = 1,
   double inset = 0,
@@ -41,7 +45,10 @@ Future<NoteEditorState> openEditor(
   addTearDown(lib.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      theme: FolioTheme.build(dark: dark, accentId: 'amber'),
+      theme: FolioTheme.build(
+        dark: dark,
+        accentId: accent,
+      ).copyWith(platform: platform),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,
@@ -63,6 +70,144 @@ Future<NoteEditorState> openEditor(
 }
 
 void main() {
+  for (final phone in [false, true]) {
+    for (final dark in [false, true]) {
+      testWidgets('Headings keep the text axis; only quotes have an amber rule '
+          '(phone: $phone, dark: $dark)', (tester) async {
+        final first = paragraph('head', 'Основные направления', heading: true);
+        final next = paragraph('next', 'Следующие шаги', heading: true);
+        final body = paragraph('body', 'Обычный текст');
+        final quote = paragraph('quote', 'Цитата')..['quote'] = true;
+        final note = Note(
+          id: 'aligned-heading',
+          title: 'План',
+          blocks: [first, body, quote, next],
+        );
+        final editor = await openEditor(
+          tester,
+          note,
+          size: phone ? const Size(390, 844) : const Size(1400, 900),
+          dark: dark,
+          accent: 'blue',
+          platform: phone ? TargetPlatform.android : TargetPlatform.windows,
+        );
+        Finder field(TextEditingController c) =>
+            find.byWidgetPredicate((w) => w is TextField && w.controller == c);
+        final title = field(editor.title);
+        final heading = field(editor.controller(first));
+        final followingHeading = field(editor.controller(next));
+        final paragraphField = field(editor.controller(body));
+        final textLeft = tester.getTopLeft(title).dx;
+        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+        expect(tester.getTopLeft(followingHeading).dx, closeTo(textLeft, .01));
+        expect(tester.getTopLeft(paragraphField).dx, closeTo(textLeft, .01));
+
+        final quoteWidget = find.byKey(const ValueKey('quote-quote'));
+        final decoration =
+            tester.widget<Container>(quoteWidget).decoration! as BoxDecoration;
+        final amber = FolioTheme.resolveAccent('amber');
+        expect(
+          (decoration.border! as Border).left,
+          BorderSide(
+            width: 4,
+            color: dark ? amber.darkPrimary : amber.lightPrimary,
+          ),
+        );
+        expect(tester.getTopLeft(quoteWidget).dx, closeTo(textLeft, .01));
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                ((w.decoration! as BoxDecoration).border is Border) &&
+                ((w.decoration! as BoxDecoration).border! as Border)
+                        .left
+                        .color ==
+                    (dark ? amber.darkPrimary : amber.lightPrimary) &&
+                ((w.decoration! as BoxDecoration).border! as Border)
+                        .left
+                        .width ==
+                    4,
+          ),
+          findsOneWidget,
+        );
+
+        final chevron = find.byKey(const ValueKey('collapse-head'));
+        final mouse = phone
+            ? null
+            : await tester.createGesture(kind: PointerDeviceKind.mouse);
+        if (mouse != null) {
+          expect(chevron, findsNothing);
+          await mouse.addPointer(location: tester.getCenter(heading));
+          await tester.pumpAndSettle();
+        }
+        expect(chevron.hitTestable(), findsOneWidget);
+        expect(tester.getTopRight(chevron).dx, lessThanOrEqualTo(textLeft));
+        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+        await tester.tap(chevron);
+        await tester.pumpAndSettle();
+        if (mouse != null) {
+          await mouse.removePointer();
+          await tester.pumpAndSettle();
+        }
+        expect(first['collapsed'], isTrue);
+        expect(paragraphField, findsNothing);
+        expect(quoteWidget, findsNothing);
+        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+        expect(chevron.hitTestable(), findsOneWidget);
+        await tester.tap(chevron);
+        await tester.pumpAndSettle();
+        expect(first['collapsed'], isFalse);
+        expect(paragraphField, findsOneWidget);
+        expect(quoteWidget, findsOneWidget);
+        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+
+        final continuous = find.byKey(
+          const ValueKey('continuous-document-mode'),
+        );
+        final overflow = find.byKey(const ValueKey('editor-text-tools'));
+        if (overflow.evaluate().isNotEmpty) {
+          await tester.tap(overflow);
+          await tester.pumpAndSettle();
+        }
+        expect(continuous, findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+    testWidgets('Continuous editing still saves regular text (phone: $phone)', (
+      tester,
+    ) async {
+      final note = Note(
+        id: 'continuous',
+        title: 'Обычная заметка',
+        blocks: [paragraph('a', 'Первая строка'), paragraph('b', 'Вторая')],
+      );
+      await openEditor(
+        tester,
+        note,
+        size: phone ? const Size(390, 844) : const Size(1400, 900),
+        dark: phone,
+      );
+      final continuous = find.byKey(const ValueKey('continuous-document-mode'));
+      if (continuous.evaluate().isEmpty) {
+        await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(continuous);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(continuous);
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('continuous-document-field'));
+      await tester.enterText(field, 'Первая строка\nОбновлено');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Применить'));
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(note.blocks.map((b) => b['text']), ['Первая строка', 'Обновлено']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Desktop Focus centers the document and preserves selection on quick format',
     (tester) async {
@@ -90,7 +235,7 @@ void main() {
       );
       expect(tester.getCenter(title).dx, closeTo(700, 1));
       expect(tester.getSize(title).width, lessThanOrEqualTo(820));
-      expect(find.byKey(const ValueKey('focus-heading-a')), findsOneWidget);
+      expect(find.byKey(const ValueKey('focus-heading-a')), findsNothing);
       expect(find.byKey(const ValueKey('editor-tags-bar')), findsNothing);
       final body = editor.controller(note.blocks.last);
       editor.focus('b').requestFocus();

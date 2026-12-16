@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:folio/platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/main.dart' as app;
@@ -46,6 +49,7 @@ class _Fixture extends Library {
   @override
   Future<void> preference(String key, String value) async {
     if (key == 'showFolders') showFolders = value == 'true';
+    if (key == 'tagMatchMode') tagMatchMode = value;
     notifyListeners();
   }
 }
@@ -74,6 +78,194 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Desktop rail returns a scrolled tag footer to its heading', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1024, 540));
+    lib.notes.first.tags = List.generate(
+      45,
+      (i) => '#long-filter-$i',
+    ).join(' ');
+    lib.changed(lib.notes.first);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Работа').first);
+    final footer = _k('focus-tags-footer');
+    final lastTag = _k('sidebar-tag-#long-filter-9');
+    final note = _k('swipe-sample');
+    final before = tester.getTopLeft(note);
+    expect(lastTag.hitTestable(), findsNothing);
+    await tester.ensureVisible(lastTag);
+    await tester.pumpAndSettle();
+    expect(lastTag.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(note), before);
+    expect(find.text('Теги').hitTestable(), findsNothing);
+    await _tap(tester, _k('focus-rail-tags'));
+    expect(find.text('Теги').hitTestable(), findsOneWidget);
+    expect(
+      tester.getBottomLeft(footer).dy,
+      tester.getBottomLeft(_k('focus-library')).dy,
+    );
+
+    // The full system folder list remains accessible in a compact shelf.
+    await _tap(tester, _k('focus-rail-folders'));
+    final attachments = find.text('Вложения').first;
+    expect(attachments.hitTestable(), findsNothing);
+    await tester.ensureVisible(attachments);
+    await tester.pumpAndSettle();
+    expect(attachments.hitTestable(), findsOneWidget);
+    await _tap(tester, attachments);
+    expect(_k('attachments-catalog-view'), findsOneWidget);
+    expect(footer, findsOneWidget);
+  });
+
+  testWidgets('File export and text copy call different native functions', (
+    tester,
+  ) async {
+    final calls = <Map<String, dynamic>>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockDecodedMessageHandler(Native.channel, (data) async {
+      final call = jsonDecode(data!) as Map<String, dynamic>;
+      calls.add(call);
+      return '{"value":true}';
+    });
+    addTearDown(
+      () => messenger.setMockDecodedMessageHandler(Native.channel, null),
+    );
+    await _open(tester, const Size(1280, 800));
+    await _tap(tester, _k('swipe-sample'));
+    await _tap(tester, _k('focus-export'));
+    await _tap(tester, _k('export-fmt-text'));
+    final export = calls.singleWhere((c) => c['method'] == 'export');
+    expect(export['args']['name'], 'Идеи для проекта.txt');
+    expect(
+      utf8.decode(base64Decode(export['args']['data'] as String)),
+      contains('Проверка'),
+    );
+    await _tap(tester, _k('note-more-menu'));
+    await _tap(tester, _k('note-share-action'));
+    await _tap(tester, _k('export-fmt-clipboard'));
+    final clipboard = calls.singleWhere(
+      (c) => c['method'] == 'writeClipboardRich',
+    );
+    expect(clipboard['args']['text'], contains('Проверка'));
+    expect(clipboard['args']['html'], contains('Проверка'));
+  });
+
+  testWidgets(
+    'Desktop global tags stay below the note list and filter AND/OR',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 800));
+      lib.notes.add(
+        Note(
+          id: 'only-project',
+          folder: 'work',
+          title: 'Отдельная',
+          tags: '#проект',
+        ),
+      );
+      lib.changed(lib.notes.last);
+      await tester.pumpAndSettle();
+      final footer = _k('focus-tags-footer');
+      final shelf = _k('focus-library');
+      expect(tester.getBottomLeft(footer).dy, tester.getBottomLeft(shelf).dy);
+      expect(
+        tester.getTopLeft(footer).dy,
+        greaterThan(tester.getBottomLeft(_k('swipe-sample')).dy),
+      );
+      expect(
+        find.descendant(of: footer, matching: _k('sidebar-tag-#проект')),
+        findsOneWidget,
+      );
+      await _tap(tester, _k('sidebar-tag-#проект'));
+      await _tap(tester, _k('sidebar-tag-#текст'));
+      expect(_k('swipe-sample'), findsOneWidget);
+      expect(_k('swipe-only-project'), findsNothing);
+      await tester.ensureVisible(_k('tag-match-any'));
+      await _tap(tester, _k('tag-match-any'));
+      expect(lib.tagMatchMode, 'any');
+      expect(_k('swipe-only-project'), findsOneWidget);
+      await _tap(tester, _k('focus-rail-collapse'));
+      expect(footer, findsNothing);
+      await _tap(tester, _k('focus-rail-tags'));
+      expect(_k('tag-match-any').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Desktop sync dot distinguishes configuration from success and error',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 800));
+      final dot = _k('sync-status-dot-desktop');
+      final tooltip = find.descendant(of: dot, matching: find.byType(Tooltip));
+      String tip() => tester.widget<Tooltip>(tooltip).message!;
+      Color? color() =>
+          (tester.widget<AnimatedContainer>(_k('sync-status-fill')).decoration!
+                  as BoxDecoration)
+              .color;
+      expect(
+        tester.getCenter(dot).dx,
+        lessThan(tester.getCenter(_k('workspace-more-menu')).dx),
+      );
+      const green = Color(0xff16a34a);
+      lib.lastSyncedAt = DateTime(2026, 12, 16, 11, 42).millisecondsSinceEpoch;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Синхронизация не настроена'));
+      expect(color(), isNot(green));
+      lib.webDavUrl = 'https://example.invalid';
+      lib.webDavUser = 'fixture';
+      lib.webDavPassword = 'fixture';
+      lib.lastSyncedAt = null;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('WebDAV настроен'));
+      expect(color(), isNot(green));
+      lib.lastSyncedAt = DateTime(2026, 12, 16, 11, 42).millisecondsSinceEpoch;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Синхронизировано в 11:42'));
+      expect(color(), green);
+      lib.lastSyncError = 'fixture failed';
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Ошибка синхронизации: fixture failed'));
+      expect(color(), isNot(green));
+    },
+  );
+
+  for (final (label, size) in [
+    ('desktop', const Size(1280, 800)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    testWidgets('Export and Share are separate on $label', (tester) async {
+      await _open(tester, size);
+      if (label == 'phone') {
+        expect(_k('sidebar-tag-#проект'), findsOneWidget);
+        expect(_k('focus-tags-footer'), findsNothing);
+        await _tap(tester, find.text('Работа').first);
+        expect(_k('sidebar-tag-#проект'), findsNothing);
+      }
+      await _tap(tester, _k('swipe-sample'));
+      final export = _k('focus-export');
+      expect(export, findsOneWidget);
+      await _tap(tester, export);
+      expect(find.text('Экспорт заметки'), findsOneWidget);
+      expect(_k('export-fmt-pdf'), findsOneWidget);
+      expect(_k('export-fmt-clipboard'), findsNothing);
+      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
+      await tester.pumpAndSettle();
+      await _tap(tester, _k('note-more-menu'));
+      expect(find.text('Совместное редактирование…'), findsOneWidget);
+      expect(find.text('Экспорт…'), findsNothing);
+      await _tap(tester, find.text('Поделиться…'));
+      expect(find.text('Поделиться заметкой'), findsOneWidget);
+      expect(_k('export-fmt-clipboard'), findsOneWidget);
+      expect(_k('export-fmt-pdf'), findsNothing);
+      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
+      await tester.pumpAndSettle();
+    });
+  }
+
   test('Focus & Graphite stay neutral and preserve custom accent choices', () {
     final light = FolioTheme.build(dark: false, accentId: 'amber').colorScheme;
     final dark = FolioTheme.build(dark: true, accentId: 'amber').colorScheme;

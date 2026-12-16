@@ -167,6 +167,7 @@ class FocusRail extends StatelessWidget {
 /// only the current workspace, leaving stored desktop widths unchanged.
 class FocusShelf extends StatefulWidget {
   final Widget folders, notes;
+  final Widget? footer;
   final bool showFolders, browsingFolders;
   const FocusShelf({
     super.key,
@@ -174,6 +175,7 @@ class FocusShelf extends StatefulWidget {
     required this.notes,
     required this.showFolders,
     required this.browsingFolders,
+    this.footer,
   });
   @override
   State<FocusShelf> createState() => _FocusShelfState();
@@ -187,9 +189,13 @@ class _FocusShelfState extends State<FocusShelf> {
     return LayoutBuilder(
       builder: (context, box) {
         final height = box.maxHeight;
-        final split = widget.showFolders && height >= 320;
+        final footerLimit = widget.footer == null
+            ? 0.0
+            : (height * .32).clamp(0.0, 176.0);
+        final bodyHeight = height - footerLimit;
+        final split = widget.showFolders && bodyHeight >= 320;
         final folderHeight = split
-            ? (height * _ratio).clamp(115.0, height - 185)
+            ? (bodyHeight * _ratio).clamp(115.0, bodyHeight - 185)
             : 0.0;
         return Column(
           children: [
@@ -202,7 +208,7 @@ class _FocusShelfState extends State<FocusShelf> {
                   behavior: HitTestBehavior.opaque,
                   onDoubleTap: () => setState(() => _ratio = .42),
                   onVerticalDragUpdate: (d) => setState(() {
-                    _ratio = ((folderHeight + d.delta.dy) / height).clamp(
+                    _ratio = ((folderHeight + d.delta.dy) / bodyHeight).clamp(
                       .15,
                       .78,
                     );
@@ -222,6 +228,11 @@ class _FocusShelfState extends State<FocusShelf> {
                   ? widget.folders
                   : widget.notes,
             ),
+            if (widget.footer case final footer?)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: footerLimit),
+                child: footer,
+              ),
           ],
         );
       },

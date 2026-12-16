@@ -303,6 +303,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _inspectorOpen = true;
   final _tagAnchor = GlobalKey();
   final _foldersScroll = ScrollController();
+  final _tagsScroll = ScrollController();
 
   bool _canInspect(Note? n) => n != null && !n.locked && !n.purged && n.deleted == null;
 
@@ -320,16 +321,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _showLibrary({bool tags = false}) {
     setState(() {
       _libraryCollapsed = false;
-      mobilePage = 0;
+      if (!tags) mobilePage = 0;
     });
-    if (!lib.showFolders) {
+    if (!tags && !lib.showFolders) {
       guard(() => lib.preference('showFolders', 'true'));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final anchor = _tagAnchor.currentContext;
-      if (tags && anchor != null) {
-        Scrollable.ensureVisible(anchor, duration: AppMotion.duration(context, AppMotion.normal));
+      if (tags) {
+        if (anchor != null) {
+          Scrollable.ensureVisible(
+            anchor,
+            duration: AppMotion.duration(context, AppMotion.normal),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(lib.t('No tags yet', 'Тегов пока нет')),
+          ));
+        }
       } else if (_foldersScroll.hasClients) {
         _foldersScroll.animateTo(0, duration: const Duration(milliseconds: 170), curve: Curves.easeOut);
       }
@@ -411,9 +421,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           child: ColoredBox(color: cs.surfaceContainerLow,
             child: Column(children: [
               _searchField(),
-              Expanded(child: catalog ? sidebar() : FocusShelf(
-                showFolders: lib.showFolders, browsingFolders: mobilePage == 0,
-                folders: sidebar(), notes: noteList(),
+              Expanded(child: FocusShelf(
+                showFolders: !catalog && lib.showFolders,
+                browsingFolders: mobilePage == 0,
+                folders: sidebar(includeTags: false),
+                notes: catalog ? sidebar(includeTags: false) : noteList(),
+                footer: _globalTags(desktop: true),
               )),
             ])),
         ),
@@ -485,14 +498,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ),
     );
-  }
-
-  String _syncLabel() {
-    if (lib.syncing) return lib.t('Syncing…', 'Синхронизация…');
-    if (lib.lastSyncError.isNotEmpty) return lib.t('Sync error', 'Ошибка синхронизации');
-    if (lib.syncPending) return lib.t('Pending sync', 'Ожидает синхронизации');
-    if (lib.lastSyncedAt != null) return lib.t('Synced', 'Синхронизировано');
-    return lib.t('WebDAV ready', 'WebDAV настроен');
   }
 
   int mobilePage = 0;
@@ -2250,19 +2255,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   )
                                 : const SizedBox.shrink(),
                           ),
-                          if (lib.hasWebDavConfig && wide)
-                            Flexible(child: Text(_syncLabel(), maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13))),
-                          if (lib.hasWebDavConfig)
-                            _SyncStatusDot(
-                              key: const ValueKey('sync-status-dot-desktop'),
-                              lib: lib,
-                              onTap: () {
-                                AppMotion.hapticSelection();
-                                lib.syncSilent();
-                              },
-                              onLongPress: settings,
-                            ),
+                          _SyncStatusDot(
+                            key: const ValueKey('sync-status-dot-desktop'),
+                            lib: lib,
+                            onTap: () {
+                              if (!lib.hasWebDavConfig) {
+                                settings();
+                                return;
+                              }
+                              AppMotion.hapticSelection();
+                              lib.syncSilent();
+                            },
+                            onLongPress: settings,
+                          ),
                           PopupMenuButton<String>(
                             key: const ValueKey('workspace-more-menu'),
                             tooltip: lib.t('More', 'Ещё'),
@@ -2498,7 +2503,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   final searchFocus = FocusNode();
-  Widget sidebar() {
+  Widget? _globalTags({bool desktop = false}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final tags =
@@ -2508,6 +2513,114 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             .toSet()
             .toList()
           ..sort();
+    if (tags.isEmpty) return null;
+    final contents = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          key: _tagAnchor,
+          padding: const EdgeInsets.fromLTRB(19, 12, 14, 6),
+          child: Row(
+            children: [
+              Icon(Icons.sell_outlined, size: 15, color: cs.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  lib.t('Tags', 'Теги'),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (selectedTags.isNotEmpty) ...[
+                IconButton(
+                  key: const ValueKey('tag-bulk-delete'),
+                  tooltip: lib.t('Delete selected tags', 'Удалить выбранные теги'),
+                  icon: Icon(Icons.delete_outline, size: 16, color: cs.error),
+                  onPressed: _bulkDeleteSelectedTags,
+                ),
+                IconButton(
+                  key: const ValueKey('tag-filter-clear'),
+                  tooltip: lib.t('Clear tag filter', 'Сбросить фильтр тегов'),
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () => choose(SystemFolders.all),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (selectedTags.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
+            child: Wrap(
+              spacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ChoiceChip(
+                  key: const ValueKey('tag-match-all'),
+                  label: Text(lib.t('All (AND)', 'Все (И)')),
+                  labelStyle: const TextStyle(fontSize: 11.5),
+                  visualDensity: VisualDensity.compact,
+                  selected: lib.tagMatchMode != 'any',
+                  onSelected: (_) => lib.preference('tagMatchMode', 'all'),
+                ),
+                ChoiceChip(
+                  key: const ValueKey('tag-match-any'),
+                  label: Text(lib.t('Any (OR)', 'Любой (ИЛИ)')),
+                  labelStyle: const TextStyle(fontSize: 11.5),
+                  visualDensity: VisualDensity.compact,
+                  selected: lib.tagMatchMode == 'any',
+                  onSelected: (_) => lib.preference('tagMatchMode', 'any'),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(phone ? 24 : 18, 4, 18, 12),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final tag in tags)
+                TagPill(
+                  key: ValueKey('sidebar-tag-$tag'),
+                  tag: tag,
+                  selected: selectedTags.contains(tag) || view == tag,
+                  onTap: () => toggleTagFilter(tag),
+                  onSecondaryTapDown: (d) => _showTagMenu(tag, d.globalPosition),
+                  onLongPressStart: (d) => _showTagMenu(tag, d.globalPosition),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!desktop) return contents;
+    return DecoratedBox(
+      key: const ValueKey('focus-tags-footer'),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        border: Border(top: BorderSide(color: cs.outlineVariant)),
+      ),
+      child: Scrollbar(
+        controller: _tagsScroll,
+        child: SingleChildScrollView(
+          controller: _tagsScroll,
+          primary: false,
+          physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+          child: contents,
+        ),
+      ),
+    );
+  }
+
+  Widget sidebar({bool includeTags = true}) {
+    final cs = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
+    final tags = includeTags ? _globalTags() : null;
     Widget group(List<Widget> children) => Container(
       margin: EdgeInsets.symmetric(horizontal: phone ? 16 : 10),
       clipBehavior: Clip.antiAlias,
@@ -2661,131 +2774,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ];
                     }(),
                   ]),
-                  if (tags.isNotEmpty) ...[
-                    Padding(
-                      key: _tagAnchor,
-                      padding: const EdgeInsets.fromLTRB(19, 12, 14, 6),
-                      child: Row(
-                        children: [
-                          Text(
-                            lib.t('Tags', 'Теги'),
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (selectedTags.isNotEmpty) ...[
-                            Tooltip(
-                              message: lib.t(
-                                'Delete selected tags',
-                                'Удалить выбранные теги',
-                              ),
-                              child: InkWell(
-                                key: const ValueKey('tag-bulk-delete'),
-                                borderRadius: BorderRadius.circular(6),
-                                onTap: _bulkDeleteSelectedTags,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4),
-                                  child: Icon(
-                                    Icons.delete_outline,
-                                    size: 16,
-                                    color: cs.error,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Tooltip(
-                              message: lib.t(
-                                'Clear tag filter',
-                                'Сбросить фильтр тегов',
-                              ),
-                              child: InkWell(
-                                key: const ValueKey('tag-filter-clear'),
-                                borderRadius: BorderRadius.circular(6),
-                                onTap: () => choose(SystemFolders.all),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4),
-                                  child: Icon(
-                                    Icons.close,
-                                    size: 16,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    if (selectedTags.length > 1)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
-                        child: Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            ChoiceChip(
-                              key: const ValueKey('tag-match-all'),
-                              label: Text(
-                                lib.t('All (AND)', 'Все (И)'),
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              selected: lib.tagMatchMode != 'any',
-                              onSelected: (_) =>
-                                  lib.preference('tagMatchMode', 'all'),
-                            ),
-                            const SizedBox(width: 6),
-                            ChoiceChip(
-                              key: const ValueKey('tag-match-any'),
-                              label: Text(
-                                lib.t('Any (OR)', 'Любой (ИЛИ)'),
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              selected: lib.tagMatchMode == 'any',
-                              onSelected: (_) =>
-                                  lib.preference('tagMatchMode', 'any'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    group([
-                      Padding(
-                        padding: phone
-                            ? const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              )
-                            : const EdgeInsets.fromLTRB(10, 6, 10, 12),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Wrap(
-                            alignment: WrapAlignment.start,
-                            runAlignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final tag in tags)
-                                TagPill(
-                                  key: ValueKey('sidebar-tag-$tag'),
-                                  tag: tag,
-                                  selected:
-                                      selectedTags.contains(tag) || view == tag,
-                                  onTap: () => toggleTagFilter(tag),
-                                  onSecondaryTapDown: (d) =>
-                                      _showTagMenu(tag, d.globalPosition),
-                                  onLongPressStart: (d) =>
-                                      _showTagMenu(tag, d.globalPosition),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ],
+                  if (tags != null) tags,
                   Divider(height: 22, indent: 18, endIndent: 18, color: cs.outlineVariant.withValues(alpha: .6)),
                   group([
                     nav(
@@ -3990,7 +3979,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     clearMultiSelection();
                                   }
                                 },
-                                onShare: () => showExportNoteDialog(n),
+                                onShare: () => showExportNoteDialog(n, share: true),
                                 onDelete: () {
                                   if (selectedIds.contains(n.id)) {
                                     final items = _multiSelectedNotes;
@@ -4472,42 +4461,38 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Icon(AppIcons.pinned, size: 15, color: cs.primary),
               ],
               if (phone || _quickNoteBanner) const Spacer(),
-              if (_canInspect(n) && !_quickNoteBanner && !showMobileDone) ...[
-                if (MediaQuery.sizeOf(context).width >= _wideBreakpoint)
-                  IconButton(
-                    key: const ValueKey('inspector-toggle'),
-                    tooltip: lib.t('Outline and tags', 'Структура и теги'),
-                    onPressed: () => _showStructure(n),
-                    icon: Icon(Icons.view_sidebar_outlined, size: 20,
-                      color: inspectorVisible ? cs.onSurface : cs.onSurfaceVariant),
+              if (_canInspect(n) &&
+                  !_quickNoteBanner &&
+                  !showMobileDone &&
+                  MediaQuery.sizeOf(context).width >= _wideBreakpoint)
+                IconButton(
+                  key: const ValueKey('inspector-toggle'),
+                  tooltip: lib.t('Outline and tags', 'Структура и теги'),
+                  onPressed: () => _showStructure(n),
+                  icon: Icon(
+                    Icons.view_sidebar_outlined,
+                    size: 20,
+                    color: inspectorVisible ? cs.onSurface : cs.onSurfaceVariant,
                   ),
+                ),
+              if (_canInspect(n)) ...[
                 if (MediaQuery.sizeOf(context).width >= 1100)
                   OutlinedButton.icon(
-                    key: const ValueKey('focus-share'),
+                    key: const ValueKey('focus-export'),
                     onPressed: () => guard(() => showExportNoteDialog(n)),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: cs.onSurface, padding: const EdgeInsets.symmetric(horizontal: 12)),
-                    icon: const Icon(AppIcons.share, size: 17),
-                    label: Text(lib.t('Share', 'Поделиться')),
+                    icon: const Icon(AppIcons.export, size: 17),
+                    label: Text(lib.t('Export', 'Экспорт')),
                   )
                 else
                   IconButton(
-                    key: const ValueKey('focus-share'),
-                    tooltip: lib.t('Share', 'Поделиться'),
+                    key: const ValueKey('focus-export'),
+                    tooltip: lib.t('Export', 'Экспорт'),
                     onPressed: () => guard(() => showExportNoteDialog(n)),
-                    icon: const Icon(AppIcons.share, size: 20),
+                    icon: const Icon(AppIcons.export, size: 20),
                   ),
               ],
-              if (!n.locked && n.deleted == null && _collaboration.linkFor(n) != null)
-                IconButton(
-                  tooltip: _collaborationTooltip(n),
-                  onPressed: () => guard(() => _manageCollaboration(n)),
-                  icon: Icon(
-                    AppIcons.share,
-                    color: _collaboration.issueFor(n) == null ? cs.primary : cs.error,
-                    size: 19,
-                  ),
-                ),
               if (n.deleted != null) ...[
                 TextButton.icon(
                   onPressed: () {
@@ -4557,8 +4542,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         duplicateNote(n);
                       case 'copy':
                         await copyToFolder(n);
-                       case 'export':
-                         await showExportNoteDialog(n);
+                       case 'share':
+                         await showExportNoteDialog(n, share: true);
                        case 'collaborate':
                          await _manageCollaboration(n);
                       case 'delete':
@@ -4651,17 +4636,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ]),
                       ),
                       const PopupMenuDivider(),
-                      if (_collaboration.linkFor(n) == null)
-                        PopupMenuItem(
-                          value: 'collaborate',
-                          child: Row(
-                            children: [
-                              const Icon(AppIcons.share, size: 18),
-                              const SizedBox(width: 10),
-                              Flexible(child: Text(lib.t('Collaborate…', 'Совместное редактирование…'))),
-                            ],
-                          ),
+                      PopupMenuItem(
+                        key: const ValueKey('note-share-action'),
+                        value: 'share',
+                        child: Row(
+                          children: [
+                            const Icon(AppIcons.share, size: 18),
+                            const SizedBox(width: 10),
+                            Flexible(child: Text(lib.t('Share…', 'Поделиться…'))),
+                          ],
                         ),
+                      ),
+                      PopupMenuItem(
+                        value: 'collaborate',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.group_outlined,
+                              size: 18,
+                              color: _collaboration.issueFor(n) != null
+                                  ? cs.error
+                                  : null,
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(child: Text(_collaboration.linkFor(n) == null
+                                ? lib.t('Collaborative editing…', 'Совместное редактирование…')
+                                : lib.t('Manage shared note…', 'Управление общим доступом…'))),
+                          ],
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'duplicate',
                         child: Row(
@@ -4681,16 +4684,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             Flexible(child: Text(
                               lib.t('Copy to folder…', 'Скопировать в папку…'),
                             )),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'export',
-                        child: Row(
-                          children: [
-                            const Icon(AppIcons.export, size: 18),
-                            const SizedBox(width: 10),
-                            Text(lib.t('Export…', 'Экспорт…')),
                           ],
                         ),
                       ),
@@ -4978,16 +4971,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return dateGroup(note);
   }
 
-  Future<void> showExportNoteDialog(Note n) async {
+  Future<void> showExportNoteDialog(Note n, {bool share = false}) async {
     if (n.locked) {
       error(
         lib.t(
-          'Unlock and remove protection before exporting.',
-          'Снимите защиту с заметки перед экспортом.',
+          'Unlock and remove protection before sharing or exporting.',
+          'Снимите защиту с заметки перед отправкой или экспортом.',
         ),
       );
       return;
     }
+    final dialogTitle = share
+        ? lib.t('Share note', 'Поделиться заметкой')
+        : lib.t('Export note', 'Экспорт заметки');
     Widget buildExportOptions(BuildContext ctx) {
       final cs = Theme.of(ctx).colorScheme;
       Widget option(
@@ -5017,36 +5013,42 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          option(
-            NoteExportFormat.clipboard,
-            AppIcons.copy,
-            lib.t('Copy to clipboard', 'В буфер обмена'),
-            lib.t('Formatted text + plain text', 'Форматированный и обычный текст'),
-          ),
-          option(
-            NoteExportFormat.markdown,
-            Icons.code_rounded,
-            'Markdown (.md)',
-            lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
-          ),
-          option(
-            NoteExportFormat.text,
-            Icons.notes_rounded,
-            lib.t('Plain text (.txt)', 'Текст (.txt)'),
-            lib.t('Clean universal text format', 'Чистый универсальный текст'),
-          ),
-          option(
-            NoteExportFormat.html,
-            Icons.html_rounded,
-            'HTML (.html)',
-            lib.t('Standalone note with formatting and images', 'Отдельная заметка с оформлением и картинками'),
-          ),
-          option(
-            NoteExportFormat.pdf,
-            Icons.picture_as_pdf_rounded,
-            'PDF (.pdf)',
-            lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
-          ),
+          if (share)
+            option(
+              NoteExportFormat.clipboard,
+              AppIcons.copy,
+              lib.t('Copy text', 'Скопировать текст'),
+              lib.t(
+                'Paste it into a message or email',
+                'Затем вставьте в сообщение или письмо',
+              ),
+            )
+          else ...[
+            option(
+              NoteExportFormat.markdown,
+              Icons.code_rounded,
+              'Markdown (.md)',
+              lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
+            ),
+            option(
+              NoteExportFormat.text,
+              Icons.notes_rounded,
+              lib.t('Plain text (.txt)', 'Текст (.txt)'),
+              lib.t('Clean universal text format', 'Чистый универсальный текст'),
+            ),
+            option(
+              NoteExportFormat.html,
+              Icons.html_rounded,
+              'HTML (.html)',
+              lib.t('Standalone note with formatting and images', 'Отдельная заметка с оформлением и картинками'),
+            ),
+            option(
+              NoteExportFormat.pdf,
+              Icons.picture_as_pdf_rounded,
+              'PDF (.pdf)',
+              lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
+            ),
+          ],
         ],
       );
     }
@@ -5089,10 +5091,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                         Expanded(
                           child: Text(
-                            lib.t(
-                              'Export / Share Note',
-                              'Экспорт / Отправить заметку',
-                            ),
+                             dialogTitle,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 17,
@@ -5104,13 +5103,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    Container(
-                      decoration: BoxDecoration(
-                        color: cs.surface,
-                        borderRadius: AppRadii.brLg,
+                    Material(
+                      color: cs.surface,
+                      borderRadius: AppRadii.brLg,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: buildExportOptions(ctx),
                       ),
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: buildExportOptions(ctx),
                     ),
                   ],
                 ),
@@ -5123,13 +5122,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               key: const ValueKey('export-note-dialog'),
               title: Row(
                 children: [
-                  const Icon(AppIcons.share, size: 20),
+                  Icon(share ? AppIcons.share : AppIcons.export, size: 20),
                   const SizedBox(width: 10),
-                  Text(
-                    lib.t('Export / Share Note', 'Экспорт / Отправить заметку'),
-                  ),
+                  Expanded(child: Text(dialogTitle)),
                 ],
               ),
+              scrollable: true,
               content: SizedBox(width: 380, child: buildExportOptions(ctx)),
               actions: [
                 TextButton(
@@ -6219,6 +6217,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _collaboration.dispose();
     _foldersScroll.dispose();
+    _tagsScroll.dispose();
     search.dispose();
     searchFocus.dispose();
     sidebarFocus.dispose();
@@ -6398,7 +6397,13 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
 
     final Color dotColor;
     final String tip;
-    if (lib.syncing) {
+    if (!lib.hasWebDavConfig) {
+      dotColor = cs.onSurfaceVariant.withValues(alpha: .65);
+      tip = lib.t(
+        'Sync is not set up · Open settings',
+        'Синхронизация не настроена · Открыть настройки',
+      );
+    } else if (lib.syncing) {
       dotColor = amber;
       tip = lib.t('Syncing…', 'Синхронизация…');
     } else if (lib.lastSyncError.isNotEmpty) {
@@ -6473,6 +6478,7 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
                         },
                       ),
                       AnimatedContainer(
+                        key: const ValueKey('sync-status-fill'),
                         duration: AppMotion.duration(context, AppMotion.fast),
                         curve: AppMotion.enterCurve,
                         width: 9,
@@ -6481,9 +6487,10 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
                           shape: BoxShape.circle,
                           color: dotColor,
                           boxShadow: [
-                            if (lib.syncing ||
-                                lib.lastSyncError.isNotEmpty ||
-                                lib.lastSyncedAt != null)
+                            if (lib.hasWebDavConfig &&
+                                (lib.syncing ||
+                                    lib.lastSyncError.isNotEmpty ||
+                                    lib.lastSyncedAt != null))
                               BoxShadow(
                                 color: dotColor.withValues(
                                   alpha: dark ? 0.42 : 0.28,
