@@ -3437,18 +3437,17 @@ tags: [работа, #план]
       'Narrow layout retains the selected note',
     );
     final drawControl = find.byKey(const ValueKey('focus-draw'));
-    if (drawControl.hitTestable().evaluate().isEmpty) {
-      await uiController.tap(find.byKey(const ValueKey('editor-text-tools')));
-      await uiController.pump(const Duration(milliseconds: 500));
-      final menuDraw = find.text('Рисовать').hitTestable();
-      check(
-        menuDraw.evaluate().isNotEmpty,
-        'Drawing is available in the phone toolbar overflow',
-      );
-      await uiController.tap(menuDraw);
-    } else {
-      await uiController.tap(drawControl);
+    final toolsStrip = find.byKey(const ValueKey('editor-tools-scroll'));
+    for (var i = 0; i < 6 && drawControl.hitTestable().evaluate().isEmpty; i++) {
+      await uiController.drag(toolsStrip, const Offset(-210, 0));
+      await uiController.pump(const Duration(milliseconds: 350));
     }
+    check(
+      drawControl.hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('editor-text-tools')).evaluate().isEmpty,
+      'Drawing is reachable by scrolling the phone toolbar without a menu',
+    );
+    await uiController.tap(drawControl);
     for (
       var frame = 0;
       frame < 12 && find.byType(InkSheet).evaluate().isEmpty;

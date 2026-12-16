@@ -5311,7 +5311,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Bold', 'Жирный'),
               AppIcons.bold,
               () => format('bold'),
-              0,
+              priority: 0,
               selected: marks.contains('bold'),
             ),
             FocusTool(
@@ -5319,7 +5319,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Italic', 'Курсив'),
               AppIcons.italic,
               () => format('italic'),
-              3,
+              priority: 3,
               selected: marks.contains('italic'),
             ),
             FocusTool(
@@ -5327,7 +5327,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Underline', 'Подчёркивание'),
               AppIcons.underline,
               () => format('underline'),
-              4,
+              priority: 4,
               selected: marks.contains('underline'),
             ),
             FocusTool(
@@ -5335,7 +5335,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Strikethrough', 'Зачёркнутый'),
               AppIcons.strike,
               () => format('strike'),
-              8,
+              priority: 8,
               selected: marks.contains('strike'),
             ),
             FocusTool(
@@ -5343,7 +5343,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Bulleted list', 'Маркированный список'),
               Icons.format_list_bulleted_rounded,
               () => listStyle('bullet'),
-              6,
+              priority: 6,
               selected: list == 'bullet',
             ),
             FocusTool(
@@ -5351,7 +5351,7 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Numbered list', 'Нумерованный список'),
               Icons.format_list_numbered_rounded,
               () => listStyle('number'),
-              9,
+              priority: 9,
               selected: list == 'number',
             ),
             FocusTool(
@@ -5359,21 +5359,21 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Add checklist item', 'Добавить задачу'),
               Icons.checklist_rounded,
               () => add('check'),
-              1,
+              priority: 1,
             ),
             FocusTool(
               'focus-link',
               lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
               AppIcons.link,
               insertOrEditLink,
-              5,
+              priority: 5,
             ),
             FocusTool(
               'focus-attach',
               lib.t('Attach a file', 'Прикрепить файл'),
               AppIcons.attachments,
               attach,
-              2,
+              priority: 2,
             ),
             if (_continuousEligible)
               FocusTool(
@@ -5381,7 +5381,7 @@ class NoteEditorState extends State<NoteEditor> {
                 lib.t('Continuous text editor', 'Сплошной редактор текста'),
                 Icons.notes_rounded,
                 _openContinuousEditor,
-                7,
+                priority: 7,
               ),
             if (_canFind)
               FocusTool(
@@ -5389,7 +5389,7 @@ class NoteEditorState extends State<NoteEditor> {
                 lib.t('Find in note', 'Найти в заметке'),
                 AppIcons.search,
                 _toggleFind,
-                10,
+                priority: 10,
                 selected: _findOpen,
               ),
             FocusTool(
@@ -5397,186 +5397,153 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Undo', 'Отменить'),
               AppIcons.undo,
               _history.length > 1 ? undo : null,
-              11,
+              priority: 11,
             ),
             FocusTool(
               'focus-redo',
               lib.t('Redo', 'Повторить'),
               AppIcons.redo,
               _future.isNotEmpty ? redo : null,
-              12,
+              priority: 12,
             ),
             FocusTool(
               'focus-table',
               lib.t('Add table', 'Добавить таблицу'),
               AppIcons.table,
               () => add('table'),
-              13,
+              priority: 13,
             ),
             FocusTool(
               'focus-draw',
               lib.t('Draw', 'Рисовать'),
               AppIcons.draw,
               () => add('drawing'),
-              14,
+              priority: 14,
             ),
+            if (!phone) ..._advancedEditingTools(),
           ],
-          extraItems: phone ? null : _desktopEditingMenu,
-          onExtraSelected: _handleDesktopEditingAction,
         );
       },
     );
   }
 
-  Future<void> _handleDesktopEditingAction(String v) async {
-    switch (v) {
-      case 'copy_rich':
-        await copyRichSelection();
-      case 'paste_plain':
-        await pasteWithMode('plain');
-      case 'paste_original':
-        await pasteWithMode('original');
-      case 'paste_match':
-        await pasteWithMode('match');
-      case 'emoji':
-        await insertEmoji();
-      case 'spell':
-        await runSpellcheckDialog();
-      case 'dictionary':
-        await showCustomDictionaryDialog(context, lib);
-      case 'dictation':
-        await triggerDictation();
-      case 'translate':
-        await translateSelection();
-      case 'toggle_typo':
-        await lib.preference(
-          'typographicReplacements',
-          (!lib.typographicReplacements).toString(),
-        );
-      case 'toggle_autocorrect':
-        await lib.preference('autoCorrect', (!lib.autoCorrect).toString());
-      case 'text_to_check':
-        convertTextToChecklist();
-      case 'check_all':
-        setAllChecklists(true);
-      case 'uncheck_all':
-        setAllChecklists(false);
-      case 'toggle_autosort_checks':
-        await lib.preference(
-          'autoSortChecklists',
-          (!lib.autoSortChecklists).toString(),
-        );
-      case 'text_to_table':
-        convertTextToTable();
-      case 'insert_link':
-        await insertOrEditLink();
-      case 'paste_image':
-        await pasteClipboardAttachment();
-    }
-  }
-
-  List<PopupMenuEntry<String>> _desktopEditingMenu(BuildContext context) => [
-    PopupMenuItem(
-      value: 'insert_link',
-      child: Text(lib.t('Add / Edit Link', 'Ссылка')),
+  List<FocusTool> _advancedEditingTools() => [
+    if (Platform.isWindows)
+      FocusTool(
+        'focus-paste-file',
+        lib.t('Paste file or image', 'Вставить файл или изображение'),
+        Icons.image_rounded,
+        pasteClipboardAttachment,
+      ),
+    FocusTool(
+      'focus-copy-rich',
+      lib.t('Copy with formatting', 'Копировать с форматированием'),
+      AppIcons.copy,
+      copyRichSelection,
+    ),
+    FocusTool(
+      'focus-paste-plain',
+      lib.t('Paste without formatting', 'Вставить без форматирования'),
+      Icons.text_snippet_rounded,
+      () => pasteWithMode('plain'),
+    ),
+    FocusTool(
+      'focus-paste-original',
+      lib.t(
+        'Paste with original formatting',
+        'Вставить с исходным форматированием',
+      ),
+      Icons.content_paste_rounded,
+      () => pasteWithMode('original'),
+    ),
+    FocusTool(
+      'focus-paste-match',
+      lib.t('Paste and match style', 'Вставить с текущим стилем'),
+      Icons.format_paint_rounded,
+      () => pasteWithMode('match'),
+    ),
+    FocusTool(
+      'focus-emoji',
+      lib.t('Emoji & symbols…', 'Эмодзи и спецсимволы…'),
+      Icons.emoji_emotions_rounded,
+      insertEmoji,
+    ),
+    FocusTool(
+      'focus-spellcheck',
+      lib.t('Check spelling…', 'Проверить орфографию…'),
+      Icons.spellcheck_rounded,
+      runSpellcheckDialog,
+    ),
+    FocusTool(
+      'focus-dictionary',
+      lib.t('Custom dictionary…', 'Пользовательский словарь…'),
+      Icons.menu_book_rounded,
+      () => showCustomDictionaryDialog(context, lib),
     ),
     if (Platform.isWindows)
-      PopupMenuItem(
-        value: 'paste_image',
-        child: Text(
-          lib.t('Paste file or image', 'Вставить файл или изображение'),
-        ),
+      FocusTool(
+        'focus-dictation',
+        lib.t('Windows Dictation', 'Диктовка Windows'),
+        Icons.mic_rounded,
+        triggerDictation,
       ),
-    const PopupMenuDivider(),
-    PopupMenuItem(
-      value: 'copy_rich',
-      child: Text(
-        lib.t('Copy with formatting', 'Копировать с форматированием'),
+    FocusTool(
+      'focus-translate',
+      lib.t('Translate selection…', 'Перевести выделенный текст…'),
+      Icons.translate_rounded,
+      translateSelection,
+    ),
+    FocusTool(
+      'focus-typography',
+      lib.t('Typographic auto-replace', 'Типографские автозамены'),
+      Icons.auto_fix_high_rounded,
+      () => lib.preference(
+        'typographicReplacements',
+        (!lib.typographicReplacements).toString(),
       ),
+      selected: lib.typographicReplacements,
     ),
-    PopupMenuItem(
-      value: 'paste_plain',
-      child: Text(
-        lib.t('Paste without formatting', 'Вставить без форматирования'),
-      ),
+    FocusTool(
+      'focus-autocorrect',
+      lib.t('Auto-correction', 'Автокоррекция'),
+      Icons.auto_awesome_rounded,
+      () => lib.preference('autoCorrect', (!lib.autoCorrect).toString()),
+      selected: lib.autoCorrect,
     ),
-    PopupMenuItem(
-      value: 'paste_original',
-      child: Text(
-        lib.t(
-          'Paste with original formatting',
-          'Вставить с исходным форматированием',
-        ),
-      ),
+    FocusTool(
+      'focus-to-checklist',
+      lib.t('Convert text to checklist', 'Преобразовать текст в чек-лист'),
+      Icons.playlist_add_check_rounded,
+      convertTextToChecklist,
     ),
-    PopupMenuItem(
-      value: 'paste_match',
-      child: Text(lib.t('Paste and match style', 'Вставить с текущим стилем')),
-    ),
-    const PopupMenuDivider(),
-    PopupMenuItem(
-      value: 'emoji',
-      child: Text(lib.t('Emoji & symbols…', 'Эмодзи и спецсимволы…')),
-    ),
-    PopupMenuItem(
-      value: 'spell',
-      child: Text(lib.t('Check spelling…', 'Проверить орфографию…')),
-    ),
-    PopupMenuItem(
-      value: 'dictionary',
-      child: Text(lib.t('Custom dictionary…', 'Пользовательский словарь…')),
-    ),
-    if (Platform.isWindows)
-      PopupMenuItem(
-        value: 'dictation',
-        child: Text(lib.t('Windows Dictation', 'Диктовка Windows')),
-      ),
-    PopupMenuItem(
-      value: 'translate',
-      child: Text(lib.t('Translate selection…', 'Перевести выделенный текст…')),
-    ),
-    const PopupMenuDivider(),
-    CheckedPopupMenuItem(
-      value: 'toggle_typo',
-      checked: lib.typographicReplacements,
-      child: Text(lib.t('Typographic auto-replace', 'Типографские автозамены')),
-    ),
-    CheckedPopupMenuItem(
-      value: 'toggle_autocorrect',
-      checked: lib.autoCorrect,
-      child: Text(lib.t('Auto-correction', 'Автокоррекция')),
-    ),
-    const PopupMenuDivider(),
-    PopupMenuItem(
-      value: 'text_to_check',
-      child: Text(
-        lib.t('Convert text to checklist', 'Преобразовать текст в чек-лист'),
-      ),
-    ),
-    PopupMenuItem(
-      value: 'text_to_table',
-      child: Text(
-        lib.t('Convert text to table', 'Преобразовать текст в таблицу'),
-      ),
+    FocusTool(
+      'focus-to-table',
+      lib.t('Convert text to table', 'Преобразовать текст в таблицу'),
+      Icons.grid_on_rounded,
+      convertTextToTable,
     ),
     if (note.blocks.any((b) => b['type'] == 'check')) ...[
-      PopupMenuItem(
-        value: 'check_all',
-        child: Text(lib.t('Check all tasks', 'Отметить все задачи')),
+      FocusTool(
+        'focus-check-all',
+        lib.t('Check all tasks', 'Отметить все задачи'),
+        Icons.done_all_rounded,
+        () => setAllChecklists(true),
       ),
-      PopupMenuItem(
-        value: 'uncheck_all',
-        child: Text(lib.t('Uncheck all tasks', 'Снять все отметки')),
+      FocusTool(
+        'focus-uncheck-all',
+        lib.t('Uncheck all tasks', 'Снять все отметки'),
+        Icons.remove_done_rounded,
+        () => setAllChecklists(false),
       ),
-      CheckedPopupMenuItem(
-        value: 'toggle_autosort_checks',
-        checked: lib.autoSortChecklists,
-        child: Text(
-          lib.t(
-            'Auto-sort completed tasks',
-            'Автосортировка выполненных задач',
-          ),
+      FocusTool(
+        'focus-sort-checks',
+        lib.t('Auto-sort completed tasks', 'Автосортировка выполненных задач'),
+        Icons.low_priority_rounded,
+        () => lib.preference(
+          'autoSortChecklists',
+          (!lib.autoSortChecklists).toString(),
         ),
+        selected: lib.autoSortChecklists,
       ),
     ],
   ];

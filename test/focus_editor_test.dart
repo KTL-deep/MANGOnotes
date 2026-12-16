@@ -168,11 +168,6 @@ void main() {
         final continuous = find.byKey(
           const ValueKey('continuous-document-mode'),
         );
-        final overflow = find.byKey(const ValueKey('editor-text-tools'));
-        if (overflow.evaluate().isNotEmpty) {
-          await tester.tap(overflow);
-          await tester.pumpAndSettle();
-        }
         expect(continuous, findsNothing);
         expect(tester.takeException(), isNull);
       });
@@ -192,12 +187,8 @@ void main() {
         dark: phone,
       );
       final continuous = find.byKey(const ValueKey('continuous-document-mode'));
-      if (continuous.evaluate().isEmpty) {
-        await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
-        await tester.pumpAndSettle();
-        await tester.ensureVisible(continuous);
-        await tester.pumpAndSettle();
-      }
+      await tester.ensureVisible(continuous);
+      await tester.pumpAndSettle();
       await tester.tap(continuous);
       await tester.pumpAndSettle();
       final field = find.byKey(const ValueKey('continuous-document-field'));
@@ -269,7 +260,7 @@ void main() {
   );
 
   testWidgets(
-    'Graphite mobile shelf stays above the keyboard and overflow retains tools',
+    'Graphite mobile shelf stays above the keyboard with a scrollable tool strip',
     (tester) async {
       final note = Note(
         id: 'phone',
@@ -294,8 +285,8 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(find.byTooltip('Закрыть форматирование'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('editor-text-tools')), findsNothing);
+      expect(find.byKey(const ValueKey('editor-tools-scroll')), findsOneWidget);
       for (final id in [
         'focus-table',
         'focus-draw',

@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 
 import 'package:folio/platform.dart';
 import 'package:flutter/material.dart';
@@ -54,6 +57,7 @@ class _Fixture extends Library {
     if (key == 'showGlobalTags') showGlobalTags = value != 'false';
     if (key == 'tagMatchMode') tagMatchMode = value;
     if (key == 'compactNoteList') compactNoteList = value == 'true';
+    if (key == 'typographicReplacements') typographicReplacements = value == 'true';
     notifyListeners();
   }
 }
@@ -654,6 +658,149 @@ void main() {
       await _tap(tester, tag);
       expect(_k('swipe-sample'), findsOneWidget);
     });
+
+    testWidgets(
+      'Desktop editor scrolls the tools strip, not the note (dark: $dark)',
+      (tester) async {
+        final lib = await _open(tester, const Size(1280, 800), dark: dark);
+        await _tap(tester, _k('swipe-sample'));
+        final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+        final body = editor.controller(lib.notes.single.blocks.last);
+        editor.focus('body').requestFocus();
+        const selected = TextSelection(baseOffset: 0, extentOffset: 4);
+        body.selection = selected;
+        await tester.pumpAndSettle();
+        final shelf = _k('editor-toolbar');
+        final strip = _k('editor-tools-scroll');
+        final controller = tester
+            .widget<SingleChildScrollView>(strip)
+            .controller!;
+        final document = documentScroll(tester);
+        final before = document.offset;
+        final aaPosition = tester.getCenter(_k('focus-format'));
+        expect(
+          find.descendant(of: shelf, matching: find.byType(RawScrollbar)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: shelf,
+            matching: find.byType(PopupMenuButton<String>),
+          ),
+          findsNothing,
+        );
+        expect(_k('workspace-more-menu'), findsOneWidget);
+        expect(controller.position.maxScrollExtent, greaterThan(0));
+        expect(_k('focus-to-table').hitTestable(), findsNothing);
+
+        Future<void> wheel(Offset delta, PointerDeviceKind kind) async {
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              kind: kind,
+              position: tester.getCenter(strip),
+              scrollDelta: delta,
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        await wheel(const Offset(0, 147), PointerDeviceKind.mouse);
+        expect(controller.offset, greaterThan(0));
+        final afterWheel = controller.offset;
+        await wheel(const Offset(96, 0), PointerDeviceKind.trackpad);
+        expect(controller.offset, greaterThan(afterWheel));
+        final afterTrackpad = controller.offset;
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await wheel(const Offset(0, 74), PointerDeviceKind.mouse);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        expect(controller.offset, greaterThan(afterTrackpad));
+        final afterShiftWheel = controller.offset;
+        await tester.drag(
+          strip,
+          const Offset(-160, 0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(controller.offset, greaterThan(afterShiftWheel));
+
+        expect(document.offset, before);
+        expect(tester.getCenter(_k('focus-format')), aaPosition);
+        expect(editor.focus('body').hasFocus, isTrue);
+        expect(body.selection, selected);
+        await wheel(const Offset(0, 1600), PointerDeviceKind.mouse);
+        final typography = _k('focus-typography');
+        expect(typography.hitTestable(), findsOneWidget);
+        expect(
+          tester.widget<IconButton>(typography).isSelected,
+          lib.typographicReplacements,
+        );
+        final setting = lib.typographicReplacements;
+        await _tap(tester, typography);
+        expect(lib.typographicReplacements, !setting);
+        expect(tester.widget<IconButton>(typography).isSelected, !setting);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
+    testWidgets(
+      'Narrow Android editor swipes to tools with keyboard open (dark: $dark)',
+      (tester) async {
+        final lib = await _open(tester, const Size(320, 640), dark: dark);
+        await _tap(tester, find.text('Заметки').first);
+        await _tap(tester, _k('swipe-sample'));
+        final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+        final body = editor.controller(lib.notes.single.blocks.last);
+        editor.focus('body').requestFocus();
+        const selected = TextSelection(baseOffset: 0, extentOffset: 4);
+        body.selection = selected;
+        tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+
+        final strip = _k('editor-tools-scroll');
+        final shelf = _k('editor-toolbar');
+        final aaPosition = tester.getCenter(_k('focus-format'));
+        final controller = tester
+            .widget<SingleChildScrollView>(strip)
+            .controller!;
+        expect(tester.getRect(shelf).bottom, lessThanOrEqualTo(370));
+        expect(controller.position.maxScrollExtent, greaterThan(0));
+        expect(_k('focus-table').hitTestable(), findsNothing);
+        for (
+          var i = 0;
+          i < 6 && _k('focus-table').hitTestable().evaluate().isEmpty;
+          i++
+        ) {
+          await tester.drag(strip, const Offset(-174, 0));
+          await tester.pumpAndSettle();
+        }
+
+        expect(controller.offset, greaterThan(0));
+        expect(_k('focus-table').hitTestable(), findsOneWidget);
+        expect(editor.focus('body').hasFocus, isTrue);
+        expect(body.selection, selected);
+        expect(tester.getCenter(_k('focus-format')), aaPosition);
+        expect(
+          find.descendant(
+            of: shelf,
+            matching: find.byKey(const ValueKey('editor-text-tools')),
+          ),
+          findsNothing,
+        );
+        expect(_k('note-more-menu'), findsOneWidget);
+        await _tap(tester, _k('focus-table'));
+        expect(
+          lib.notes.single.blocks.any((b) => b['type'] == 'table'),
+          isTrue,
+        );
+        await _tap(tester, _k('focus-format'));
+        expect(_k('format-panel'), findsOneWidget);
+        expect(tester.getRect(shelf).bottom, lessThanOrEqualTo(370));
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
 
     testWidgets('Phone Focus: folders, list, search and editor (dark: $dark)', (
       tester,
