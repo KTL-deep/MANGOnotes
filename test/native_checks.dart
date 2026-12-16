@@ -1512,10 +1512,12 @@ void main(List<String> args) async {
       await uiController.pump(const Duration(milliseconds: 300));
     }
     check(
-      find.byKey(const ValueKey('focus-rail')).evaluate().isNotEmpty &&
+      find.byKey(const ValueKey('focus-rail')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('folder-sidebar-toggle')).hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('close-inspector')).evaluate().isEmpty &&
           find.byKey(const ValueKey('focus-library')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
-      'Focus desktop rail, combined library and inspector are present',
+      'Workspace shows the combined library and inspector without the old rail or inspector X',
     );
     final focusModeButton = find.byKey(const ValueKey('workspace-focus-mode'));
     final editorBeforeFocus = uiController.state<NoteEditorState>(
@@ -1525,7 +1527,7 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 350));
     check(
       find
-              .byKey(const ValueKey('focus-rail'))
+              .byKey(const ValueKey('folder-sidebar-toggle'))
               .hitTestable()
               .evaluate()
               .isEmpty &&
@@ -1616,14 +1618,59 @@ void main(List<String> args) async {
           lib.listWidth == Library.defaultListWidth,
       'Reset layout restores default panel widths',
     );
-    await uiController.tap(find.byTooltip('Toggle sidebar'));
-    await uiController.pump(const Duration(milliseconds: 200));
-    check(!lib.showFolders, 'Sidebar toggle hides the folder navigation pane');
-    await uiController.tap(find.byTooltip('Toggle sidebar'));
+    final libraryToggle = find.byKey(const ValueKey('folder-sidebar-toggle'));
+    final libraryPane = find.byKey(const ValueKey('focus-library'));
+    final leftHandle = uiController.getCenter(libraryToggle);
+    final rightHandle = uiController.getCenter(inspectorToggle);
+    check(
+      (leftHandle.dy - rightHandle.dy).abs() < 1 &&
+          leftHandle.dy > uiController.getCenter(focusModeButton).dy + 250,
+      'The two sidebar chevrons align at the bottom of their panes',
+    );
+    await uiController.tap(libraryToggle);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
-      lib.showFolders,
-      'Sidebar toggle restores the folder navigation pane',
+      libraryPane.evaluate().isEmpty && libraryToggle.hitTestable().evaluate().isNotEmpty,
+      'Bottom library chevron collapses the pane and remains available to reopen it',
+    );
+    await uiController.tap(libraryToggle);
+    await uiController.pump(const Duration(milliseconds: 200));
+    check(libraryPane.evaluate().isNotEmpty, 'Bottom chevron restores the library');
+    final workspaceMenu = find.byKey(const ValueKey('workspace-more-menu'));
+    final folderSection = find.byKey(const ValueKey('workspace-folders-visibility'));
+    await uiController.tap(workspaceMenu);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      find.byKey(const ValueKey('workspace-new-note')).hitTestable().evaluate().isNotEmpty,
+      'New Note remains available in the workspace menu',
+    );
+    await uiController.tap(folderSection);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(!lib.showFolders, 'Workspace menu hides the folder section independently');
+    await uiController.tap(workspaceMenu);
+    await uiController.pump(const Duration(milliseconds: 250));
+    await uiController.tap(folderSection);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(lib.showFolders, 'Workspace menu restores the folder section');
+    final globalTags = find.byKey(const ValueKey('global-tags-toggle'));
+    await uiController.tap(globalTags);
+    await uiController.pump(const Duration(milliseconds: 250));
+    final tagsRead = Library();
+    await tagsRead.open(directory: path);
+    check(
+      !lib.showGlobalTags &&
+          !tagsRead.showGlobalTags &&
+          globalTags.hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('sidebar-tag-#ideas')).evaluate().isEmpty,
+      'Collapsing global tags leaves an accessible header and persists the setting',
+    );
+    tagsRead.dispose();
+    await uiController.tap(globalTags);
+    await uiController.pump(const Duration(milliseconds: 250));
+    check(
+      lib.showGlobalTags &&
+          find.byKey(const ValueKey('sidebar-tag-#ideas')).evaluate().isNotEmpty,
+      'Global tags expand without hiding the note list',
     );
     await lib.preference('accent', 'blue');
     await uiController.pump(const Duration(milliseconds: 120));
@@ -3370,10 +3417,17 @@ tags: [работа, #план]
     await lib.preference('theme', 'dark');
     await lib.preference('language', 'ru');
     await uiController.pump(const Duration(milliseconds: 350));
+    await uiController.tap(find.byKey(const ValueKey('workspace-more-menu')));
+    await uiController.pump(const Duration(milliseconds: 350));
+    final localizedCompose = find.byKey(const ValueKey('workspace-new-note'));
     check(
-      find.byTooltip('Новая заметка').evaluate().isNotEmpty,
-      'Russian interface is active',
+      find.descendant(of: localizedCompose, matching: find.text('Новая заметка'))
+          .hitTestable().evaluate().isNotEmpty &&
+          find.byTooltip('Скрыть библиотеку').evaluate().isNotEmpty,
+      'Russian labels appear on the visible library toggle and the New Note menu entry',
     );
+    Navigator.of(uiController.element(localizedCompose)).pop();
+    await uiController.pump(const Duration(milliseconds: 250));
     await screenshot('$path/../russian-dark.png');
     await Native.call('testWindowSize', {'width': 490, 'height': 900});
     await uiController.pump(const Duration(milliseconds: 250));

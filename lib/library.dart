@@ -93,6 +93,7 @@ class Library extends ChangeNotifier {
   double sidebarWidth = defaultSidebarWidth;
   double listWidth = defaultListWidth;
   bool showFolders = true;
+  bool showGlobalTags = true;
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
@@ -355,6 +356,7 @@ class Library extends ChangeNotifier {
                 defaultListWidth)
             .clamp(240.0, 520.0);
     showFolders = (await db.getSetting('showFolders') ?? 'true') != 'false';
+    showGlobalTags = (await db.getSetting('showGlobalTags')) != 'false';
     typographicReplacements =
         (await db.getSetting('typographicReplacements') ?? 'true') != 'false';
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
@@ -1779,6 +1781,8 @@ class Library extends ChangeNotifier {
         );
       case 'showFolders':
         showFolders = value != 'false';
+      case 'showGlobalTags':
+        showGlobalTags = value != 'false';
       case 'typographicReplacements':
         typographicReplacements = value != 'false';
       case 'autoCorrect':

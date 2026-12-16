@@ -43,6 +43,9 @@ class MarkController extends TextEditingController {
   List<({int start, int end})> misspelled = const [];
   bool _suppressTransform = false;
   List<({int start, int end})> findHighlights = const [];
+  // A document selection is independent of the platform selection owned by a
+  // single focused EditableText. It must paint in unfocused paragraphs, too.
+  ({TextRange range, Color color})? _documentHighlight;
 
   MarkController(String text, List<dynamic> ranges)
     : marks = ranges.map((m) => Map<String, dynamic>.from(m)).toList(),
@@ -478,8 +481,16 @@ class MarkController extends TextEditingController {
     required bool withComposing,
   }) {
     final cuts = <int>{0, text.length};
+    final highlight = _documentHighlight;
+    if (highlight != null) {
+      cuts
+        ..add(highlight.range.start.clamp(0, text.length))
+        ..add(highlight.range.end.clamp(0, text.length));
+    }
     for (final match in findHighlights) {
-      cuts..add(match.start.clamp(0, text.length))..add(match.end.clamp(0, text.length));
+      cuts
+        ..add(match.start.clamp(0, text.length))
+        ..add(match.end.clamp(0, text.length));
     }
     for (final m in marks) {
       cuts.add((m['a'] as int).clamp(0, text.length));
@@ -508,13 +519,23 @@ class MarkController extends TextEditingController {
         for (int i = 0; i < sorted.length - 1; i++)
           TextSpan(
             text: text.substring(sorted[i], sorted[i + 1]),
-            style: _style(sorted[i], style, linkColor, detectedUrls).merge(
-              _overlayStyle(sorted[i], withComposing),
-            ).merge(
-              findHighlights.any((m) => m.start <= sorted[i] && sorted[i] < m.end)
-                  ? TextStyle(backgroundColor: Theme.of(context).colorScheme.tertiaryContainer)
-                  : null,
-            ),
+            style: _style(sorted[i], style, linkColor, detectedUrls)
+                .merge(_overlayStyle(sorted[i], withComposing))
+                .merge(
+                  highlight != null &&
+                          highlight.range.start <= sorted[i] &&
+                          sorted[i] < highlight.range.end
+                      ? TextStyle(backgroundColor: highlight.color)
+                      : findHighlights.any(
+                          (m) => m.start <= sorted[i] && sorted[i] < m.end,
+                        )
+                      ? TextStyle(
+                          backgroundColor: Theme.of(
+                            context,
+                          ).colorScheme.tertiaryContainer,
+                        )
+                      : null,
+                ),
           ),
       ],
     );
@@ -774,6 +795,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void restoreSnapshot(String snapshot) {
+    _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
     final saved = jsonDecode(snapshot);
     note.title = saved['title'];
@@ -835,6 +857,10 @@ class NoteEditorState extends State<NoteEditor> {
   final Map<String, GlobalKey> _blockKeys = {};
   ({String id, int offset})? _rangeAnchor;
   ({String id, int offset})? _rangeExtent;
+  bool _includeEmptyRangeEnd = false;
+  double? _verticalSelectionX;
+  TextAffinity _verticalSelectionAffinity = TextAffinity.downstream;
+  Map<String, ({int start, int end, bool wholeItem})> _rangeSlices = const {};
   ({String id, TextSelection selection})? _rangePick;
   ({String id, int offset})? _dragAnchor;
   Duration? _touchDownAt;
@@ -2020,10 +2046,25 @@ class NoteEditorState extends State<NoteEditor> {
         final alt = HardwareKeyboard.instance.isAltPressed;
 
         final key = event.logicalKey;
-        if (shift && !ctrl && !alt &&
-            (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) &&
-            _extendRangeWithArrow(b, forward: key == LogicalKeyboardKey.arrowRight)) {
-          return KeyEventResult.handled;
+        if (shift && !ctrl && !alt) {
+          if ((key == LogicalKeyboardKey.arrowUp ||
+                  key == LogicalKeyboardKey.arrowDown) &&
+              _extendRangeVertically(b, down: key == LogicalKeyboardKey.arrowDown)) {
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.arrowLeft ||
+              key == LogicalKeyboardKey.arrowRight) {
+            _verticalSelectionX = null;
+            if (_extendRangeWithArrow(b, forward: key == LogicalKeyboardKey.arrowRight)) {
+              return KeyEventResult.handled;
+            }
+          }
+          if ((key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end) &&
+              _extendRangeToLineEdge(end: key == LogicalKeyboardKey.end)) {
+            return KeyEventResult.handled;
+          }
+        } else {
+          _verticalSelectionX = null;
         }
         if (_rangeAnchor != null && !alt && !shift) {
           if (!ctrl && (key == LogicalKeyboardKey.backspace || key == LogicalKeyboardKey.delete)) {
@@ -2048,6 +2089,7 @@ class NoteEditorState extends State<NoteEditor> {
                 (id: blocks.first['id'] as String, offset: 0),
                 (id: blocks.last['id'] as String,
                     offset: controller(blocks.last).text.length),
+                selectWholeItems: true,
               );
             }
             return KeyEventResult.handled;
@@ -2485,6 +2527,7 @@ class NoteEditorState extends State<NoteEditor> {
         id: blocks[last]['id'] as String,
         offset: controller(blocks[last]).text.length,
       ),
+      selectWholeItems: true,
     );
     return true;
   }
@@ -2494,7 +2537,7 @@ class NoteEditorState extends State<NoteEditor> {
   List<Map<String, dynamic>> _selectedBlocks() {
     final a = _rangeAnchor;
     final z = _rangeExtent;
-    if (a == null || z == null || a.id == z.id) return const [];
+    if (a == null || z == null) return const [];
     final blocks = _editableVisibleBlocks();
     if (!blocks.any((b) => b['id'] == a.id) ||
         !blocks.any((b) => b['id'] == z.id)) {
@@ -2503,24 +2546,29 @@ class NoteEditorState extends State<NoteEditor> {
     return blocks;
   }
 
+  RenderEditable? _findEditableIn(RenderObject object) {
+    if (object is RenderEditable) return object.hasSize ? object : null;
+    RenderEditable? editable;
+    object.visitChildren((child) {
+      editable ??= _findEditableIn(child);
+    });
+    return editable;
+  }
+
+  RenderEditable? _renderEditableFor(String id) {
+    final object = _blockKeys[id]?.currentContext?.findRenderObject();
+    return object == null ? null : _findEditableIn(object);
+  }
+
   ({String id, int offset})? _positionAt(Offset global) {
     for (final b in _editableVisibleBlocks()) {
       final id = b['id'] as String;
-      final object = _blockKeys[id]?.currentContext?.findRenderObject();
-      if (object is! RenderBox || !object.hasSize) continue;
-      final local = object.globalToLocal(global);
-      if (local.dy < 0 || local.dy > object.size.height) continue;
-      RenderEditable? editable;
-      void find(RenderObject child) {
-        if (child is RenderEditable) {
-          editable = child;
-        } else if (editable == null) {
-          child.visitChildren(find);
-        }
-      }
-      find(object);
-      final render = editable;
-      if (render == null || !render.hasSize) continue;
+      final surface = _blockKeys[id]?.currentContext?.findRenderObject();
+      if (surface is! RenderBox || !surface.hasSize) continue;
+      final local = surface.globalToLocal(global);
+      if (local.dy < 0 || local.dy > surface.size.height) continue;
+      final render = _findEditableIn(surface);
+      if (render == null) continue;
       final offset = render.getPositionForPoint(global).offset;
       return (id: id, offset: offset.clamp(0, controller(b).text.length));
     }
@@ -2529,13 +2577,14 @@ class NoteEditorState extends State<NoteEditor> {
 
   void _extendRange(
     ({String id, int offset}) anchor,
-    ({String id, int offset}) extent,
-  ) {
+    ({String id, int offset}) extent, {
+    bool selectWholeItems = false,
+  }) {
     final blocks = _editableVisibleBlocks();
     final ai = blocks.indexWhere((b) => b['id'] == anchor.id);
     final zi = blocks.indexWhere((b) => b['id'] == extent.id);
     if (ai < 0 || zi < 0) return;
-    if (ai == zi) {
+    if (ai == zi && !selectWholeItems) {
       _clearBlockRange();
       final c = controller(blocks[ai]);
       c.selection = TextSelection(
@@ -2544,28 +2593,47 @@ class NoteEditorState extends State<NoteEditor> {
       );
       return;
     }
-    if (_rangeAnchor == anchor && _rangeExtent == extent) return;
+    if (_rangeAnchor == anchor &&
+        _rangeExtent == extent &&
+        _includeEmptyRangeEnd == selectWholeItems)
+      return;
     _rangeAnchor = anchor;
     _rangeExtent = extent;
-    final first = ai < zi ? ai : zi;
-    final last = ai > zi ? ai : zi;
+    _includeEmptyRangeEnd = selectWholeItems;
+    final forward = ai <= zi;
+    final first = forward ? ai : zi;
+    final last = forward ? zi : ai;
+    final start = forward ? anchor : extent;
+    final end = forward ? extent : anchor;
+    final slices = <String, ({int start, int end, bool wholeItem})>{};
     for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      final id = block['id'] as String;
       if (i < first || i > last) {
-        final c = controllers[blocks[i]['id']];
+        final c = controllers[id];
         if (c != null && c.selection.isValid && !c.selection.isCollapsed) {
-          c.selection = TextSelection.collapsed(offset: c.selection.extentOffset);
+          c.selection = TextSelection.collapsed(
+            offset: c.selection.extentOffset,
+          );
         }
         continue;
       }
-      final c = controller(blocks[i]);
-      final from = i == ai ? anchor.offset : (ai < zi ? 0 : c.text.length);
-      final to = i == zi ? extent.offset : (ai < zi ? c.text.length : 0);
+      final c = controller(block);
+      final length = c.text.length;
+      final from = i == first ? start.offset.clamp(0, length) : 0;
+      final to = i == last ? end.offset.clamp(from, length) : length;
+      final wholeItem =
+          (block['list'] != null || block['type'] == 'check') &&
+          from == 0 &&
+          to == length &&
+          (length > 0 || i < last || selectWholeItems);
+      slices[id] = (start: from, end: to, wholeItem: wholeItem);
       c.selection = TextSelection(
-        baseOffset: from.clamp(0, c.text.length),
-        extentOffset: to.clamp(0, c.text.length),
+        baseOffset: forward ? from : to,
+        extentOffset: forward ? to : from,
       );
     }
-    setState(() {});
+    setState(() => _rangeSlices = slices);
   }
 
   void _clearBlockRange() {
@@ -2574,6 +2642,10 @@ class NoteEditorState extends State<NoteEditor> {
     setState(() {
       _rangeAnchor = null;
       _rangeExtent = null;
+      _includeEmptyRangeEnd = false;
+      _rangeSlices = const {};
+      _verticalSelectionX = null;
+      _verticalSelectionAffinity = TextAffinity.downstream;
       _rangePick = null;
     });
     if (!hadRange) return;
@@ -2611,6 +2683,7 @@ class NoteEditorState extends State<NoteEditor> {
       return;
     }
     _clearBlockRange();
+    _verticalSelectionX = null;
     _dragPointer = event.pointer;
     _dragAnchor = _positionAt(event.position);
     _touchDownAt = event.kind == PointerDeviceKind.touch
@@ -2633,12 +2706,18 @@ class NoteEditorState extends State<NoteEditor> {
       if (selection == null || !selection.isValid || selection.isCollapsed) {
         return;
       }
-      final backwards = note.blocks.indexWhere((b) => b['id'] == hit.id) <
+      final backwards =
+          note.blocks.indexWhere((b) => b['id'] == hit.id) <
           note.blocks.indexWhere((b) => b['id'] == origin.id);
       _dragAnchor = (
         id: origin.id,
         offset: backwards ? selection.end : selection.start,
       );
+    }
+    if (touchDown == null &&
+        _rangeAnchor == null &&
+        focuses[origin.id]?.hasFocus != true) {
+      focus(origin.id).requestFocus();
     }
     _extendRange(_dragAnchor!, hit);
   }
@@ -2650,7 +2729,10 @@ class NoteEditorState extends State<NoteEditor> {
     _touchDownAt = null;
   }
 
-  bool _extendRangeWithArrow(Map<String, dynamic> block, {required bool forward}) {
+  bool _extendRangeWithArrow(
+    Map<String, dynamic> block, {
+    required bool forward,
+  }) {
     final visible = _editableVisibleBlocks();
     final c = controller(block);
     final selection = c.selection;
@@ -2667,9 +2749,13 @@ class NoteEditorState extends State<NoteEditor> {
     final at = oldEnd.offset.clamp(0, current.length);
     final nextIndex = index + (forward ? 1 : -1);
     if (forward ? at == current.length : at == 0) {
-      if (nextIndex < 0 || nextIndex >= visible.length) return _rangeAnchor != null;
+      if (nextIndex < 0 || nextIndex >= visible.length)
+        return _rangeAnchor != null;
       final next = visible[nextIndex];
-      _extendRange(anchor, (id: next['id'] as String, offset: forward ? 0 : controller(next).text.length));
+      _extendRange(anchor, (
+        id: next['id'] as String,
+        offset: forward ? 0 : controller(next).text.length,
+      ));
       return true;
     }
     if (_rangeAnchor == null) return false;
@@ -2687,6 +2773,96 @@ class NoteEditorState extends State<NoteEditor> {
     return true;
   }
 
+  bool _extendRangeVertically(
+    Map<String, dynamic> block, {
+    required bool down,
+  }) {
+    final c = controller(block);
+    final selection = c.selection;
+    if (!selection.isValid ||
+        (c.value.isComposingRangeValid && !c.value.composing.isCollapsed)) {
+      return false;
+    }
+    final id = block['id'] as String;
+    final anchor = _rangeAnchor ?? (id: id, offset: selection.baseOffset);
+    final tip = _rangeExtent ?? (id: id, offset: selection.extentOffset);
+    final render = _renderEditableFor(tip.id);
+    if (render == null) return false;
+    final position = TextPosition(
+      offset: tip.offset,
+      affinity: _rangeAnchor == null
+          ? selection.affinity
+          : _verticalSelectionAffinity,
+    );
+    final line = render.startVerticalCaretMovement(position);
+    if (down ? line.moveNext() : line.movePrevious()) {
+      // Flutter already selects wrapped lines within the original field.
+      if (_rangeAnchor == null) return false;
+      _verticalSelectionAffinity = line.current.affinity;
+      _extendRange(anchor, (id: tip.id, offset: line.current.offset));
+      _revealKeyboardSelectionEnd();
+      return true;
+    }
+
+    final visible = _editableVisibleBlocks();
+    final index = visible.indexWhere((b) => b['id'] == tip.id);
+    final nextIndex = index + (down ? 1 : -1);
+    if (index < 0 || nextIndex < 0 || nextIndex >= visible.length) {
+      return _rangeAnchor != null;
+    }
+    final next = visible[nextIndex];
+    final nextId = next['id'] as String;
+    final target = _renderEditableFor(nextId);
+    if (target == null) return false;
+    final x = _verticalSelectionX ??= render
+        .localToGlobal(render.getLocalRectForCaret(position).center)
+        .dx;
+    final targetPosition = TextPosition(
+      offset: down ? 0 : controller(next).text.length,
+    );
+    final y = target
+        .localToGlobal(target.getLocalRectForCaret(targetPosition).center)
+        .dy;
+    final hit = target.getPositionForPoint(Offset(x, y));
+    _verticalSelectionAffinity = hit.affinity;
+    _extendRange(anchor, (id: nextId, offset: hit.offset));
+    _revealKeyboardSelectionEnd();
+    return true;
+  }
+
+  bool _extendRangeToLineEdge({required bool end}) {
+    final anchor = _rangeAnchor;
+    final tip = _rangeExtent;
+    if (anchor == null || tip == null) return false;
+    final render = _renderEditableFor(tip.id);
+    if (render == null) return false;
+    final line = render.getLineAtOffset(TextPosition(offset: tip.offset));
+    _verticalSelectionX = null;
+    _verticalSelectionAffinity = TextAffinity.downstream;
+    _extendRange(anchor, (id: tip.id, offset: end ? line.end : line.start));
+    _revealKeyboardSelectionEnd();
+    return true;
+  }
+
+  void _revealKeyboardSelectionEnd() {
+    final tip = _rangeExtent;
+    if (tip == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _rangeExtent != tip) return;
+      final render = _renderEditableFor(tip.id);
+      if (render == null) return;
+      render.showOnScreen(
+        rect: render.getLocalRectForCaret(
+          TextPosition(
+            offset: tip.offset,
+            affinity: _verticalSelectionAffinity,
+          ),
+        ),
+        duration: const Duration(milliseconds: 100),
+      );
+    });
+  }
+
   Future<void> _cutBlockRange() async {
     // Capture and write the clipboard before mutating, but never race an async
     // platform call against subsequent typing or a newly selected range.
@@ -2696,48 +2872,96 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _deleteBlockRange() {
+    if (!_canFind) return;
     final blocks = _selectedBlocks();
-    if (blocks.isEmpty) return;
-    final a = _rangeAnchor!;
-    final z = _rangeExtent!;
-    final ai = blocks.indexWhere((b) => b['id'] == a.id);
-    final zi = blocks.indexWhere((b) => b['id'] == z.id);
-    final start = ai < zi ? a : z;
-    final end = ai < zi ? z : a;
-    final first = ai < zi ? ai : zi;
-    final last = ai < zi ? zi : ai;
-    // Keep checklist/list/section metadata and all intervening non-text blocks.
+    if (blocks.isEmpty || _rangeSlices.isEmpty) return;
+    final slices = _rangeSlices;
+    final firstId = slices.keys.first;
+    final originalIndex = note.blocks.indexWhere((b) => b['id'] == firstId);
+    if (originalIndex < 0) return;
+
+    final removed = <String>{};
     final replacements = <String, (String, List<Map<String, dynamic>>)>{};
-    for (var i = first; i <= last; i++) {
-      final block = blocks[i];
+    for (final block in blocks) {
+      final id = block['id'] as String;
+      final slice = slices[id];
+      if (slice == null) continue;
       final c = controller(block);
-      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) return;
-      final n = c.text.length;
-      final from = i == first ? start.offset.clamp(0, n) : 0;
-      final to = i == last ? end.offset.clamp(from, n) : n;
-      final kept = c.text.substring(0, from) + c.text.substring(to);
-      replacements[block['id'] as String] = (kept, [
-        ..._sliceMarks(c.marks, 0, from),
-        for (final m in _sliceMarks(c.marks, to, n))
-          {...m, 'a': (m['a'] as int) + from, 'b': (m['b'] as int) + from},
-      ]);
+      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed)
+        return;
+      final length = c.text.length;
+      final from = slice.start.clamp(0, length);
+      final to = slice.end.clamp(from, length);
+      if (slice.wholeItem && from == 0 && to == length) {
+        removed.add(id);
+      } else if (from != to) {
+        final kept = c.text.substring(0, from) + c.text.substring(to);
+        replacements[id] = (
+          kept,
+          [
+            ..._sliceMarks(c.marks, 0, from),
+            for (final m in _sliceMarks(c.marks, to, length))
+              {...m, 'a': (m['a'] as int) + from, 'b': (m['b'] as int) + from},
+          ],
+        );
+      }
     }
     _clearBlockRange();
+    if (removed.isEmpty && replacements.isEmpty) return;
     for (final block in blocks) {
       final change = replacements[block['id']];
       if (change == null) continue;
       block['text'] = change.$1;
       block['marks'] = change.$2;
     }
+    note.blocks.removeWhere((b) => removed.contains(b['id']));
+
+    // Keep an edit point at the deletion boundary. Do not retain an orphan
+    // bullet when there are no editable survivors; create a plain paragraph.
+    final visible = _editableVisibleBlocks();
+    final byId = {for (final b in visible) b['id'] as String: b};
+    var point = byId[firstId];
+    var offset = slices[firstId]!.start;
+    if (point == null) {
+      final index = originalIndex.clamp(0, note.blocks.length);
+      point = note.blocks
+          .skip(index)
+          .where((b) => byId.containsKey(b['id']))
+          .firstOrNull;
+      if (point != null) {
+        offset = 0;
+      } else {
+        point = note.blocks
+            .take(index)
+            .where((b) => byId.containsKey(b['id']))
+            .lastOrNull;
+        if (point != null) {
+          offset = (point['text'] as String? ?? '').length;
+        } else {
+          point = {
+            'id': uid(),
+            'type': 'text',
+            'text': '',
+            'marks': <dynamic>[],
+          };
+          note.blocks.insert(index, point);
+          offset = 0;
+        }
+      }
+    }
+    final targetId = point['id'] as String;
+    final targetNote = note;
     restoreSnapshot(document());
     recordChange();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final block = note.blocks.where((b) => b['id'] == start.id).firstOrNull;
+      if (!mounted || !identical(note, targetNote)) return;
+      final block = note.blocks.where((b) => b['id'] == targetId).firstOrNull;
       if (block == null) return;
       final c = controller(block);
-      c.selection = TextSelection.collapsed(offset: start.offset.clamp(0, c.text.length));
-      focus(start.id).requestFocus();
+      c.selection = TextSelection.collapsed(
+        offset: offset.clamp(0, c.text.length),
+      );
+      focus(targetId).requestFocus();
     });
   }
 
@@ -2748,7 +2972,7 @@ class NoteEditorState extends State<NoteEditor> {
     final z = _rangeExtent!;
     final ai = blocks.indexWhere((b) => b['id'] == a.id);
     final zi = blocks.indexWhere((b) => b['id'] == z.id);
-    final forward = ai < zi;
+    final forward = ai <= zi;
     final first = forward ? ai : zi;
     final last = forward ? zi : ai;
     final text = StringBuffer();
@@ -2769,7 +2993,8 @@ class NoteEditorState extends State<NoteEditor> {
           : switch (b['list']) {
               'bullet' => '${ListUtils.bulletGlyph(b['indent'] as int? ?? 0)} ',
               'dash' => '— ',
-              'number' => '${ListUtils.numberFor(note.blocks, note.blocks.indexOf(b))}. ',
+              'number' =>
+                '${ListUtils.numberFor(note.blocks, note.blocks.indexOf(b))}. ',
               _ => '',
             };
       if (start < end || (i > first && i < last)) text.write(prefix);
@@ -6575,7 +6800,14 @@ class NoteEditorState extends State<NoteEditor> {
         final isQuote = b['quote'] == true;
         final isRtl = b['dir'] == 'rtl';
         final isListOrCheck = b['type'] == 'check' || b['list'] != null;
-        final hasSelection =
+        final range = _rangeSlices[b['id']];
+        final selectionTheme = TextSelectionTheme.of(context);
+        final highlightColor = selectionTheme.selectionColor ??
+            cs.primary.withValues(alpha: cs.brightness == Brightness.dark ? .38 : .32);
+        c._documentHighlight = range == null || range.start == range.end
+            ? null
+            : (range: TextRange(start: range.start, end: range.end), color: highlightColor);
+        final hasSelection = _rangeAnchor == null &&
             c.selection.isValid && !c.selection.isCollapsed && activeId == b['id'];
         Widget field = TextField(
           controller: c,
@@ -6631,11 +6863,18 @@ class NoteEditorState extends State<NoteEditor> {
                     type: ContextMenuButtonType.copy,
                     onPressed: () {
                       editableTextState.hideToolbar();
-                      _copyBlockRange();
-                    },
-                  ),
-                ],
-              );
+                       _copyBlockRange();
+                     },
+                   ),
+                   ContextMenuButtonItem(
+                     type: ContextMenuButtonType.cut,
+                     onPressed: () {
+                       editableTextState.hideToolbar();
+                       unawaited(_cutBlockRange());
+                     },
+                   ),
+                 ],
+               );
             }
             final items = editableTextState.contextMenuButtonItems.map((item) {
               if (item.type == ContextMenuButtonType.paste) {
@@ -6753,51 +6992,68 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
 
+        Widget marker(Widget child) => range?.wholeItem == true
+            ? ColoredBox(
+                key: ValueKey('selected-item-marker-${b['id']}'),
+                color: highlightColor,
+                child: child,
+              )
+            : child;
+
         Widget contentRow = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (b['list'] != null)
-              SizedBox(
-                height: 24,
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Text(
-                      switch (b['list']) {
+              marker(
+                SizedBox(
+                  height: 24,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Text(switch (b['list']) {
                         'bullet' => ListUtils.bulletGlyph(
                           b['indent'] as int? ?? 0,
                         ),
                         'dash' => '—',
                         _ =>
                           '${ListUtils.numberFor(note.blocks, note.blocks.indexOf(b))}.',
-                      },
-                      style: const TextStyle(
-                        fontSize: 16,
-                        height: 1.0,
-                      ),
+                      }, style: const TextStyle(fontSize: 16, height: 1.0)),
                     ),
                   ),
                 ),
               ),
             if (b['type'] == 'check')
-              SizedBox(
-                width: 28,
-                height: 25,
-                child: Checkbox(
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.compact,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                  side: BorderSide(color: cs.onSurfaceVariant, width: 1.35),
-                  activeColor: cs.primary,
-                  checkColor: cs.onPrimary,
-                  value: b['done'] ?? false,
-                  onChanged: (v) {
-                    AppMotion.hapticSelection();
-                    toggleCheckItem(b, v);
-                  },
+              marker(
+                SizedBox(
+                  width: 28,
+                  height: 25,
+                  child: Checkbox(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    side: BorderSide(color: cs.onSurfaceVariant, width: 1.35),
+                    activeColor: cs.primary,
+                    checkColor: cs.onPrimary,
+                    value: b['done'] ?? false,
+                    onChanged: (v) {
+                      AppMotion.hapticSelection();
+                      toggleCheckItem(b, v);
+                    },
+                  ),
                 ),
               ),
-            Expanded(child: field),
+            Expanded(
+              child: TextSelectionTheme(
+                data: _rangeAnchor == null
+                    ? selectionTheme
+                    : selectionTheme.copyWith(
+                        selectionColor: Colors.transparent,
+                      ),
+                child: field,
+              ),
+            ),
             if (hasSelection)
               Draggable<_TextSnippetDrag>(
                 data: _TextSnippetDrag(
