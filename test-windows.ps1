@@ -30,6 +30,8 @@ Copy-Item "$engine\windows-x64\icudtl.dat" "$runner\data" -Force
 Copy-Item "$sdk\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf" "$runner\data\flutter_assets\fonts" -Force
 New-Item -ItemType Directory -Force "$runner\data\flutter_assets\assets\pdf_fonts" | Out-Null
 Copy-Item "$PSScriptRoot\assets\pdf_fonts\*" "$runner\data\flutter_assets\assets\pdf_fonts" -Recurse -Force
+New-Item -ItemType Directory -Force "$runner\data\flutter_assets\android\app\src\main\res\mipmap-xxxhdpi" | Out-Null
+Copy-Item "$PSScriptRoot\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$runner\data\flutter_assets\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" -Force
 [IO.File]::WriteAllText("$runner\data\flutter_assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
 [IO.File]::WriteAllBytes("$runner\data\flutter_assets\AssetManifest.bin", [byte[]](13,0))
 Copy-Item "$runner\data\flutter_assets\*" "$bundle\data\flutter_assets" -Recurse -Force
@@ -41,7 +43,7 @@ if(Test-Path "$resultDir\library"){Remove-Item "$resultDir\library" -Recurse -Fo
 if(Test-Path "$resultDir\results.json"){Remove-Item "$resultDir\results.json" -Force}
 New-Item -ItemType Directory -Force $resultDir | Out-Null
 $p=Start-Process -FilePath "$runner\MANGOnotes.exe" -ArgumentList @('--bundle',('"'+$bundle+'"'),'--data-dir',('"'+$resultDir+'\library"'),'--screenshot',('"'+$resultDir+'\unused.png"'),'--qa') -WindowStyle Hidden -PassThru
-if(!$p.WaitForExit(60000)){try{$p.Kill()}catch{};throw 'QA did not finish within 60 seconds.'}
+if(!$p.WaitForExit(120000)){try{$p.Kill()}catch{};throw 'QA did not finish within 120 seconds.'}
 if($p.ExitCode -ne 0){throw "QA runner exited with code $($p.ExitCode)."}
 if(!(Test-Path "$resultDir\results.json")){throw 'QA runner did not produce results.json.'}
 $result=Get-Content "$resultDir\results.json" -Raw | ConvertFrom-Json

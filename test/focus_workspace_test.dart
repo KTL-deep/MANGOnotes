@@ -1,0 +1,661 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:folio/platform.dart';
+import 'package:folio/ui/icons.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:folio/main.dart' as app;
+import 'package:folio/editor.dart';
+import 'package:folio/library.dart';
+import 'package:folio/models.dart';
+import 'package:folio/ui/theme.dart';
+
+/// No disk, network or platform data: exercise the real app and editor with
+/// an isolated in-memory note and explicitly stub preference persistence.
+class _Fixture extends Library {
+  _Fixture({bool dark = false}) {
+    language = 'ru';
+    theme = dark ? 'dark' : 'light';
+    defaultGroupBy = 'none';
+    autoCorrect = false;
+    folders.add(Folder(id: 'work', name: 'Работа'));
+    notes.add(
+      Note(
+        id: 'sample',
+        folder: 'work',
+        title: 'Идеи для проекта',
+        tags: '#проект',
+        blocks: [
+          {
+            'id': 'heading',
+            'type': 'text',
+            'text': 'Заголовок',
+            'marks': [
+              {'a': 0, 'b': 9, 's': 'heading'},
+            ],
+          },
+          {
+            'id': 'body',
+            'type': 'text',
+            'text': 'Проверка #текст',
+            'marks': <dynamic>[],
+          },
+        ],
+      ),
+    );
+  }
+  @override
+  void changed(Note note) => notifyListeners();
+
+  @override
+  Future<void> preference(String key, String value) async {
+    if (key == 'showFolders') showFolders = value == 'true';
+    if (key == 'tagMatchMode') tagMatchMode = value;
+    if (key == 'compactNoteList') compactNoteList = value == 'true';
+    notifyListeners();
+  }
+}
+
+Finder _k(String name) => find.byKey(ValueKey(name));
+
+Future<_Fixture> _open(
+  WidgetTester tester,
+  Size size, {
+  bool dark = false,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final lib = _Fixture(dark: dark);
+  addTearDown(lib.dispose);
+  await tester.pumpWidget(app.Folio(lib: lib));
+  await tester.pumpAndSettle();
+  return lib;
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  ScrollController documentScroll(WidgetTester tester) {
+    final scroll = find
+        .descendant(
+          of: find.byType(NoteEditor),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is SingleChildScrollView &&
+                w.scrollDirection == Axis.vertical &&
+                w.controller != null,
+          ),
+        )
+        .first;
+    return tester.widget<SingleChildScrollView>(scroll).controller!;
+  }
+
+  testWidgets('Concentration preserves the editor, scroll and prior panels', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1280, 800));
+    lib.notes.single.blocks.addAll(
+      List.generate(
+        40,
+        (i) => {
+          'id': 'para-$i',
+          'type': 'text',
+          'text': 'Параграф $i для проверки прокрутки.',
+          'marks': <dynamic>[],
+        },
+      ),
+    );
+    lib.changed(lib.notes.single);
+    await tester.pumpAndSettle();
+    final toggle = _k('workspace-focus-mode');
+    expect(tester.widget<IconButton>(toggle).onPressed, isNull);
+    await _tap(tester, _k('swipe-sample'));
+    final scroll = documentScroll(tester);
+    scroll.jumpTo(240);
+    await tester.pumpAndSettle();
+    final original = tester.state<NoteEditorState>(find.byType(NoteEditor));
+    await _tap(tester, _k('focus-rail-collapse'));
+    expect(_k('focus-inspector'), findsOneWidget);
+    expect(_k('focus-library'), findsNothing);
+    await _tap(tester, toggle);
+    expect(find.text('Выйти из фокуса'), findsOneWidget);
+    expect(_k('focus-rail'), findsNothing);
+    expect(_k('focus-inspector'), findsNothing);
+    expect(_k('focus-export'), findsNothing);
+    expect(
+      tester.state<NoteEditorState>(find.byType(NoteEditor)),
+      same(original),
+    );
+    expect(scroll.offset, 240);
+    // Key events go to the focused control. Do not rely on Windows-only
+    // workspace autofocus when this widget suite runs on another host.
+    final exitFocus = Focus.of(tester.element(find.text('Выйти из фокуса')));
+    exitFocus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(exitFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_k('focus-rail'), findsOneWidget);
+    expect(_k('focus-library'), findsNothing);
+    expect(_k('focus-inspector'), findsOneWidget);
+    expect(scroll.offset, 240);
+    final enterIcon = find.descendant(
+      of: toggle,
+      matching: find.byIcon(Icons.center_focus_strong_outlined),
+    );
+    final enterFocus = Focus.of(tester.element(enterIcon));
+    enterFocus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(enterFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(_k('focus-inspector'), findsNothing);
+    await _tap(tester, toggle);
+    expect(_k('focus-inspector'), findsOneWidget);
+  });
+
+  testWidgets('Tablet can hide its one sidebar and return to it', (
+    tester,
+  ) async {
+    await _open(tester, const Size(770, 720));
+    await _tap(tester, find.text('Работа').first);
+    await _tap(tester, _k('swipe-sample'));
+    final toggle = _k('workspace-focus-mode');
+    await _tap(tester, toggle);
+    expect(_k('swipe-sample'), findsNothing);
+    expect(find.byType(NoteEditor), findsOneWidget);
+    await _tap(tester, toggle);
+    expect(_k('swipe-sample'), findsOneWidget);
+  });
+
+  for (final (label, size) in [
+    ('desktop', const Size(1280, 800)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    testWidgets('Compact list retains preview and selection on $label', (
+      tester,
+    ) async {
+      final lib = await _open(tester, size);
+      if (label == 'phone') {
+        expect(_k('workspace-focus-mode'), findsNothing);
+        await _tap(tester, find.text('Работа').first);
+      }
+      final row = _k('swipe-sample');
+      final height = tester.getSize(row).height;
+      await _tap(tester, _k('list-more-menu'));
+      expect(
+        tester
+            .widget<CheckedPopupMenuItem>(_k('list-density-standard'))
+            .checked,
+        isTrue,
+      );
+      await _tap(tester, _k('list-density-compact'));
+      expect(lib.compactNoteList, isTrue);
+      expect(tester.getSize(row).height, lessThan(height));
+      expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+      expect(
+        find.descendant(of: row, matching: find.byType(Text)),
+        findsAtLeastNWidgets(3),
+      );
+      await _tap(tester, row);
+      expect(find.byType(NoteEditor), findsOneWidget);
+      if (label == 'phone') await _tap(tester, find.byTooltip('Заметки'));
+      await _tap(tester, _k('list-more-menu'));
+      expect(
+        tester.widget<CheckedPopupMenuItem>(_k('list-density-compact')).checked,
+        isTrue,
+      );
+      await _tap(tester, _k('list-density-standard'));
+      expect(lib.compactNoteList, isFalse);
+      expect(tester.getSize(row).height, height);
+    });
+  }
+
+  testWidgets(
+    'Outline marker tracks editor scroll and supports heading jumps',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 720));
+      lib.notes.single.blocks.addAll([
+        ...List.generate(
+          32,
+          (i) => {
+            'id': 'between-$i',
+            'type': 'text',
+            'text': 'Первый раздел, абзац $i',
+            'marks': <dynamic>[],
+          },
+        ),
+        {
+          'id': 'second-heading',
+          'type': 'text',
+          'text': 'Второй',
+          'marks': [
+            {'a': 0, 'b': 6, 's': 'heading'},
+          ],
+        },
+        ...List.generate(
+          20,
+          (i) => {
+            'id': 'after-$i',
+            'type': 'text',
+            'text': 'Второй раздел, абзац $i',
+            'marks': <dynamic>[],
+          },
+        ),
+      ]);
+      lib.changed(lib.notes.single);
+      await tester.pumpAndSettle();
+      await _tap(tester, _k('swipe-sample'));
+      final first = _k('inspector-heading-heading');
+      final second = _k('inspector-heading-second-heading');
+      final marker = _k('inspector-active-section');
+      final scroll = documentScroll(tester);
+      final state = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      // Move the first heading into the reading line before asserting it.
+      // At the top, tall titles may leave the line above the first heading.
+      scroll.jumpTo(240);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: first, matching: marker), findsOneWidget);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: second, matching: marker), findsOneWidget);
+      expect(
+        tester.state<NoteEditorState>(find.byType(NoteEditor)),
+        same(state),
+      );
+      await _tap(tester, first);
+      expect(find.descendant(of: first, matching: marker), findsOneWidget);
+      lib.notes.single.locked = true;
+      lib.changed(lib.notes.single);
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
+      expect(find.text('Второй'), findsNothing);
+    },
+  );
+
+  testWidgets('Desktop inspector mirrors the folders toggle in the title bar', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1280, 800));
+    final left = _k('folder-sidebar-toggle');
+    final right = _k('inspector-toggle');
+    final sync = _k('sync-status-dot-desktop');
+    final menu = _k('workspace-more-menu');
+    final sourceIcon = tester.widget<IconButton>(left).icon as FolioIcon;
+    final mirror = tester.widget<IconButton>(right).icon as Transform;
+    final mirrorIcon = mirror.child! as FolioIcon;
+    expect(sourceIcon.glyph, FolioGlyph.sidebar);
+    expect(mirrorIcon.glyph, sourceIcon.glyph);
+    expect(mirrorIcon.size, sourceIcon.size);
+    expect(mirror.transform.entry(0, 0), -1);
+    expect(mirror.transform.entry(1, 1), 1);
+    final controls = [left, right, sync, menu].map(tester.getCenter).toList();
+    expect(controls.map((p) => p.dy).toSet(), hasLength(1));
+    expect(controls[1].dx, greaterThan(controls[0].dx));
+    expect(controls[1].dx, lessThan(controls[2].dx));
+    expect(controls[2].dx, lessThan(controls[3].dx));
+    expect(tester.widget<IconButton>(right).onPressed, isNull);
+    await _tap(tester, _k('swipe-sample'));
+    expect(find.byTooltip('Скрыть правую панель'), findsOneWidget);
+    await _tap(tester, right);
+    expect(_k('focus-inspector'), findsNothing);
+    expect(find.byTooltip('Показать правую панель'), findsOneWidget);
+    await _tap(tester, right);
+    expect(_k('focus-inspector'), findsOneWidget);
+    lib.notes.single.locked = true;
+    lib.changed(lib.notes.single);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(right).onPressed, isNull);
+    expect(_k('focus-inspector'), findsNothing);
+  });
+
+  testWidgets('Desktop rail returns a scrolled tag footer to its heading', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1024, 540));
+    lib.notes.first.tags = List.generate(
+      45,
+      (i) => '#long-filter-$i',
+    ).join(' ');
+    lib.changed(lib.notes.first);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Работа').first);
+    final footer = _k('focus-tags-footer');
+    final lastTag = _k('sidebar-tag-#long-filter-9');
+    final note = _k('swipe-sample');
+    final before = tester.getTopLeft(note);
+    expect(lastTag.hitTestable(), findsNothing);
+    await tester.ensureVisible(lastTag);
+    await tester.pumpAndSettle();
+    expect(lastTag.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(note), before);
+    expect(find.text('Теги').hitTestable(), findsNothing);
+    await _tap(tester, _k('focus-rail-tags'));
+    expect(find.text('Теги').hitTestable(), findsOneWidget);
+    expect(
+      tester.getBottomLeft(footer).dy,
+      tester.getBottomLeft(_k('focus-library')).dy,
+    );
+
+    // The full system folder list remains accessible in a compact shelf.
+    await _tap(tester, _k('focus-rail-folders'));
+    final attachments = find.text('Вложения').first;
+    expect(attachments.hitTestable(), findsNothing);
+    await tester.ensureVisible(attachments);
+    await tester.pumpAndSettle();
+    expect(attachments.hitTestable(), findsOneWidget);
+    await _tap(tester, attachments);
+    expect(_k('attachments-catalog-view'), findsOneWidget);
+    expect(footer, findsOneWidget);
+  });
+
+  testWidgets('File export and text copy call different native functions', (
+    tester,
+  ) async {
+    final calls = <Map<String, dynamic>>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final clipboardWrites = <String>[];
+    if (!Platform.isWindows) {
+      // Android and other non-Windows hosts use Flutter's plain clipboard.
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboardWrites.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+    }
+    messenger.setMockDecodedMessageHandler(Native.channel, (data) async {
+      final call = jsonDecode(data!) as Map<String, dynamic>;
+      calls.add(call);
+      return '{"value":true}';
+    });
+    addTearDown(
+      () => messenger.setMockDecodedMessageHandler(Native.channel, null),
+    );
+    await _open(tester, const Size(1280, 800));
+    await _tap(tester, _k('swipe-sample'));
+    await _tap(tester, _k('focus-export'));
+    await _tap(tester, _k('export-fmt-text'));
+    final export = calls.singleWhere((c) => c['method'] == 'export');
+    expect(export['args']['name'], 'Идеи для проекта.txt');
+    expect(
+      utf8.decode(base64Decode(export['args']['data'] as String)),
+      contains('Проверка'),
+    );
+    await _tap(tester, _k('note-more-menu'));
+    await _tap(tester, _k('note-share-action'));
+    await _tap(tester, _k('export-fmt-clipboard'));
+    if (Platform.isWindows) {
+      final clipboard = calls.singleWhere(
+        (c) => c['method'] == 'writeClipboardRich',
+      );
+      expect(clipboard['args']['text'], contains('Проверка'));
+      expect(clipboard['args']['html'], contains('Проверка'));
+    } else {
+      expect(clipboardWrites.single, contains('Проверка'));
+      expect(calls.where((c) => c['method'] == 'writeClipboardRich'), isEmpty);
+    }
+    expect(calls.where((c) => c['method'] == 'export'), hasLength(1));
+  });
+
+  testWidgets(
+    'Desktop global tags stay below the note list and filter AND/OR',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 800));
+      lib.notes.add(
+        Note(
+          id: 'only-project',
+          folder: 'work',
+          title: 'Отдельная',
+          tags: '#проект',
+        ),
+      );
+      lib.changed(lib.notes.last);
+      await tester.pumpAndSettle();
+      final footer = _k('focus-tags-footer');
+      final shelf = _k('focus-library');
+      expect(tester.getBottomLeft(footer).dy, tester.getBottomLeft(shelf).dy);
+      expect(
+        tester.getTopLeft(footer).dy,
+        greaterThan(tester.getBottomLeft(_k('swipe-sample')).dy),
+      );
+      expect(
+        find.descendant(of: footer, matching: _k('sidebar-tag-#проект')),
+        findsOneWidget,
+      );
+      await _tap(tester, _k('sidebar-tag-#проект'));
+      await _tap(tester, _k('sidebar-tag-#текст'));
+      expect(_k('swipe-sample'), findsOneWidget);
+      expect(_k('swipe-only-project'), findsNothing);
+      await tester.ensureVisible(_k('tag-match-any'));
+      await _tap(tester, _k('tag-match-any'));
+      expect(lib.tagMatchMode, 'any');
+      expect(_k('swipe-only-project'), findsOneWidget);
+      await _tap(tester, _k('focus-rail-collapse'));
+      expect(footer, findsNothing);
+      await _tap(tester, _k('focus-rail-tags'));
+      expect(_k('tag-match-any').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Desktop sync dot distinguishes configuration from success and error',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 800));
+      final dot = _k('sync-status-dot-desktop');
+      final tooltip = find.descendant(of: dot, matching: find.byType(Tooltip));
+      String tip() => tester.widget<Tooltip>(tooltip).message!;
+      Color? color() =>
+          (tester.widget<AnimatedContainer>(_k('sync-status-fill')).decoration!
+                  as BoxDecoration)
+              .color;
+      expect(
+        tester.getCenter(dot).dx,
+        lessThan(tester.getCenter(_k('workspace-more-menu')).dx),
+      );
+      const green = Color(0xff16a34a);
+      lib.lastSyncedAt = DateTime(2026, 12, 16, 11, 42).millisecondsSinceEpoch;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Синхронизация не настроена'));
+      expect(color(), isNot(green));
+      lib.webDavUrl = 'https://example.invalid';
+      lib.webDavUser = 'fixture';
+      lib.webDavPassword = 'fixture';
+      lib.lastSyncedAt = null;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('WebDAV настроен'));
+      expect(color(), isNot(green));
+      lib.lastSyncedAt = DateTime(2026, 12, 16, 11, 42).millisecondsSinceEpoch;
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Синхронизировано в 11:42'));
+      expect(color(), green);
+      lib.lastSyncError = 'fixture failed';
+      lib.changed(lib.notes.first);
+      await tester.pumpAndSettle();
+      expect(tip(), contains('Ошибка синхронизации: fixture failed'));
+      expect(color(), isNot(green));
+    },
+  );
+
+  for (final (label, size) in [
+    ('desktop', const Size(1280, 800)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    testWidgets('Export and Share are separate on $label', (tester) async {
+      await _open(tester, size);
+      if (label == 'phone') {
+        expect(_k('sidebar-tag-#проект'), findsOneWidget);
+        expect(_k('focus-tags-footer'), findsNothing);
+        await _tap(tester, find.text('Работа').first);
+        expect(_k('sidebar-tag-#проект'), findsNothing);
+      }
+      await _tap(tester, _k('swipe-sample'));
+      final export = _k('focus-export');
+      expect(export, findsOneWidget);
+      expect(tester.widget<IconButton>(export).tooltip, 'Экспорт');
+      expect(find.byTooltip('Экспорт'), findsOneWidget);
+      expect(find.text('Экспорт'), findsNothing);
+      await _tap(tester, export);
+      expect(find.text('Экспорт заметки'), findsOneWidget);
+      expect(_k('export-fmt-pdf'), findsOneWidget);
+      expect(_k('export-fmt-clipboard'), findsNothing);
+      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
+      await tester.pumpAndSettle();
+      await _tap(tester, _k('note-more-menu'));
+      expect(find.text('Совместное редактирование…'), findsOneWidget);
+      expect(find.text('Экспорт…'), findsNothing);
+      await _tap(tester, find.text('Поделиться…'));
+      expect(find.text('Поделиться заметкой'), findsOneWidget);
+      expect(_k('export-fmt-clipboard'), findsOneWidget);
+      expect(_k('export-fmt-pdf'), findsNothing);
+      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
+      await tester.pumpAndSettle();
+    });
+  }
+
+  test('Focus & Graphite stay neutral and preserve custom accent choices', () {
+    final light = FolioTheme.build(dark: false, accentId: 'amber').colorScheme;
+    final dark = FolioTheme.build(dark: true, accentId: 'amber').colorScheme;
+    expect(light.surface, Colors.white);
+    expect(dark.surface, const Color(0xff1f2022));
+    expect(dark.surfaceContainerLowest, const Color(0xff17181a));
+    expect(dark.surfaceContainer, const Color(0xff2c2d30));
+    expect(dark.surfaceTint, Colors.transparent);
+    expect(
+      FolioTheme.build(dark: true, accentId: 'blue').colorScheme.primary,
+      isNot(dark.primary),
+    );
+  });
+
+  for (final dark in [false, true]) {
+    testWidgets('Desktop Focus: outline, tags and collapse (dark: $dark)', (
+      tester,
+    ) async {
+      final lib = await _open(tester, const Size(1280, 800), dark: dark);
+      expect(_k('focus-rail'), findsOneWidget);
+      expect(_k('focus-library'), findsOneWidget);
+      expect(_k('focus-inspector'), findsNothing);
+      await _tap(tester, _k('swipe-sample'));
+      expect(_k('focus-inspector'), findsOneWidget);
+      expect(_k('inspector-heading-heading'), findsOneWidget);
+      expect(_k('inspector-tag-#проект'), findsOneWidget);
+      expect(_k('inspector-remove-#текст'), findsNothing);
+      await _tap(tester, _k('inspector-add-tag'));
+      await tester.enterText(_k('inspector-tag-input'), 'архитектура');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(lib.notes.single.tags, contains('#архитектура'));
+      await _tap(tester, _k('inspector-remove-#архитектура'));
+      expect(lib.notes.single.tags, '#проект');
+      await _tap(tester, _k('inspector-heading-heading'));
+      expect(
+        tester
+            .state<NoteEditorState>(find.byType(NoteEditor))
+            .focus('heading')
+            .hasFocus,
+        isTrue,
+      );
+      await _tap(tester, _k('close-inspector'));
+      expect(_k('focus-inspector'), findsNothing);
+      expect(_k('editor-tag-#проект'), findsOneWidget);
+      await _tap(tester, _k('inspector-toggle'));
+      await _tap(tester, _k('focus-rail-collapse'));
+      expect(_k('focus-library'), findsNothing);
+      expect(find.byType(NoteEditor), findsOneWidget);
+      await _tap(tester, _k('focus-rail-folders'));
+      expect(_k('focus-library'), findsOneWidget);
+    });
+
+    testWidgets('Phone Focus: folders, list, search and editor (dark: $dark)', (
+      tester,
+    ) async {
+      final lib = await _open(tester, const Size(390, 844), dark: dark);
+      expect(_k('focus-bottom-nav'), findsOneWidget);
+      await _tap(tester, find.text('Работа').first);
+      expect(_k('focus-compose-mobile'), findsOneWidget);
+      await _tap(tester, _k('swipe-sample'));
+      expect(find.byType(NoteEditor), findsOneWidget);
+      expect(_k('focus-inspector'), findsNothing);
+      await _tap(tester, _k('note-more-menu'));
+      await _tap(tester, find.text('Структура и теги'));
+      expect(_k('inspector-heading-heading'), findsOneWidget);
+      await _tap(tester, _k('close-inspector'));
+      await _tap(tester, find.byTooltip('Заметки'));
+      await _tap(tester, _k('back-to-folders'));
+      await _tap(tester, _k('focus-launch-search'));
+      await tester.enterText(_k('focus-search'), 'несуществующая');
+      await tester.pumpAndSettle();
+      expect(find.text('Ничего не найдено'), findsOneWidget);
+      await _tap(tester, _k('focus-compose-mobile'));
+      expect(lib.notes.length, 2);
+      expect(find.byType(NoteEditor), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+    'Compact windows switch folders and notes without hiding either permanently',
+    (tester) async {
+      await _open(tester, const Size(1024, 392));
+      await _tap(tester, find.text('Работа').first);
+      expect(_k('swipe-sample'), findsOneWidget);
+      await _tap(tester, _k('focus-rail-folders'));
+      expect(find.text('Работа'), findsOneWidget);
+      await _tap(tester, _k('focus-rail-pinned'));
+      expect(_k('swipe-sample'), findsNothing);
+      await _tap(tester, _k('focus-rail-tags'));
+      expect(find.text('Теги'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Phone navigation works on a narrow device', (tester) async {
+    await _open(tester, const Size(320, 568));
+    await _tap(tester, find.text('Заметки').first);
+    expect(_k('swipe-sample'), findsOneWidget);
+    await _tap(tester, _k('back-to-folders'));
+    await _tap(tester, find.text('Поиск').last);
+    expect(_k('focus-search'), findsOneWidget);
+    final field = tester.widget<TextField>(_k('focus-search'));
+    expect(field.focusNode!.hasFocus, isTrue);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 225);
+    await tester.pumpAndSettle();
+    await _tap(tester, _k('back-to-folders'));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'Changing widths never discloses a protected note in the inspector',
+    (tester) async {
+      final lib = await _open(tester, const Size(940, 720));
+      await _tap(tester, _k('swipe-sample'));
+      expect(_k('focus-inspector'), findsOneWidget);
+      lib.notes.single.locked = true;
+      lib.changed(lib.notes.single);
+      await tester.pumpAndSettle();
+      for (final width in [940.0, 770.0, 360.0, 1440.0]) {
+        tester.view.physicalSize = Size(width, 720);
+        await tester.pumpAndSettle();
+        expect(_k('focus-inspector'), findsNothing);
+        expect(_k('inspector-tag-#проект'), findsNothing);
+        expect(find.text('Заголовок'), findsNothing);
+      }
+    },
+  );
+}

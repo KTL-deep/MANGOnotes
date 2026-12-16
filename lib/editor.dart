@@ -4,11 +4,12 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton;
-import 'package:flutter/rendering.dart' show RenderEditable;
+import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'editor/note_find.dart';
 import 'editor/note_find_bar.dart';
+import 'editor/focus_toolbar.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
 import 'data/shortcut_config.dart';
@@ -549,10 +550,15 @@ class MarkController extends TextEditingController {
       if (base?.decoration != null) base!.decoration!,
     ];
     bool isLink = detectedUrls.any((u) => u.start <= pos && pos < u.end);
+    bool bold = false;
     for (final m in marks.where((m) => m['a'] <= pos && pos < m['b'])) {
       final key = m['s'] as String;
       if (LinkUtils.isLinkStyle(key)) {
         isLink = true;
+        continue;
+      }
+      if (key == 'bold') {
+        bold = true;
         continue;
       }
       if (key == 'underline') decorations.add(TextDecoration.underline);
@@ -578,12 +584,11 @@ class MarkController extends TextEditingController {
         continue;
       }
       s = s.merge(switch (key) {
-        'bold' => const TextStyle(fontWeight: FontWeight.w700),
         'italic' => const TextStyle(fontStyle: FontStyle.italic),
         'underline' => const TextStyle(decoration: TextDecoration.underline),
         'strike' => const TextStyle(decoration: TextDecoration.lineThrough),
-        'title' => const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
-        'heading' => const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+        'title' => const TextStyle(fontSize: 28, fontWeight: FontWeight.w600),
+        'heading' => const TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
         'subheading' => const TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.w600,
@@ -592,6 +597,7 @@ class MarkController extends TextEditingController {
         _ => const TextStyle(),
       });
     }
+    if (bold) s = s.copyWith(fontWeight: FontWeight.w700);
     if (isLink) {
       s = s.copyWith(color: linkColor);
       if (!decorations.contains(TextDecoration.underline)) {
@@ -625,7 +631,14 @@ class NoteEditor extends StatefulWidget {
   final VoidCallback changed;
   final void Function(String noteId, {String? sectionBlockId})? onNavigateToNote;
   final ValueChanged<bool>? onFormattingChanged;
+
+  /// The currently visible section in document order, or null before it.
+  /// Only called after layout, and never with a protected note's headings.
+  final ValueChanged<String?>? onActiveSectionChanged;
   final String? highlightSectionBlockId;
+
+  /// The desktop inspector may host tag controls outside the document.
+  final bool showInlineTags;
   const NoteEditor({
     super.key,
     required this.note,
@@ -633,7 +646,9 @@ class NoteEditor extends StatefulWidget {
     required this.changed,
     this.onNavigateToNote,
     this.onFormattingChanged,
+    this.onActiveSectionChanged,
     this.highlightSectionBlockId,
+    this.showInlineTags = true,
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -654,6 +669,7 @@ class NoteEditorState extends State<NoteEditor> {
   final _findTableKeys = <String, GlobalKey<TableBlockWidgetState>>{};
 
   void _toggleFind() {
+    if (showFormatting) setFormattingVisible(false);
     if (!_canFind) return;
     setState(() {
       _findOpen = !_findOpen;
@@ -725,7 +741,10 @@ class NoteEditorState extends State<NoteEditor> {
 
   void setFormattingVisible(bool visible) {
     if (showFormatting != visible) {
-      setState(() => showFormatting = visible);
+      setState(() {
+        showFormatting = visible;
+        if (visible) _findOpen = false;
+      });
       widget.onFormattingChanged?.call(visible);
     }
   }
@@ -801,6 +820,17 @@ class NoteEditorState extends State<NoteEditor> {
   List<LinkTarget> _linkSuggestions = const [];
   String? _hoveredHeadingId;
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _documentViewportKey = GlobalKey();
+  List<String> _outlineHeadings = const [];
+  String? _reportedOutlineNote;
+  String? _reportedOutlineSection;
+  String? _outlineJumpId;
+  int _sectionJumpVersion = 0;
+  bool _jumpingToSection = false;
+  bool _outlineUpdateQueued = false;
+
+  bool get _outlineAvailable =>
+      !note.locked && !note.purged && note.deleted == null;
   double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
   ({String id, int offset})? _rangeAnchor;
@@ -867,6 +897,7 @@ class NoteEditorState extends State<NoteEditor> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_documentScrolled);
     titleFocus = FocusNode(
       debugLabel: 'note-title',
       onKeyEvent: (node, event) {
@@ -915,9 +946,107 @@ class NoteEditorState extends State<NoteEditor> {
     _history.add(document());
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        focusSection(widget.highlightSectionBlockId!);
+        final section = widget.highlightSectionBlockId;
+        if (mounted && section != null) focusSection(section);
       });
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant NoteEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.note, note) ||
+        (oldWidget.onActiveSectionChanged == null &&
+            widget.onActiveSectionChanged != null)) {
+      _reportedOutlineNote = null;
+      _outlineJumpId = null;
+      _jumpingToSection = false;
+      _sectionJumpVersion++;
+    }
+  }
+
+  void _documentScrolled() {
+    if (!_jumpingToSection) _outlineJumpId = null;
+    _scheduleOutlineUpdate();
+  }
+
+  bool _onDocumentScrollNotification(Notification notification) {
+    if (notification is ScrollMetricsNotification && notification.depth == 0) {
+      _scheduleOutlineUpdate();
+    } else if (notification is UserScrollNotification &&
+        notification.depth == 0 &&
+        notification.direction != ScrollDirection.idle) {
+      // Manual navigation takes priority over an outline-driven scroll.
+      _outlineJumpId = null;
+      _scheduleOutlineUpdate();
+    }
+    return false;
+  }
+
+  void _scheduleOutlineUpdate() {
+    if (widget.onActiveSectionChanged == null || _outlineUpdateQueued) return;
+    _outlineUpdateQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _outlineUpdateQueued = false;
+      if (!mounted) return;
+      final notify = widget.onActiveSectionChanged;
+      if (notify == null) return;
+      final section = _outlineAvailable ? _sectionInDocumentViewport() : null;
+      if (_reportedOutlineNote == note.id &&
+          _reportedOutlineSection == section) {
+        return;
+      }
+      _reportedOutlineNote = note.id;
+      _reportedOutlineSection = section;
+      notify(section);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  String? _sectionInDocumentViewport() {
+    if (_outlineHeadings.isEmpty || !_scrollController.hasClients) return null;
+    final viewport = _documentViewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox ||
+        !viewport.attached ||
+        !viewport.hasSize ||
+        viewport.size.height <= 0) {
+      return null;
+    }
+    final height = viewport.size.height;
+    double topOf(String id) {
+      final anchor = _blockKeys[id]?.currentContext?.findRenderObject();
+      if (anchor is! RenderBox || !anchor.attached || !anchor.hasSize) {
+        return double.infinity;
+      }
+      return anchor.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    }
+
+    // A clicked heading remains selected while visible in a short document,
+    // where it may be impossible to place it at the reading line.
+    final jump = _outlineJumpId;
+    if (jump != null && _outlineHeadings.contains(jump)) {
+      final top = topOf(jump);
+      if (top >= 0 && top < height) return jump;
+    }
+    final position = _scrollController.position;
+    final endReached =
+        position.hasContentDimensions &&
+        position.maxScrollExtent > 0 &&
+        position.extentAfter <= 1;
+    final line = endReached ? height - 1 : height * .25;
+    // The full document is already laid out; only inspect O(log n) heading
+    // positions per frame, never lay out or rebuild the editor on scroll.
+    var lo = 0;
+    var hi = _outlineHeadings.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (topOf(_outlineHeadings[mid]) <= line) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo > 0 ? _outlineHeadings[lo - 1] : null;
   }
 
   /// Gently scrolls the active block into view ONLY if it is clipped below the
@@ -1028,28 +1157,47 @@ class NoteEditorState extends State<NoteEditor> {
 
   /// Expands any collapsed ancestor section and focuses/scrolls to [blockId].
   void focusSection(String blockId) {
+    if (!_canFind) return;
+    final targetNote = note;
     final targetIdx = note.blocks.indexWhere((b) => b['id'] == blockId);
     if (targetIdx < 0) return;
+    final jumpVersion = ++_sectionJumpVersion;
     bool expanded = false;
+    // Only expand ancestors of the requested heading, not unrelated sections.
     for (int i = targetIdx - 1; i >= 0; i--) {
-      if (note.blocks[i]['collapsed'] == true) {
+      if (note.blocks[i]['collapsed'] == true &&
+          SectionTree.sectionEnd(note.blocks, i) > targetIdx) {
         note.blocks[i]['collapsed'] = false;
         expanded = true;
       }
     }
     if (expanded && mounted) setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final key = _blockKeys[blockId];
-      if (key?.currentContext != null) {
-        Scrollable.ensureVisible(
-          key!.currentContext!,
-          duration: const Duration(milliseconds: 220),
-          alignment: 0.2,
-        );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted ||
+          !identical(note, targetNote) ||
+          jumpVersion != _sectionJumpVersion ||
+          !_canFind) {
+        return;
       }
-      focus(blockId).requestFocus();
+      final anchor = _blockKeys[blockId]?.currentContext;
+      _outlineJumpId = _outlineHeadings.contains(blockId) ? blockId : null;
+      _jumpingToSection = anchor != null;
+      final scroll = anchor == null
+          ? null
+          : Scrollable.ensureVisible(
+              anchor,
+              duration: const Duration(milliseconds: 220),
+              alignment: .2,
+            );
+      // An offscreen EditableText revealing its caret can cancel the
+      // alignment animation. Request focus once the target is on screen.
+      if (scroll != null) await scroll;
+      if (!mounted || jumpVersion != _sectionJumpVersion) return;
+      _jumpingToSection = false;
+      if (_canFind) focus(blockId).requestFocus();
+      _scheduleOutlineUpdate();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   MarkController controller(Map<String, dynamic> block) {
@@ -2046,9 +2194,11 @@ class NoteEditorState extends State<NoteEditor> {
       },
     )
       ..addListener(() {
-        if (focuses[id]!.hasFocus) {
-          active = controllers[id];
-          activeId = id;
+        if (mounted && focuses[id]?.hasFocus == true) {
+          setState(() {
+            active = controllers[id];
+            activeId = id;
+          });
         }
       }),
   );
@@ -2659,10 +2809,10 @@ class NoteEditorState extends State<NoteEditor> {
   TextStyle _titleTextStyle() {
     final phone = MediaQuery.sizeOf(context).width < 700;
     return TextStyle(
-      fontSize: phone ? 30 : 28,
-      fontWeight: FontWeight.w700,
-      height: 1.2,
-      letterSpacing: -.5,
+      fontSize: phone ? 30 : 40,
+      fontWeight: FontWeight.w600,
+      height: 1.18,
+      letterSpacing: phone ? -.65 : -1,
     );
   }
 
@@ -2671,14 +2821,14 @@ class NoteEditorState extends State<NoteEditor> {
     final isQuote = b['quote'] == true;
     final lvl = SectionTree.levelOf(b);
     final double fontSize = switch (lvl) {
-      0 => 26.0,
-      1 => 22.0,
-      2 => 19.0,
+      0 => 28.0,
+      1 => 24.0,
+      2 => 20.0,
       _ => 17.0,
     };
     return TextStyle(
       fontSize: fontSize,
-      fontWeight: lvl <= 2 ? FontWeight.w700 : FontWeight.normal,
+      fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.normal,
       fontStyle: isQuote ? FontStyle.italic : null,
       height: isListOrCheck
           ? 1.25
@@ -3929,7 +4079,6 @@ class NoteEditorState extends State<NoteEditor> {
         decoration: BoxDecoration(
           color: cs.surfaceContainerLow,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border.all(color: cs.outlineVariant.withValues(alpha: .4)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -3949,7 +4098,7 @@ class NoteEditorState extends State<NoteEditor> {
                 IconButton(
                   tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
                   onPressed: clearActiveFormatting,
-                  icon: const Icon(AppIcons.clearFormat, size: 19),
+                  icon: const Icon(AppIcons.clearFormat, size: 20),
                 ),
                 IconButton(
                   tooltip: lib.t('Close formatting', 'Закрыть форматирование'),
@@ -3957,7 +4106,7 @@ class NoteEditorState extends State<NoteEditor> {
                     AppMotion.hapticSelection();
                     setFormattingVisible(false);
                   },
-                  icon: const Icon(AppIcons.close),
+                  icon: const Icon(AppIcons.close, size: 20),
                   style: IconButton.styleFrom(
                     backgroundColor: cs.surfaceContainer,
                     shape: const CircleBorder(),
@@ -3969,7 +4118,10 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 1: Paragraph styles + Block quote + Divider
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+              physics: AppMotion.scrollPhysics(
+                context,
+                alwaysScrollable: false,
+              ),
               child: Row(
                 children: [
                   for (final option in [
@@ -4029,16 +4181,8 @@ class NoteEditorState extends State<NoteEditor> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 for (final pair in [
-                  (
-                    AppIcons.bold,
-                    'bold',
-                    lib.t('Bold', 'Жирный'),
-                  ),
-                  (
-                    AppIcons.italic,
-                    'italic',
-                    lib.t('Italic', 'Курсив'),
-                  ),
+                  (AppIcons.bold, 'bold', lib.t('Bold', 'Жирный')),
+                  (AppIcons.italic, 'italic', lib.t('Italic', 'Курсив')),
                   (
                     AppIcons.underline,
                     'underline',
@@ -4053,7 +4197,7 @@ class NoteEditorState extends State<NoteEditor> {
                   IconButton(
                     tooltip: pair.$3,
                     onPressed: () => format(pair.$2),
-                    icon: Icon(pair.$1),
+                    icon: Icon(pair.$1, size: 20),
                     style: IconButton.styleFrom(
                       backgroundColor: selected(pair.$2)
                           ? cs.primary
@@ -4140,7 +4284,10 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 3: Font family, font size, text color, alignment, direction, lists, editing tools
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+              physics: AppMotion.scrollPhysics(
+                context,
+                alwaysScrollable: false,
+              ),
               child: Row(
                 children: [
                   PopupMenuButton<String>(
@@ -4175,7 +4322,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.font_download_outlined, size: 16),
+                          const Icon(Icons.font_download_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Font', 'Шрифт'),
@@ -4214,7 +4361,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.format_size, size: 16),
+                          const Icon(Icons.format_size_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Size', 'Размер'),
@@ -4263,7 +4410,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.format_color_text, size: 16),
+                          const Icon(Icons.format_color_text_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Color', 'Цвет'),
@@ -4275,15 +4422,31 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                   const SizedBox(width: 8),
                   for (final al in [
-                    ('left', Icons.format_align_left, lib.t('Align left', 'По левому краю')),
-                    ('center', Icons.format_align_center, lib.t('Align center', 'По центру')),
-                    ('right', Icons.format_align_right, lib.t('Align right', 'По правому краю')),
-                    ('justify', Icons.format_align_justify, lib.t('Justify', 'По ширине')),
+                    (
+                      'left',
+                      Icons.format_align_left_rounded,
+                      lib.t('Align left', 'По левому краю'),
+                    ),
+                    (
+                      'center',
+                      Icons.format_align_center_rounded,
+                      lib.t('Align center', 'По центру'),
+                    ),
+                    (
+                      'right',
+                      Icons.format_align_right_rounded,
+                      lib.t('Align right', 'По правому краю'),
+                    ),
+                    (
+                      'justify',
+                      Icons.format_align_justify_rounded,
+                      lib.t('Justify', 'По ширине'),
+                    ),
                   ])
                     IconButton(
                       tooltip: al.$3,
                       onPressed: () => setAlignment(al.$1),
-                      icon: Icon(al.$2, size: 18),
+                      icon: Icon(al.$2, size: 20),
                       style: IconButton.styleFrom(
                         backgroundColor: currentAlign == al.$1
                             ? cs.primary.withValues(alpha: .18)
@@ -4295,14 +4458,18 @@ class NoteEditorState extends State<NoteEditor> {
                     ),
                   IconButton(
                     tooltip: lib.t(
-                      isRtl ? 'Direction: RTL (switch to LTR)' : 'Direction: LTR (switch to RTL)',
-                      isRtl ? 'Направление: RTL (на LTR)' : 'Направление: LTR (на RTL)',
+                      isRtl
+                          ? 'Direction: RTL (switch to LTR)'
+                          : 'Direction: LTR (switch to RTL)',
+                      isRtl
+                          ? 'Направление: RTL (на LTR)'
+                          : 'Направление: LTR (на RTL)',
                     ),
                     onPressed: toggleDirection,
                     icon: Icon(
                       isRtl
-                          ? Icons.format_textdirection_r_to_l
-                          : Icons.format_textdirection_l_to_r,
+                          ? Icons.format_textdirection_r_to_l_rounded
+                          : Icons.format_textdirection_l_to_r_rounded,
                       size: 18,
                     ),
                     style: IconButton.styleFrom(
@@ -4314,43 +4481,28 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                   const SizedBox(width: 6),
                   tool(
-                    Icons.format_list_bulleted,
-                    lib.t(
-                      'Bulleted list',
-                      'Маркированный список',
-                    ),
+                    Icons.format_list_bulleted_rounded,
+                    lib.t('Bulleted list', 'Маркированный список'),
                     () => listStyle('bullet'),
                   ),
                   tool(
-                    Icons.remove,
-                    lib.t(
-                      'Dash list',
-                      'Список с тире',
-                    ),
+                    Icons.remove_rounded,
+                    lib.t('Dash list', 'Список с тире'),
                     () => listStyle('dash'),
                   ),
                   tool(
-                    Icons.format_list_numbered,
-                    lib.t(
-                      'Numbered list',
-                      'Нумерованный список',
-                    ),
+                    Icons.format_list_numbered_rounded,
+                    lib.t('Numbered list', 'Нумерованный список'),
                     () => listStyle('number'),
                   ),
                   tool(
-                    Icons.format_indent_decrease,
-                    lib.t(
-                      'Decrease indent',
-                      'Уменьшить отступ',
-                    ),
+                    Icons.format_indent_decrease_rounded,
+                    lib.t('Decrease indent', 'Уменьшить отступ'),
                     () => indent(-1),
                   ),
                   tool(
-                    Icons.format_indent_increase,
-                    lib.t(
-                      'Increase indent',
-                      'Увеличить отступ',
-                    ),
+                    Icons.format_indent_increase_rounded,
+                    lib.t('Increase indent', 'Увеличить отступ'),
                     () => indent(1),
                   ),
                 ],
@@ -4907,329 +5059,302 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
-  Widget _formattingButton(ColorScheme cs) => Tooltip(
-    message: lib.t('Formatting', 'Форматирование'),
-    child: AnimatedPressScale(
-      haptic: true,
-      child: AnimatedContainer(
-        duration: AppMotion.duration(context, AppMotion.fast),
-        curve: AppMotion.iosCurve,
-        decoration: BoxDecoration(
-          color: showFormatting
-              ? cs.primary.withValues(alpha: 0.16)
-              : Colors.transparent,
-          borderRadius: AppRadii.brPill,
-        ),
-        child: TextButton(
-          onPressed: _toggleFormattingPanelPreservingFocus,
-          style: TextButton.styleFrom(
-            foregroundColor: cs.primary,
-            padding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 6,
+  Widget editingToolbar({required bool phone}) {
+    // Listen only to selection changes on the active controller. Moving the
+    // caret should repaint the toolbar, not lay out the entire note again.
+    return ListenableBuilder(
+      listenable: active ?? title,
+      builder: (context, _) {
+        final marks = active?.activeStyles() ?? const <String>{};
+        final style = marks.contains('heading')
+            ? lib.t('Heading', 'Заголовок')
+            : marks.contains('subheading')
+            ? lib.t('Subheading', 'Подзаголовок')
+            : marks.contains('mono')
+            ? lib.t('Monospaced', 'Моноширинный')
+            : lib.t('Body text', 'Обычный текст');
+        final list = activeBlock?['list'];
+        return FocusToolbar(
+          phone: phone,
+          russian: lib.ru,
+          styleLabel: style,
+          formatting: showFormatting,
+          onFormat: _toggleFormattingPanelPreservingFocus,
+          tools: [
+            FocusTool(
+              'focus-bold',
+              lib.t('Bold', 'Жирный'),
+              AppIcons.bold,
+              () => format('bold'),
+              0,
+              selected: marks.contains('bold'),
             ),
-            minimumSize: const Size(44, 36),
-            shape: const StadiumBorder(),
-          ),
-          child: const Text(
-            'Aa',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
-          ),
+            FocusTool(
+              'focus-italic',
+              lib.t('Italic', 'Курсив'),
+              AppIcons.italic,
+              () => format('italic'),
+              3,
+              selected: marks.contains('italic'),
+            ),
+            FocusTool(
+              'focus-underline',
+              lib.t('Underline', 'Подчёркивание'),
+              AppIcons.underline,
+              () => format('underline'),
+              4,
+              selected: marks.contains('underline'),
+            ),
+            FocusTool(
+              'focus-strike',
+              lib.t('Strikethrough', 'Зачёркнутый'),
+              AppIcons.strike,
+              () => format('strike'),
+              8,
+              selected: marks.contains('strike'),
+            ),
+            FocusTool(
+              'focus-bullets',
+              lib.t('Bulleted list', 'Маркированный список'),
+              Icons.format_list_bulleted_rounded,
+              () => listStyle('bullet'),
+              6,
+              selected: list == 'bullet',
+            ),
+            FocusTool(
+              'focus-numbers',
+              lib.t('Numbered list', 'Нумерованный список'),
+              Icons.format_list_numbered_rounded,
+              () => listStyle('number'),
+              9,
+              selected: list == 'number',
+            ),
+            FocusTool(
+              'focus-checklist',
+              lib.t('Add checklist item', 'Добавить задачу'),
+              Icons.checklist_rounded,
+              () => add('check'),
+              1,
+            ),
+            FocusTool(
+              'focus-link',
+              lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
+              AppIcons.link,
+              insertOrEditLink,
+              5,
+            ),
+            FocusTool(
+              'focus-attach',
+              lib.t('Attach a file', 'Прикрепить файл'),
+              AppIcons.attachments,
+              attach,
+              2,
+            ),
+            if (_continuousEligible)
+              FocusTool(
+                'continuous-document-mode',
+                lib.t('Continuous text editor', 'Сплошной редактор текста'),
+                Icons.notes_rounded,
+                _openContinuousEditor,
+                7,
+              ),
+            if (_canFind)
+              FocusTool(
+                'focus-find',
+                lib.t('Find in note', 'Найти в заметке'),
+                AppIcons.search,
+                _toggleFind,
+                10,
+                selected: _findOpen,
+              ),
+            FocusTool(
+              'focus-undo',
+              lib.t('Undo', 'Отменить'),
+              AppIcons.undo,
+              _history.length > 1 ? undo : null,
+              11,
+            ),
+            FocusTool(
+              'focus-redo',
+              lib.t('Redo', 'Повторить'),
+              AppIcons.redo,
+              _future.isNotEmpty ? redo : null,
+              12,
+            ),
+            FocusTool(
+              'focus-table',
+              lib.t('Add table', 'Добавить таблицу'),
+              AppIcons.table,
+              () => add('table'),
+              13,
+            ),
+            FocusTool(
+              'focus-draw',
+              lib.t('Draw', 'Рисовать'),
+              AppIcons.draw,
+              () => add('drawing'),
+              14,
+            ),
+          ],
+          extraItems: phone ? null : _desktopEditingMenu,
+          onExtraSelected: _handleDesktopEditingAction,
+        );
+      },
+    );
+  }
+
+  Future<void> _handleDesktopEditingAction(String v) async {
+    switch (v) {
+      case 'copy_rich':
+        await copyRichSelection();
+      case 'paste_plain':
+        await pasteWithMode('plain');
+      case 'paste_original':
+        await pasteWithMode('original');
+      case 'paste_match':
+        await pasteWithMode('match');
+      case 'emoji':
+        await insertEmoji();
+      case 'spell':
+        await runSpellcheckDialog();
+      case 'dictionary':
+        await showCustomDictionaryDialog(context, lib);
+      case 'dictation':
+        await triggerDictation();
+      case 'translate':
+        await translateSelection();
+      case 'toggle_typo':
+        await lib.preference(
+          'typographicReplacements',
+          (!lib.typographicReplacements).toString(),
+        );
+      case 'toggle_autocorrect':
+        await lib.preference('autoCorrect', (!lib.autoCorrect).toString());
+      case 'text_to_check':
+        convertTextToChecklist();
+      case 'check_all':
+        setAllChecklists(true);
+      case 'uncheck_all':
+        setAllChecklists(false);
+      case 'toggle_autosort_checks':
+        await lib.preference(
+          'autoSortChecklists',
+          (!lib.autoSortChecklists).toString(),
+        );
+      case 'text_to_table':
+        convertTextToTable();
+      case 'insert_link':
+        await insertOrEditLink();
+      case 'paste_image':
+        await pasteClipboardAttachment();
+    }
+  }
+
+  List<PopupMenuEntry<String>> _desktopEditingMenu(BuildContext context) => [
+    PopupMenuItem(
+      value: 'insert_link',
+      child: Text(lib.t('Add / Edit Link', 'Ссылка')),
+    ),
+    if (Platform.isWindows)
+      PopupMenuItem(
+        value: 'paste_image',
+        child: Text(
+          lib.t('Paste file or image', 'Вставить файл или изображение'),
+        ),
+      ),
+    const PopupMenuDivider(),
+    PopupMenuItem(
+      value: 'copy_rich',
+      child: Text(
+        lib.t('Copy with formatting', 'Копировать с форматированием'),
+      ),
+    ),
+    PopupMenuItem(
+      value: 'paste_plain',
+      child: Text(
+        lib.t('Paste without formatting', 'Вставить без форматирования'),
+      ),
+    ),
+    PopupMenuItem(
+      value: 'paste_original',
+      child: Text(
+        lib.t(
+          'Paste with original formatting',
+          'Вставить с исходным форматированием',
         ),
       ),
     ),
-  );
-
-  Widget editingToolbar({required bool phone}) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final keyboardOpen = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
-    final floatingPill = phone && !keyboardOpen && !showFormatting;
-    final items = <Widget>[
-      _formattingButton(cs),
-      tool(
-        AppIcons.checklist,
-        lib.t('Add checklist item', 'Добавить задачу'),
-        () => add('check'),
+    PopupMenuItem(
+      value: 'paste_match',
+      child: Text(lib.t('Paste and match style', 'Вставить с текущим стилем')),
+    ),
+    const PopupMenuDivider(),
+    PopupMenuItem(
+      value: 'emoji',
+      child: Text(lib.t('Emoji & symbols…', 'Эмодзи и спецсимволы…')),
+    ),
+    PopupMenuItem(
+      value: 'spell',
+      child: Text(lib.t('Check spelling…', 'Проверить орфографию…')),
+    ),
+    PopupMenuItem(
+      value: 'dictionary',
+      child: Text(lib.t('Custom dictionary…', 'Пользовательский словарь…')),
+    ),
+    if (Platform.isWindows)
+      PopupMenuItem(
+        value: 'dictation',
+        child: Text(lib.t('Windows Dictation', 'Диктовка Windows')),
       ),
-      tool(
-        AppIcons.attachments,
-        lib.t('Attach a file', 'Прикрепить файл'),
-        attach,
+    PopupMenuItem(
+      value: 'translate',
+      child: Text(lib.t('Translate selection…', 'Перевести выделенный текст…')),
+    ),
+    const PopupMenuDivider(),
+    CheckedPopupMenuItem(
+      value: 'toggle_typo',
+      checked: lib.typographicReplacements,
+      child: Text(lib.t('Typographic auto-replace', 'Типографские автозамены')),
+    ),
+    CheckedPopupMenuItem(
+      value: 'toggle_autocorrect',
+      checked: lib.autoCorrect,
+      child: Text(lib.t('Auto-correction', 'Автокоррекция')),
+    ),
+    const PopupMenuDivider(),
+    PopupMenuItem(
+      value: 'text_to_check',
+      child: Text(
+        lib.t('Convert text to checklist', 'Преобразовать текст в чек-лист'),
       ),
-      tool(
-        AppIcons.link,
-        lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
-        insertOrEditLink,
+    ),
+    PopupMenuItem(
+      value: 'text_to_table',
+      child: Text(
+        lib.t('Convert text to table', 'Преобразовать текст в таблицу'),
       ),
-      tool(
-        AppIcons.table,
-        lib.t('Add table', 'Добавить таблицу'),
-        () => add('table'),
+    ),
+    if (note.blocks.any((b) => b['type'] == 'check')) ...[
+      PopupMenuItem(
+        value: 'check_all',
+        child: Text(lib.t('Check all tasks', 'Отметить все задачи')),
       ),
-      tool(AppIcons.draw, lib.t('Draw', 'Рисовать'), () => add('drawing')),
-    ];
-    return FocusScope(
-      canRequestFocus: false,
-      descendantsAreFocusable: false,
-      child: AnimatedContainer(
-        key: const ValueKey('editor-toolbar'),
-        duration: AppMotion.duration(context, AppMotion.normal),
-        curve: AppMotion.iosCurve,
-        height: floatingPill ? 52 : 50,
-        margin: floatingPill
-            ? const EdgeInsets.fromLTRB(16, 4, 16, 12)
-            : EdgeInsets.zero,
-        decoration: BoxDecoration(
-          color: floatingPill
-              ? (isDark ? cs.surfaceContainerHigh : cs.surface)
-                  .withValues(alpha: 0.96)
-              : cs.surfaceContainerLow.withValues(alpha: .96),
-          borderRadius: floatingPill ? AppRadii.brPill : BorderRadius.zero,
-          border: floatingPill
-              ? Border.all(color: cs.outlineVariant.withValues(alpha: .45))
-              : Border(
-                  top: BorderSide(
-                    color: cs.outlineVariant.withValues(alpha: .4),
-                  ),
-                ),
-          boxShadow: floatingPill
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.10),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ]
-              : null,
-        ),
-        padding: EdgeInsets.symmetric(horizontal: floatingPill ? 12 : 10),
-        child: Row(
-          children: [
-            Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: items,
-              ),
-            ),
-            if (!phone) ...[
-              PopupMenuButton<String>(
-                key: const ValueKey('editor-text-tools'),
-                tooltip: lib.t('Text & editing tools', 'Инструменты текста'),
-                icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
-                onSelected: (v) async {
-                  switch (v) {
-                    case 'copy_rich':
-                      await copyRichSelection();
-                    case 'paste_plain':
-                      await pasteWithMode('plain');
-                    case 'paste_original':
-                      await pasteWithMode('original');
-                    case 'paste_match':
-                      await pasteWithMode('match');
-                    case 'emoji':
-                      await insertEmoji();
-                    case 'spell':
-                      await runSpellcheckDialog();
-                    case 'dictionary':
-                      await showCustomDictionaryDialog(context, lib);
-                    case 'dictation':
-                      await triggerDictation();
-                    case 'translate':
-                      await translateSelection();
-                    case 'toggle_typo':
-                      await lib.preference(
-                        'typographicReplacements',
-                        (!lib.typographicReplacements).toString(),
-                      );
-                    case 'toggle_autocorrect':
-                      await lib.preference(
-                        'autoCorrect',
-                        (!lib.autoCorrect).toString(),
-                      );
-                    case 'text_to_check':
-                      convertTextToChecklist();
-                    case 'check_all':
-                      setAllChecklists(true);
-                    case 'uncheck_all':
-                      setAllChecklists(false);
-                    case 'toggle_autosort_checks':
-                      await lib.preference(
-                        'autoSortChecklists',
-                        (!lib.autoSortChecklists).toString(),
-                      );
-                    case 'text_to_table':
-                      convertTextToTable();
-                    case 'insert_link':
-                      await insertOrEditLink();
-                    case 'paste_image':
-                      await pasteClipboardAttachment();
-                  }
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'insert_link',
-                    child: Text(
-                      lib.t('Add / Edit Link', 'Ссылка'),
-                    ),
-                  ),
-                  if (Platform.isWindows)
-                    PopupMenuItem(
-                      value: 'paste_image',
-                      child: Text(
-                        lib.t(
-                          'Paste file or image',
-                          'Вставить файл или изображение',
-                        ),
-                      ),
-                    ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem(
-                    value: 'copy_rich',
-                    child: Text(
-                      lib.t(
-                        'Copy with formatting',
-                        'Копировать с форматированием',
-                      ),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'paste_plain',
-                    child: Text(
-                      lib.t(
-                        'Paste without formatting',
-                        'Вставить без форматирования',
-                      ),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'paste_original',
-                    child: Text(
-                      lib.t(
-                        'Paste with original formatting',
-                        'Вставить с исходным форматированием',
-                      ),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'paste_match',
-                    child: Text(
-                      lib.t(
-                        'Paste and match style',
-                        'Вставить с текущим стилем',
-                      ),
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem(
-                    value: 'emoji',
-                    child: Text(
-                      lib.t('Emoji & symbols…', 'Эмодзи и спецсимволы…'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'spell',
-                    child: Text(
-                      lib.t('Check spelling…', 'Проверить орфографию…'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'dictionary',
-                    child: Text(
-                      lib.t(
-                        'Custom dictionary…',
-                        'Пользовательский словарь…',
-                      ),
-                    ),
-                  ),
-                  if (Platform.isWindows)
-                    PopupMenuItem(
-                      value: 'dictation',
-                      child: Text(
-                        lib.t(
-                          'Windows Dictation',
-                          'Диктовка Windows',
-                        ),
-                      ),
-                    ),
-                  PopupMenuItem(
-                    value: 'translate',
-                    child: Text(
-                      lib.t(
-                        'Translate selection…',
-                        'Перевести выделенный текст…',
-                      ),
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  CheckedPopupMenuItem(
-                    value: 'toggle_typo',
-                    checked: lib.typographicReplacements,
-                    child: Text(
-                      lib.t(
-                        'Typographic auto-replace',
-                        'Типографские автозамены',
-                      ),
-                    ),
-                  ),
-                  CheckedPopupMenuItem(
-                    value: 'toggle_autocorrect',
-                    checked: lib.autoCorrect,
-                    child: Text(
-                      lib.t('Auto-correction', 'Автокоррекция'),
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem(
-                    value: 'text_to_check',
-                    child: Text(
-                      lib.t(
-                        'Convert text to checklist',
-                        'Преобразовать текст в чек-лист',
-                      ),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'text_to_table',
-                    child: Text(
-                      lib.t(
-                        'Convert text to table',
-                        'Преобразовать текст в таблицу',
-                      ),
-                    ),
-                  ),
-                  if (note.blocks.any((b) => b['type'] == 'check')) ...[
-                    PopupMenuItem(
-                      value: 'check_all',
-                      child: Text(
-                        lib.t('Check all tasks', 'Отметить все задачи'),
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'uncheck_all',
-                      child: Text(
-                        lib.t('Uncheck all tasks', 'Снять все отметки'),
-                      ),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: 'toggle_autosort_checks',
-                      checked: lib.autoSortChecklists,
-                      child: Text(
-                        lib.t(
-                          'Auto-sort completed tasks',
-                          'Автосортировка выполненных задач',
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ],
+      PopupMenuItem(
+        value: 'uncheck_all',
+        child: Text(lib.t('Uncheck all tasks', 'Снять все отметки')),
+      ),
+      CheckedPopupMenuItem(
+        value: 'toggle_autosort_checks',
+        checked: lib.autoSortChecklists,
+        child: Text(
+          lib.t(
+            'Auto-sort completed tasks',
+            'Автосортировка выполненных задач',
+          ),
         ),
       ),
-    );
-  }
+    ],
+  ];
 
   void _toggleFormattingPanelPreservingFocus() {
     final savedId = activeId;
@@ -5646,6 +5771,15 @@ class NoteEditorState extends State<NoteEditor> {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < 700;
     final sections = SectionTree.compute(note.blocks);
+    _outlineHeadings =
+        _outlineAvailable && widget.onActiveSectionChanged != null
+        ? [
+            for (final section in LinkUtils.sectionsOf(note))
+              if (!sections.hiddenIds.contains(section.blockId))
+                section.blockId,
+          ]
+        : const [];
+    _scheduleOutlineUpdate();
     final hits = _findHits;
     _renderFindHits = {};
     for (final hit in hits) {
@@ -5657,307 +5791,226 @@ class NoteEditorState extends State<NoteEditor> {
     final hiddenIds = hits.isEmpty ? sections.hiddenIds : const <String>{};
     return CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
-      child: Column(
-        children: [
-          if (_findOpen && _canFind)
-            NoteFindBar(
-              russian: lib.ru,
-              count: hits.length,
-              index: findIndex,
-              onQuery: (value) {
-                setState(() { _findQuery = value; _findIndex = 0; });
-                _showFindHit();
-              },
-              onStep: (step) {
-                if (hits.isEmpty) return;
-                setState(() => _findIndex = (findIndex + step) % hits.length);
-                _showFindHit();
-              },
-              onReplace: _replaceFindHit,
-              onClose: _toggleFind,
-            ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+      child: LayoutBuilder(
+        builder: (context, size) {
+          _scheduleOutlineUpdate();
+          // The shell already accounts for system bars and the IME. Limit
+          // secondary panels using the actual remaining editor height.
+          final panelHeight = (size.maxHeight * .56).clamp(0.0, 340.0);
+          return Column(
             children: [
-              if (_canFind)
-                IconButton(
-                  tooltip: lib.t('Find in note', 'Найти в заметке'),
-                  onPressed: _toggleFind,
-                  icon: const Icon(Icons.search),
-                ),
-              if (_linkSuggestions.isNotEmpty)
-                Expanded(
+              if (!phone) editingToolbar(phone: false),
+              if (_findOpen && _canFind)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: panelHeight),
                   child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Row(
-                      children: [
-                        for (final target in _linkSuggestions)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ActionChip(
-                              key: ValueKey(
-                                'link-suggest-${target.noteId}${target.sectionBlockId != null ? '-${target.sectionBlockId}' : ''}',
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              avatar: Icon(
-                                target.sectionBlockId != null
-                                    ? Icons.tag
-                                    : Icons.description_outlined,
-                                size: 14,
-                                color: cs.primary,
-                              ),
-                              label: Text(
-                                target.displayLabel,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onPressed: () => acceptLinkTarget(target),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                )
-              else if (_tagSuggestions.isNotEmpty)
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Row(
-                      children: [
-                        for (final tag in _tagSuggestions)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: TagPill(
-                              key: ValueKey('inline-tag-suggest-$tag'),
-                              tag: tag,
-                              fontSize: 12,
-                              onTap: () => _acceptInlineTag(tag),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                )
-              else if (_predictiveSuggestions.isNotEmpty)
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Row(
-                      children: [
-                        for (final word in _predictiveSuggestions)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ActionChip(
-                              visualDensity: VisualDensity.compact,
-                              label: Text(
-                                word,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              onPressed: () => _acceptPrediction(word),
-                            ),
-                          ),
-                      ],
+                    child: NoteFindBar(
+                      russian: lib.ru,
+                      count: hits.length,
+                      index: findIndex,
+                      onQuery: (value) {
+                        setState(() {
+                          _findQuery = value;
+                          _findIndex = 0;
+                        });
+                        _showFindHit();
+                      },
+                      onStep: (step) {
+                        if (hits.isEmpty) return;
+                        setState(
+                          () => _findIndex = (findIndex + step) % hits.length,
+                        );
+                        _showFindHit();
+                      },
+                      onReplace: _replaceFindHit,
+                      onClose: _toggleFind,
                     ),
                   ),
                 ),
-              if (_continuousEligible)
-                IconButton(
-                  key: const ValueKey('continuous-document-mode'),
-                  tooltip: lib.t('Continuous text editor', 'Сплошной редактор текста'),
-                  onPressed: _openContinuousEditor,
-                  icon: const Icon(Icons.notes),
-                ),
-              IconButton(
-                tooltip: lib.t('Undo', 'Отменить'),
-                onPressed: _history.length > 1 ? undo : null,
-                icon: const Icon(Icons.undo, size: 21),
-              ),
-              IconButton(
-                tooltip: lib.t('Redo', 'Повторить'),
-                onPressed: _future.isNotEmpty ? redo : null,
-                icon: const Icon(Icons.redo, size: 21),
-              ),
-              const SizedBox(width: 14),
-            ],
-          ),
-          Expanded(
-            child: Builder(
-              builder: (context) {
-                final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-                if (bottomInset != _lastBottomInset) {
-                  final grew = bottomInset > _lastBottomInset;
-                  _lastBottomInset = bottomInset;
-                  if (grew) _ensureActiveBlockVisible();
-                }
-                final scrollView = SingleChildScrollView(
-                  controller: _scrollController,
-                  physics: AppMotion.scrollPhysics(context),
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.manual,
-                  padding: EdgeInsets.fromLTRB(
-                    phone ? 22 : 38,
-                    4,
-                    phone ? 22 : 38,
-                    48,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Tooltip(
-                          message: lib.t(
-                            showCreatedDate
-                                ? 'Showing created date (click for edited)'
-                                : 'Showing edited date (click for created)',
-                            showCreatedDate
-                                ? 'Дата создания (нажмите для даты изменения)'
-                                : 'Дата изменения (нажмите для даты создания)',
+              if (_linkSuggestions.isNotEmpty ||
+                  _tagSuggestions.isNotEmpty ||
+                  _predictiveSuggestions.isNotEmpty)
+                Row(
+                  children: [
+                    if (_linkSuggestions.isNotEmpty)
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.only(left: 16),
+                          child: Row(
+                            children: [
+                              for (final target in _linkSuggestions)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ActionChip(
+                                    key: ValueKey(
+                                      'link-suggest-${target.noteId}${target.sectionBlockId != null ? '-${target.sectionBlockId}' : ''}',
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    avatar: Icon(
+                                      target.sectionBlockId != null
+                                          ? Icons.tag
+                                          : Icons.description_outlined,
+                                      size: 14,
+                                      color: cs.primary,
+                                    ),
+                                    label: Text(
+                                      target.displayLabel,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    onPressed: () => acceptLinkTarget(target),
+                                  ),
+                                ),
+                            ],
                           ),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: () => setState(
-                              () => showCreatedDate = !showCreatedDate,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 2,
-                              ),
-                              child: Text(
-                                showCreatedDate
-                                    ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
-                                    : _date(note.updated),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: cs.onSurfaceVariant,
+                        ),
+                      )
+                    else if (_tagSuggestions.isNotEmpty)
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.only(left: 16),
+                          child: Row(
+                            children: [
+                              for (final tag in _tagSuggestions)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: TagPill(
+                                    key: ValueKey('inline-tag-suggest-$tag'),
+                                    tag: tag,
+                                    fontSize: 12,
+                                    onTap: () => _acceptInlineTag(tag),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else if (_predictiveSuggestions.isNotEmpty)
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.only(left: 16),
+                          child: Row(
+                            children: [
+                              for (final word in _predictiveSuggestions)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ActionChip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      word,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    onPressed: () => _acceptPrediction(word),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              Expanded(
+                child: Builder(
+                  builder: (context) {
+                    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+                    if (bottomInset != _lastBottomInset) {
+                      final grew = bottomInset > _lastBottomInset;
+                      _lastBottomInset = bottomInset;
+                      if (grew) _ensureActiveBlockVisible();
+                    }
+                    final gutter = phone ? 24.0 : 32.0;
+                    final trailing = phone ? 18.0 : 32.0;
+                    Widget inDocumentColumn(Widget child) => Padding(
+                      padding: EdgeInsets.only(left: gutter, right: trailing),
+                      child: child,
+                    );
+                    final scrollView = SingleChildScrollView(
+                      controller: _scrollController,
+                      physics: AppMotion.scrollPhysics(context),
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.manual,
+                      padding: EdgeInsets.only(top: phone ? 8 : 20, bottom: 48),
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: 820 + gutter + trailing,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              inDocumentColumn(
+                                ColoredBox(
+                                  color: findHit?.block == -1
+                                      ? cs.tertiaryContainer
+                                      : Colors.transparent,
+                                  child: TextField(
+                                    key: _titleKey,
+                                    controller: title,
+                                    focusNode: titleFocus,
+                                    onTap: () => _preferredCaretX = -1,
+                                    autofocus: note.title.isEmpty && !_findOpen,
+                                    maxLines: null,
+                                    textInputAction: TextInputAction.next,
+                                    onSubmitted: (_) => focusFirstBlock(
+                                      atStart: true,
+                                      insertBeforeSpecial: true,
+                                    ),
+                                    selectionControls: Platform.isAndroid
+                                        ? null
+                                        : CupertinoTextSelectionControls(),
+                                    onChanged: handleTitleEnterFromInput,
+                                    style: _titleTextStyle().copyWith(
+                                      color: cs.onSurface,
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: lib.t('Title', 'Название'),
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      isCollapsed: true,
+                                      contentPadding: EdgeInsets.zero,
+                                      hintStyle: TextStyle(
+                                        color: cs.onSurfaceVariant.withValues(
+                                          alpha: .5,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      ColoredBox(
-                        color: findHit?.block == -1 ? cs.tertiaryContainer : Colors.transparent,
-                        child: TextField(
-                        key: _titleKey,
-                        controller: title,
-                        focusNode: titleFocus,
-                        onTap: () => _preferredCaretX = -1,
-                        autofocus: note.title.isEmpty && !_findOpen,
-                        maxLines: null,
-                        textInputAction: TextInputAction.next,
-                        onSubmitted: (_) => focusFirstBlock(
-                          atStart: true,
-                          insertBeforeSpecial: true,
-                        ),
-                        selectionControls: Platform.isAndroid
-                            ? null
-                            : CupertinoTextSelectionControls(),
-                        onChanged: handleTitleEnterFromInput,
-                    style: TextStyle(
-                      fontSize: phone ? 30 : 28,
-                      fontWeight: FontWeight.w700,
-                      height: 1.2,
-                      letterSpacing: -.5,
-                      color: cs.onSurface,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: lib.t('Title', 'Название'),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      isCollapsed: true,
-                      contentPadding: EdgeInsets.zero,
-                      hintStyle: TextStyle(
-                        color: cs.onSurfaceVariant.withValues(alpha: .5),
-                      ),
-                    ),
-                  ),
-                  ),
-                  SizedBox(height: phone ? 12 : 16),
-                  for (int bi = 0; bi < note.blocks.length; bi++)
-                    if (!hiddenIds.contains(note.blocks[bi]['id']))
-                      () {
-                        final b = note.blocks[bi];
-                        final nextVisible = note.blocks
-                            .skip(bi + 1)
-                            .where((x) => !hiddenIds.contains(x['id']))
-                            .firstOrNull;
-                        final isListOrCheck =
-                            b['type'] == 'check' || b['list'] != null;
-                        final nextIsListOrCheck = nextVisible != null &&
-                            (nextVisible['type'] == 'check' ||
-                                nextVisible['list'] != null);
-                        final isDivider = b['type'] == 'divider';
-                        final nextIsDivider = nextVisible?['type'] == 'divider';
-                        final isPlainPara =
-                            b['type'] == 'text' &&
-                            b['list'] == null &&
-                            b['quote'] != true &&
-                            !SectionTree.isCollapsible(b);
-                        final nextIsPlainPara =
-                            nextVisible != null &&
-                            nextVisible['type'] == 'text' &&
-                            nextVisible['list'] == null &&
-                            nextVisible['quote'] != true &&
-                            !SectionTree.isCollapsible(nextVisible);
-                        final compactMobile = Platform.isAndroid || phone;
-                        final double bottomGap = isDivider || nextIsDivider
-                            ? 3.0
-                            : isListOrCheck
-                            ? (nextIsListOrCheck ? 1.0 : 6.0)
-                            : (isPlainPara && nextIsPlainPara)
-                            ? (compactMobile ? 4.0 : 6.0)
-                            : (compactMobile ? 6.0 : 8.0);
-                        final isCollapsible = SectionTree.isCollapsible(b);
-                        final isCollapsed = b['collapsed'] == true;
-                        final alwaysShowChevron = Platform.isAndroid || phone;
-                        final showChevron =
-                            isCollapsible &&
-                            (alwaysShowChevron ||
-                                _hoveredHeadingId == b['id'] ||
-                                isCollapsed);
-
-                        Widget rowBody = Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (isCollapsible)
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 140),
-                                curve: Curves.easeOutCubic,
-                                width: showChevron
-                                    ? (alwaysShowChevron ? 28 : 24)
-                                    : 0,
-                                clipBehavior: Clip.hardEdge,
-                                decoration: const BoxDecoration(),
-                                child: AnimatedOpacity(
-                                  duration: const Duration(milliseconds: 120),
-                                  opacity: showChevron ? 1 : 0,
-                                  child: Padding(
-                                    padding: EdgeInsets.only(
-                                      top: alwaysShowChevron ? 4 : 5,
-                                      right: 2,
+                              const SizedBox(height: 7),
+                              inDocumentColumn(
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Tooltip(
+                                    message: lib.t(
+                                      showCreatedDate
+                                          ? 'Showing created date (click for edited)'
+                                          : 'Showing edited date (click for created)',
+                                      showCreatedDate
+                                          ? 'Дата создания (нажмите для даты изменения)'
+                                          : 'Дата изменения (нажмите для даты создания)',
                                     ),
                                     child: InkWell(
-                                      key: ValueKey('collapse-${b['id']}'),
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: () => toggleCollapse(b),
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => setState(
+                                        () =>
+                                            showCreatedDate = !showCreatedDate,
+                                      ),
                                       child: Padding(
-                                        padding: EdgeInsets.all(
-                                          alwaysShowChevron ? 3 : 2,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 0,
+                                          vertical: 2,
                                         ),
-                                        child: AnimatedRotation(
-                                          turns: isCollapsed ? -0.25 : 0,
-                                          duration: const Duration(
-                                            milliseconds: 160,
-                                          ),
-                                          curve: Curves.easeOutCubic,
-                                          child: Icon(
-                                            Icons.expand_more_rounded,
-                                            size: alwaysShowChevron ? 20 : 18,
+                                        child: Text(
+                                          showCreatedDate
+                                              ? '${lib.t('Created', 'Создано')}: ${_date(note.created)}'
+                                              : _date(note.updated),
+                                          style: TextStyle(
+                                            fontSize: phone ? 13 : 14,
                                             color: cs.onSurfaceVariant,
                                           ),
                                         ),
@@ -5966,124 +6019,238 @@ class NoteEditorState extends State<NoteEditor> {
                                   ),
                                 ),
                               ),
-                            Expanded(child: block(b)),
-                          ],
-                        );
-
-                        if (isCollapsible) {
-                          rowBody = MouseRegion(
-                            key: ValueKey('heading-hover-${b['id']}'),
-                            onEnter: (_) {
-                              if (_hoveredHeadingId != b['id']) {
-                                setState(
-                                  () => _hoveredHeadingId = b['id'] as String,
-                                );
-                              }
-                            },
-                            onExit: (_) {
-                              if (_hoveredHeadingId == b['id']) {
-                                setState(() => _hoveredHeadingId = null);
-                              }
-                            },
-                            child: rowBody,
-                          );
-                        }
-
-                        return Padding(
-                          key: ValueKey(b['id']),
-                          padding: EdgeInsets.only(
-                            bottom: bottomGap,
-                            left: (b['indent'] as int? ?? 0) * 20.0,
+                              SizedBox(height: phone ? 20 : 26),
+                              for (int bi = 0; bi < note.blocks.length; bi++)
+                                if (!hiddenIds.contains(note.blocks[bi]['id']))
+                                  () {
+                                    final b = note.blocks[bi];
+                                    final nextVisible = note.blocks
+                                        .skip(bi + 1)
+                                        .where(
+                                          (x) => !hiddenIds.contains(x['id']),
+                                        )
+                                        .firstOrNull;
+                                    final isListOrCheck =
+                                        b['type'] == 'check' ||
+                                        b['list'] != null;
+                                    final nextIsListOrCheck =
+                                        nextVisible != null &&
+                                        (nextVisible['type'] == 'check' ||
+                                            nextVisible['list'] != null);
+                                    final isDivider = b['type'] == 'divider';
+                                    final nextIsDivider =
+                                        nextVisible?['type'] == 'divider';
+                                    final isPlainPara =
+                                        b['type'] == 'text' &&
+                                        b['list'] == null &&
+                                        b['quote'] != true &&
+                                        !SectionTree.isCollapsible(b);
+                                    final nextIsPlainPara =
+                                        nextVisible != null &&
+                                        nextVisible['type'] == 'text' &&
+                                        nextVisible['list'] == null &&
+                                        nextVisible['quote'] != true &&
+                                        !SectionTree.isCollapsible(nextVisible);
+                                    final compactMobile =
+                                        Platform.isAndroid || phone;
+                                    final double bottomGap =
+                                        isDivider || nextIsDivider
+                                        ? 3.0
+                                        : isListOrCheck
+                                        ? (nextIsListOrCheck ? 5.0 : 13.0)
+                                        : (isPlainPara && nextIsPlainPara)
+                                        ? (compactMobile ? 7.0 : 10.0)
+                                        : (compactMobile ? 10.0 : 14.0);
+                                    final indent =
+                                        (b['indent'] as int? ?? 0) * 20.0;
+                                    final body = Padding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        gutter + indent,
+                                        0,
+                                        trailing,
+                                        bottomGap,
+                                      ),
+                                      child: block(b),
+                                    );
+                                    return KeyedSubtree(
+                                      key: ValueKey(b['id']),
+                                      child: SectionTree.isCollapsible(b)
+                                          ? _headingWithChevron(
+                                              b,
+                                              body,
+                                              gutter,
+                                              indent,
+                                              phone,
+                                            )
+                                          : body,
+                                    );
+                                  }(),
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  final last = note.blocks.lastOrNull;
+                                  if (last == null ||
+                                      last['type'] != 'text' ||
+                                      hiddenIds.contains(last['id'])) {
+                                    add('text');
+                                  } else {
+                                    focus(last['id']).requestFocus();
+                                  }
+                                },
+                                child: const SizedBox(height: 70),
+                              ),
+                              if (widget.showInlineTags)
+                                inDocumentColumn(_buildTagsEditor(cs)),
+                            ],
                           ),
-                          child: rowBody,
-                        );
-                      }(),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      final last = note.blocks.lastOrNull;
-                      if (last == null ||
-                          last['type'] != 'text' ||
-                          hiddenIds.contains(last['id'])) {
-                        add('text');
-                      } else {
-                        focus(last['id']).requestFocus();
-                      }
-                    },
-                    child: const SizedBox(height: 70),
-                  ),
-                  _buildTagsEditor(cs),
-                ],
-              ),
-            );
-                 return Listener(
-                  onPointerDown: _selectionPointerDown,
-                  onPointerMove: _selectionPointerMove,
-                  onPointerUp: _endSelectionPointer,
-                  onPointerCancel: _endSelectionPointer,
-                  child: scrollView,
-                );
-              },
-            ),
-          ),
-          if (_rangePick != null ||
-              (_rangeAnchor != null &&
-                  Theme.of(context).platform == TargetPlatform.android))
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  if (_rangePick != null)
-                    Expanded(
-                      child: Text(lib.t(
-                        'Scroll and tap the end of the selection.',
-                        'Прокрутите и коснитесь конца выделения.',
-                      )),
-                    )
-                  else ...[
-                    const Spacer(),
-                    TextButton.icon(
-                      onPressed: _copyBlockRange,
-                      icon: const Icon(AppIcons.copy, size: 18),
-                      label: Text(lib.t('Copy selection', 'Скопировать выделенное')),
-                    ),
-                    TextButton(
-                      onPressed: _cutBlockRange,
-                      child: Text(lib.t('Cut', 'Вырезать')),
-                    ),
-                  ],
-                  IconButton(
-                    tooltip: lib.t('Clear selection', 'Снять выделение'),
-                    onPressed: _clearBlockRange,
-                    icon: const Icon(AppIcons.close),
-                  ),
-                ],
-              ),
-            ),
-          editingToolbar(phone: phone),
-          AnimatedSize(
-            duration: AppMotion.duration(context, const Duration(milliseconds: 250)),
-            curve: AppMotion.iosCurve,
-            alignment: Alignment.bottomCenter,
-            child: AnimatedSwitcher(
-              duration: AppMotion.duration(context, AppMotion.normal),
-              switchInCurve: AppMotion.iosCurve,
-              switchOutCurve: AppMotion.iosExitCurve,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.14),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
+                        ),
+                      ),
+                    );
+                    return Listener(
+                      key: _documentViewportKey,
+                      onPointerDown: _selectionPointerDown,
+                      onPointerMove: _selectionPointerMove,
+                      onPointerUp: _endSelectionPointer,
+                      onPointerCancel: _endSelectionPointer,
+                      child: NotificationListener<Notification>(
+                        onNotification: _onDocumentScrollNotification,
+                        child: scrollView,
+                      ),
+                    );
+                  },
                 ),
               ),
-              child: showFormatting
-                  ? formatPanel()
-                  : const SizedBox.shrink(key: ValueKey('format-panel-hidden')),
+              if (_rangePick != null ||
+                  (_rangeAnchor != null &&
+                      Theme.of(context).platform == TargetPlatform.android))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    children: [
+                      if (_rangePick != null)
+                        Expanded(
+                          child: Text(
+                            lib.t(
+                              'Scroll and tap the end of the selection.',
+                              'Прокрутите и коснитесь конца выделения.',
+                            ),
+                          ),
+                        )
+                      else ...[
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: _copyBlockRange,
+                          icon: const Icon(AppIcons.copy, size: 18),
+                          label: Text(
+                            lib.t('Copy selection', 'Скопировать выделенное'),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _cutBlockRange,
+                          child: Text(lib.t('Cut', 'Вырезать')),
+                        ),
+                      ],
+                      IconButton(
+                        tooltip: lib.t('Clear selection', 'Снять выделение'),
+                        onPressed: _clearBlockRange,
+                        icon: const Icon(AppIcons.close),
+                      ),
+                    ],
+                  ),
+                ),
+              if (phone)
+                SafeArea(top: false, child: editingToolbar(phone: true)),
+              AnimatedSize(
+                duration: AppMotion.duration(
+                  context,
+                  const Duration(milliseconds: 250),
+                ),
+                curve: AppMotion.iosCurve,
+                alignment: Alignment.bottomCenter,
+                child: AnimatedSwitcher(
+                  duration: AppMotion.duration(context, AppMotion.normal),
+                  switchInCurve: AppMotion.iosCurve,
+                  switchOutCurve: AppMotion.iosExitCurve,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.14),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: showFormatting
+                      ? ConstrainedBox(
+                          key: const ValueKey('focus-format-container'),
+                          constraints: BoxConstraints(maxHeight: panelHeight),
+                          child: SingleChildScrollView(child: formatPanel()),
+                        )
+                      : const SizedBox.shrink(
+                          key: ValueKey('format-panel-hidden'),
+                        ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// Keep the disclosure control inside the row's hit area but out of the
+  /// document text column, so revealing it never reflows a heading.
+  Widget _headingWithChevron(
+    Map<String, dynamic> block,
+    Widget body,
+    double gutter,
+    double indent,
+    bool phone,
+  ) {
+    final id = block['id'] as String;
+    final collapsed = block['collapsed'] == true;
+    final touch = phone || Theme.of(context).platform == TargetPlatform.android;
+    final show = touch || collapsed || _hoveredHeadingId == id;
+    final foreground = Theme.of(context).colorScheme.onSurfaceVariant;
+    return MouseRegion(
+      key: ValueKey('heading-hover-$id'),
+      onEnter: (_) => setState(() => _hoveredHeadingId = id),
+      onExit: (_) {
+        if (_hoveredHeadingId == id) {
+          setState(() => _hoveredHeadingId = null);
+        }
+      },
+      child: Stack(
+        children: [
+          body,
+          if (show)
+            Positioned(
+              left: indent,
+              width: gutter,
+              top: 0,
+              height: SectionTree.levelOf(block) == 1 ? 36 : 32,
+              child: Tooltip(
+                message: collapsed
+                    ? lib.t('Expand section', 'Развернуть раздел')
+                    : lib.t('Collapse section', 'Свернуть раздел'),
+                child: InkWell(
+                  key: ValueKey('collapse-$id'),
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: () => toggleCollapse(block),
+                  child: AnimatedRotation(
+                    turns: collapsed ? -.25 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: touch ? 20 : 18,
+                      color: foreground,
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -6097,6 +6264,16 @@ class NoteEditorState extends State<NoteEditor> {
       if (seen.add(raw.toLowerCase())) out.add(raw);
     }
     return out;
+  }
+
+  /// Inspector actions use the editor history just like inline tag edits.
+  void addTag(String raw) {
+    if (_canFind) _commitTagInput(raw);
+  }
+
+  void removeTag(String tag) {
+    final normalized = TagUtils.normalize(tag);
+    if (_canFind && normalized.isNotEmpty) _removeTag(normalized);
   }
 
   void _commitTagInput(String raw) {
@@ -6603,28 +6780,23 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
               ),
             if (b['type'] == 'check')
-              AppMotion.useMobileMotion(context)
-                  ? AnimatedCheckCircle(
-                      checked: b['done'] == true,
-                      onChanged: (v) => toggleCheckItem(b, v),
-                    )
-                  : SizedBox(
-                      height: 24,
-                      width: 28,
-                      child: Center(
-                        child: Transform.scale(
-                          scale: 0.9,
-                          child: Checkbox(
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            visualDensity: VisualDensity.compact,
-                            shape: const CircleBorder(),
-                            value: b['done'] ?? false,
-                            onChanged: (v) => toggleCheckItem(b, v),
-                          ),
-                        ),
-                      ),
-                    ),
+              SizedBox(
+                width: 28,
+                height: 25,
+                child: Checkbox(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                  side: BorderSide(color: cs.onSurfaceVariant, width: 1.35),
+                  activeColor: cs.primary,
+                  checkColor: cs.onPrimary,
+                  value: b['done'] ?? false,
+                  onChanged: (v) {
+                    AppMotion.hapticSelection();
+                    toggleCheckItem(b, v);
+                  },
+                ),
+              ),
             Expanded(child: field),
             if (hasSelection)
               Draggable<_TextSnippetDrag>(
@@ -6671,14 +6843,14 @@ class NoteEditorState extends State<NoteEditor> {
 
         if (isQuote) {
           final isDark = Theme.of(context).brightness == Brightness.dark;
+          final amber = FolioTheme.resolveAccent('amber');
+          final mango = isDark ? amber.darkPrimary : amber.lightPrimary;
           contentRow = Container(
             key: ValueKey('quote-${b['id']}'),
             padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
             decoration: BoxDecoration(
-              color: cs.primary.withValues(alpha: isDark ? .14 : .09),
-              border: Border(
-                left: BorderSide(color: cs.primary, width: 4),
-              ),
+              color: mango.withValues(alpha: isDark ? .14 : .09),
+              border: Border(left: BorderSide(color: mango, width: 4)),
               borderRadius: const BorderRadius.horizontal(
                 right: Radius.circular(8),
               ),
