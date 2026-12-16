@@ -4,6 +4,7 @@ import 'package:folio/platform.dart';
 import 'package:folio/ui/icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/editor.dart';
 import 'package:folio/library.dart';
@@ -51,6 +52,7 @@ class _Fixture extends Library {
   Future<void> preference(String key, String value) async {
     if (key == 'showFolders') showFolders = value == 'true';
     if (key == 'tagMatchMode') tagMatchMode = value;
+    if (key == 'compactNoteList') compactNoteList = value == 'true';
     notifyListeners();
   }
 }
@@ -79,6 +81,194 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  ScrollController documentScroll(WidgetTester tester) {
+    final scroll = find
+        .descendant(
+          of: find.byType(NoteEditor),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is SingleChildScrollView &&
+                w.scrollDirection == Axis.vertical &&
+                w.controller != null,
+          ),
+        )
+        .first;
+    return tester.widget<SingleChildScrollView>(scroll).controller!;
+  }
+
+  testWidgets('Concentration preserves the editor, scroll and prior panels', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1280, 800));
+    lib.notes.single.blocks.addAll(
+      List.generate(
+        40,
+        (i) => {
+          'id': 'para-$i',
+          'type': 'text',
+          'text': 'Параграф $i для проверки прокрутки.',
+          'marks': <dynamic>[],
+        },
+      ),
+    );
+    lib.changed(lib.notes.single);
+    await tester.pumpAndSettle();
+    final toggle = _k('workspace-focus-mode');
+    expect(tester.widget<IconButton>(toggle).onPressed, isNull);
+    await _tap(tester, _k('swipe-sample'));
+    final scroll = documentScroll(tester);
+    scroll.jumpTo(240);
+    await tester.pumpAndSettle();
+    final original = tester.state<NoteEditorState>(find.byType(NoteEditor));
+    await _tap(tester, _k('focus-rail-collapse'));
+    expect(_k('focus-inspector'), findsOneWidget);
+    expect(_k('focus-library'), findsNothing);
+    await _tap(tester, toggle);
+    expect(find.text('Выйти из фокуса'), findsOneWidget);
+    expect(_k('focus-rail'), findsNothing);
+    expect(_k('focus-inspector'), findsNothing);
+    expect(_k('focus-export'), findsNothing);
+    expect(
+      tester.state<NoteEditorState>(find.byType(NoteEditor)),
+      same(original),
+    );
+    expect(scroll.offset, 240);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_k('focus-rail'), findsOneWidget);
+    expect(_k('focus-library'), findsNothing);
+    expect(_k('focus-inspector'), findsOneWidget);
+    expect(scroll.offset, 240);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(_k('focus-inspector'), findsNothing);
+    await _tap(tester, toggle);
+    expect(_k('focus-inspector'), findsOneWidget);
+  });
+
+  testWidgets('Tablet can hide its one sidebar and return to it', (
+    tester,
+  ) async {
+    await _open(tester, const Size(770, 720));
+    await _tap(tester, find.text('Работа').first);
+    await _tap(tester, _k('swipe-sample'));
+    final toggle = _k('workspace-focus-mode');
+    await _tap(tester, toggle);
+    expect(_k('swipe-sample'), findsNothing);
+    expect(find.byType(NoteEditor), findsOneWidget);
+    await _tap(tester, toggle);
+    expect(_k('swipe-sample'), findsOneWidget);
+  });
+
+  for (final (label, size) in [
+    ('desktop', const Size(1280, 800)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    testWidgets('Compact list retains preview and selection on $label', (
+      tester,
+    ) async {
+      final lib = await _open(tester, size);
+      if (label == 'phone') {
+        expect(_k('workspace-focus-mode'), findsNothing);
+        await _tap(tester, find.text('Работа').first);
+      }
+      final row = _k('swipe-sample');
+      final height = tester.getSize(row).height;
+      await _tap(tester, _k('list-more-menu'));
+      expect(
+        tester
+            .widget<CheckedPopupMenuItem>(_k('list-density-standard'))
+            .checked,
+        isTrue,
+      );
+      await _tap(tester, _k('list-density-compact'));
+      expect(lib.compactNoteList, isTrue);
+      expect(tester.getSize(row).height, lessThan(height));
+      expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+      expect(
+        find.descendant(of: row, matching: find.byType(Text)),
+        findsAtLeastNWidgets(3),
+      );
+      await _tap(tester, row);
+      expect(find.byType(NoteEditor), findsOneWidget);
+      if (label == 'phone') await _tap(tester, find.byTooltip('Заметки'));
+      await _tap(tester, _k('list-more-menu'));
+      expect(
+        tester.widget<CheckedPopupMenuItem>(_k('list-density-compact')).checked,
+        isTrue,
+      );
+      await _tap(tester, _k('list-density-standard'));
+      expect(lib.compactNoteList, isFalse);
+      expect(tester.getSize(row).height, height);
+    });
+  }
+
+  testWidgets(
+    'Outline marker tracks editor scroll and supports heading jumps',
+    (tester) async {
+      final lib = await _open(tester, const Size(1280, 720));
+      lib.notes.single.blocks.addAll([
+        ...List.generate(
+          32,
+          (i) => {
+            'id': 'between-$i',
+            'type': 'text',
+            'text': 'Первый раздел, абзац $i',
+            'marks': <dynamic>[],
+          },
+        ),
+        {
+          'id': 'second-heading',
+          'type': 'text',
+          'text': 'Второй',
+          'marks': [
+            {'a': 0, 'b': 6, 's': 'heading'},
+          ],
+        },
+        ...List.generate(
+          20,
+          (i) => {
+            'id': 'after-$i',
+            'type': 'text',
+            'text': 'Второй раздел, абзац $i',
+            'marks': <dynamic>[],
+          },
+        ),
+      ]);
+      lib.changed(lib.notes.single);
+      await tester.pumpAndSettle();
+      await _tap(tester, _k('swipe-sample'));
+      final first = _k('inspector-heading-heading');
+      final second = _k('inspector-heading-second-heading');
+      final marker = _k('inspector-active-section');
+      final scroll = documentScroll(tester);
+      final state = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      // Move the first heading into the reading line before asserting it.
+      // At the top, tall titles may leave the line above the first heading.
+      scroll.jumpTo(240);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: first, matching: marker), findsOneWidget);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: second, matching: marker), findsOneWidget);
+      expect(
+        tester.state<NoteEditorState>(find.byType(NoteEditor)),
+        same(state),
+      );
+      await _tap(tester, first);
+      expect(find.descendant(of: first, matching: marker), findsOneWidget);
+      lib.notes.single.locked = true;
+      lib.changed(lib.notes.single);
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
+      expect(find.text('Второй'), findsNothing);
+    },
+  );
+
   testWidgets('Desktop inspector mirrors the folders toggle in the title bar', (
     tester,
   ) async {

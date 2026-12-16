@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton;
-import 'package:flutter/rendering.dart' show RenderEditable;
+import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'editor/note_find.dart';
@@ -550,10 +550,15 @@ class MarkController extends TextEditingController {
       if (base?.decoration != null) base!.decoration!,
     ];
     bool isLink = detectedUrls.any((u) => u.start <= pos && pos < u.end);
+    bool bold = false;
     for (final m in marks.where((m) => m['a'] <= pos && pos < m['b'])) {
       final key = m['s'] as String;
       if (LinkUtils.isLinkStyle(key)) {
         isLink = true;
+        continue;
+      }
+      if (key == 'bold') {
+        bold = true;
         continue;
       }
       if (key == 'underline') decorations.add(TextDecoration.underline);
@@ -579,12 +584,11 @@ class MarkController extends TextEditingController {
         continue;
       }
       s = s.merge(switch (key) {
-        'bold' => const TextStyle(fontWeight: FontWeight.w700),
         'italic' => const TextStyle(fontStyle: FontStyle.italic),
         'underline' => const TextStyle(decoration: TextDecoration.underline),
         'strike' => const TextStyle(decoration: TextDecoration.lineThrough),
-        'title' => const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
-        'heading' => const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+        'title' => const TextStyle(fontSize: 28, fontWeight: FontWeight.w600),
+        'heading' => const TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
         'subheading' => const TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.w600,
@@ -593,6 +597,7 @@ class MarkController extends TextEditingController {
         _ => const TextStyle(),
       });
     }
+    if (bold) s = s.copyWith(fontWeight: FontWeight.w700);
     if (isLink) {
       s = s.copyWith(color: linkColor);
       if (!decorations.contains(TextDecoration.underline)) {
@@ -626,7 +631,12 @@ class NoteEditor extends StatefulWidget {
   final VoidCallback changed;
   final void Function(String noteId, {String? sectionBlockId})? onNavigateToNote;
   final ValueChanged<bool>? onFormattingChanged;
+
+  /// The currently visible section in document order, or null before it.
+  /// Only called after layout, and never with a protected note's headings.
+  final ValueChanged<String?>? onActiveSectionChanged;
   final String? highlightSectionBlockId;
+
   /// The desktop inspector may host tag controls outside the document.
   final bool showInlineTags;
   const NoteEditor({
@@ -636,6 +646,7 @@ class NoteEditor extends StatefulWidget {
     required this.changed,
     this.onNavigateToNote,
     this.onFormattingChanged,
+    this.onActiveSectionChanged,
     this.highlightSectionBlockId,
     this.showInlineTags = true,
   });
@@ -809,6 +820,17 @@ class NoteEditorState extends State<NoteEditor> {
   List<LinkTarget> _linkSuggestions = const [];
   String? _hoveredHeadingId;
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _documentViewportKey = GlobalKey();
+  List<String> _outlineHeadings = const [];
+  String? _reportedOutlineNote;
+  String? _reportedOutlineSection;
+  String? _outlineJumpId;
+  int _sectionJumpVersion = 0;
+  bool _jumpingToSection = false;
+  bool _outlineUpdateQueued = false;
+
+  bool get _outlineAvailable =>
+      !note.locked && !note.purged && note.deleted == null;
   double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
   ({String id, int offset})? _rangeAnchor;
@@ -875,6 +897,7 @@ class NoteEditorState extends State<NoteEditor> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_documentScrolled);
     titleFocus = FocusNode(
       debugLabel: 'note-title',
       onKeyEvent: (node, event) {
@@ -923,9 +946,107 @@ class NoteEditorState extends State<NoteEditor> {
     _history.add(document());
     if (widget.highlightSectionBlockId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        focusSection(widget.highlightSectionBlockId!);
+        final section = widget.highlightSectionBlockId;
+        if (mounted && section != null) focusSection(section);
       });
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant NoteEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.note, note) ||
+        (oldWidget.onActiveSectionChanged == null &&
+            widget.onActiveSectionChanged != null)) {
+      _reportedOutlineNote = null;
+      _outlineJumpId = null;
+      _jumpingToSection = false;
+      _sectionJumpVersion++;
+    }
+  }
+
+  void _documentScrolled() {
+    if (!_jumpingToSection) _outlineJumpId = null;
+    _scheduleOutlineUpdate();
+  }
+
+  bool _onDocumentScrollNotification(Notification notification) {
+    if (notification is ScrollMetricsNotification && notification.depth == 0) {
+      _scheduleOutlineUpdate();
+    } else if (notification is UserScrollNotification &&
+        notification.depth == 0 &&
+        notification.direction != ScrollDirection.idle) {
+      // Manual navigation takes priority over an outline-driven scroll.
+      _outlineJumpId = null;
+      _scheduleOutlineUpdate();
+    }
+    return false;
+  }
+
+  void _scheduleOutlineUpdate() {
+    if (widget.onActiveSectionChanged == null || _outlineUpdateQueued) return;
+    _outlineUpdateQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _outlineUpdateQueued = false;
+      if (!mounted) return;
+      final notify = widget.onActiveSectionChanged;
+      if (notify == null) return;
+      final section = _outlineAvailable ? _sectionInDocumentViewport() : null;
+      if (_reportedOutlineNote == note.id &&
+          _reportedOutlineSection == section) {
+        return;
+      }
+      _reportedOutlineNote = note.id;
+      _reportedOutlineSection = section;
+      notify(section);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  String? _sectionInDocumentViewport() {
+    if (_outlineHeadings.isEmpty || !_scrollController.hasClients) return null;
+    final viewport = _documentViewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox ||
+        !viewport.attached ||
+        !viewport.hasSize ||
+        viewport.size.height <= 0) {
+      return null;
+    }
+    final height = viewport.size.height;
+    double topOf(String id) {
+      final anchor = _blockKeys[id]?.currentContext?.findRenderObject();
+      if (anchor is! RenderBox || !anchor.attached || !anchor.hasSize) {
+        return double.infinity;
+      }
+      return anchor.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    }
+
+    // A clicked heading remains selected while visible in a short document,
+    // where it may be impossible to place it at the reading line.
+    final jump = _outlineJumpId;
+    if (jump != null && _outlineHeadings.contains(jump)) {
+      final top = topOf(jump);
+      if (top >= 0 && top < height) return jump;
+    }
+    final position = _scrollController.position;
+    final endReached =
+        position.hasContentDimensions &&
+        position.maxScrollExtent > 0 &&
+        position.extentAfter <= 1;
+    final line = endReached ? height - 1 : height * .25;
+    // The full document is already laid out; only inspect O(log n) heading
+    // positions per frame, never lay out or rebuild the editor on scroll.
+    var lo = 0;
+    var hi = _outlineHeadings.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (topOf(_outlineHeadings[mid]) <= line) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo > 0 ? _outlineHeadings[lo - 1] : null;
   }
 
   /// Gently scrolls the active block into view ONLY if it is clipped below the
@@ -1036,8 +1157,11 @@ class NoteEditorState extends State<NoteEditor> {
 
   /// Expands any collapsed ancestor section and focuses/scrolls to [blockId].
   void focusSection(String blockId) {
+    if (!_canFind) return;
+    final targetNote = note;
     final targetIdx = note.blocks.indexWhere((b) => b['id'] == blockId);
     if (targetIdx < 0) return;
+    final jumpVersion = ++_sectionJumpVersion;
     bool expanded = false;
     // Only expand ancestors of the requested heading, not unrelated sections.
     for (int i = targetIdx - 1; i >= 0; i--) {
@@ -1048,18 +1172,32 @@ class NoteEditorState extends State<NoteEditor> {
       }
     }
     if (expanded && mounted) setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final key = _blockKeys[blockId];
-      if (key?.currentContext != null) {
-        Scrollable.ensureVisible(
-          key!.currentContext!,
-          duration: const Duration(milliseconds: 220),
-          alignment: 0.2,
-        );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted ||
+          !identical(note, targetNote) ||
+          jumpVersion != _sectionJumpVersion ||
+          !_canFind) {
+        return;
       }
-      focus(blockId).requestFocus();
+      final anchor = _blockKeys[blockId]?.currentContext;
+      _outlineJumpId = _outlineHeadings.contains(blockId) ? blockId : null;
+      _jumpingToSection = anchor != null;
+      final scroll = anchor == null
+          ? null
+          : Scrollable.ensureVisible(
+              anchor,
+              duration: const Duration(milliseconds: 220),
+              alignment: .2,
+            );
+      // An offscreen EditableText revealing its caret can cancel the
+      // alignment animation. Request focus once the target is on screen.
+      if (scroll != null) await scroll;
+      if (!mounted || jumpVersion != _sectionJumpVersion) return;
+      _jumpingToSection = false;
+      if (_canFind) focus(blockId).requestFocus();
+      _scheduleOutlineUpdate();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   MarkController controller(Map<String, dynamic> block) {
@@ -2672,7 +2810,7 @@ class NoteEditorState extends State<NoteEditor> {
     final phone = MediaQuery.sizeOf(context).width < 700;
     return TextStyle(
       fontSize: phone ? 30 : 40,
-      fontWeight: FontWeight.w800,
+      fontWeight: FontWeight.w600,
       height: 1.18,
       letterSpacing: phone ? -.65 : -1,
     );
@@ -2690,7 +2828,7 @@ class NoteEditorState extends State<NoteEditor> {
     };
     return TextStyle(
       fontSize: fontSize,
-      fontWeight: lvl <= 2 ? FontWeight.w700 : FontWeight.normal,
+      fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.normal,
       fontStyle: isQuote ? FontStyle.italic : null,
       height: isListOrCheck
           ? 1.25
@@ -3941,7 +4079,6 @@ class NoteEditorState extends State<NoteEditor> {
         decoration: BoxDecoration(
           color: cs.surfaceContainerLow,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border.all(color: cs.outlineVariant.withValues(alpha: .4)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -3961,7 +4098,7 @@ class NoteEditorState extends State<NoteEditor> {
                 IconButton(
                   tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
                   onPressed: clearActiveFormatting,
-                  icon: const Icon(AppIcons.clearFormat, size: 19),
+                  icon: const Icon(AppIcons.clearFormat, size: 20),
                 ),
                 IconButton(
                   tooltip: lib.t('Close formatting', 'Закрыть форматирование'),
@@ -3969,7 +4106,7 @@ class NoteEditorState extends State<NoteEditor> {
                     AppMotion.hapticSelection();
                     setFormattingVisible(false);
                   },
-                  icon: const Icon(AppIcons.close),
+                  icon: const Icon(AppIcons.close, size: 20),
                   style: IconButton.styleFrom(
                     backgroundColor: cs.surfaceContainer,
                     shape: const CircleBorder(),
@@ -3981,7 +4118,10 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 1: Paragraph styles + Block quote + Divider
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+              physics: AppMotion.scrollPhysics(
+                context,
+                alwaysScrollable: false,
+              ),
               child: Row(
                 children: [
                   for (final option in [
@@ -4041,16 +4181,8 @@ class NoteEditorState extends State<NoteEditor> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 for (final pair in [
-                  (
-                    AppIcons.bold,
-                    'bold',
-                    lib.t('Bold', 'Жирный'),
-                  ),
-                  (
-                    AppIcons.italic,
-                    'italic',
-                    lib.t('Italic', 'Курсив'),
-                  ),
+                  (AppIcons.bold, 'bold', lib.t('Bold', 'Жирный')),
+                  (AppIcons.italic, 'italic', lib.t('Italic', 'Курсив')),
                   (
                     AppIcons.underline,
                     'underline',
@@ -4065,7 +4197,7 @@ class NoteEditorState extends State<NoteEditor> {
                   IconButton(
                     tooltip: pair.$3,
                     onPressed: () => format(pair.$2),
-                    icon: Icon(pair.$1),
+                    icon: Icon(pair.$1, size: 20),
                     style: IconButton.styleFrom(
                       backgroundColor: selected(pair.$2)
                           ? cs.primary
@@ -4152,7 +4284,10 @@ class NoteEditorState extends State<NoteEditor> {
             // Row 3: Font family, font size, text color, alignment, direction, lists, editing tools
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+              physics: AppMotion.scrollPhysics(
+                context,
+                alwaysScrollable: false,
+              ),
               child: Row(
                 children: [
                   PopupMenuButton<String>(
@@ -4187,7 +4322,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.font_download_outlined, size: 16),
+                          const Icon(Icons.font_download_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Font', 'Шрифт'),
@@ -4226,7 +4361,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.format_size, size: 16),
+                          const Icon(Icons.format_size_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Size', 'Размер'),
@@ -4275,7 +4410,7 @@ class NoteEditorState extends State<NoteEditor> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.format_color_text, size: 16),
+                          const Icon(Icons.format_color_text_rounded, size: 16),
                           const SizedBox(width: 4),
                           Text(
                             lib.t('Color', 'Цвет'),
@@ -4287,15 +4422,31 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                   const SizedBox(width: 8),
                   for (final al in [
-                    ('left', Icons.format_align_left, lib.t('Align left', 'По левому краю')),
-                    ('center', Icons.format_align_center, lib.t('Align center', 'По центру')),
-                    ('right', Icons.format_align_right, lib.t('Align right', 'По правому краю')),
-                    ('justify', Icons.format_align_justify, lib.t('Justify', 'По ширине')),
+                    (
+                      'left',
+                      Icons.format_align_left_rounded,
+                      lib.t('Align left', 'По левому краю'),
+                    ),
+                    (
+                      'center',
+                      Icons.format_align_center_rounded,
+                      lib.t('Align center', 'По центру'),
+                    ),
+                    (
+                      'right',
+                      Icons.format_align_right_rounded,
+                      lib.t('Align right', 'По правому краю'),
+                    ),
+                    (
+                      'justify',
+                      Icons.format_align_justify_rounded,
+                      lib.t('Justify', 'По ширине'),
+                    ),
                   ])
                     IconButton(
                       tooltip: al.$3,
                       onPressed: () => setAlignment(al.$1),
-                      icon: Icon(al.$2, size: 18),
+                      icon: Icon(al.$2, size: 20),
                       style: IconButton.styleFrom(
                         backgroundColor: currentAlign == al.$1
                             ? cs.primary.withValues(alpha: .18)
@@ -4307,14 +4458,18 @@ class NoteEditorState extends State<NoteEditor> {
                     ),
                   IconButton(
                     tooltip: lib.t(
-                      isRtl ? 'Direction: RTL (switch to LTR)' : 'Direction: LTR (switch to RTL)',
-                      isRtl ? 'Направление: RTL (на LTR)' : 'Направление: LTR (на RTL)',
+                      isRtl
+                          ? 'Direction: RTL (switch to LTR)'
+                          : 'Direction: LTR (switch to RTL)',
+                      isRtl
+                          ? 'Направление: RTL (на LTR)'
+                          : 'Направление: LTR (на RTL)',
                     ),
                     onPressed: toggleDirection,
                     icon: Icon(
                       isRtl
-                          ? Icons.format_textdirection_r_to_l
-                          : Icons.format_textdirection_l_to_r,
+                          ? Icons.format_textdirection_r_to_l_rounded
+                          : Icons.format_textdirection_l_to_r_rounded,
                       size: 18,
                     ),
                     style: IconButton.styleFrom(
@@ -4326,43 +4481,28 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                   const SizedBox(width: 6),
                   tool(
-                    Icons.format_list_bulleted,
-                    lib.t(
-                      'Bulleted list',
-                      'Маркированный список',
-                    ),
+                    Icons.format_list_bulleted_rounded,
+                    lib.t('Bulleted list', 'Маркированный список'),
                     () => listStyle('bullet'),
                   ),
                   tool(
-                    Icons.remove,
-                    lib.t(
-                      'Dash list',
-                      'Список с тире',
-                    ),
+                    Icons.remove_rounded,
+                    lib.t('Dash list', 'Список с тире'),
                     () => listStyle('dash'),
                   ),
                   tool(
-                    Icons.format_list_numbered,
-                    lib.t(
-                      'Numbered list',
-                      'Нумерованный список',
-                    ),
+                    Icons.format_list_numbered_rounded,
+                    lib.t('Numbered list', 'Нумерованный список'),
                     () => listStyle('number'),
                   ),
                   tool(
-                    Icons.format_indent_decrease,
-                    lib.t(
-                      'Decrease indent',
-                      'Уменьшить отступ',
-                    ),
+                    Icons.format_indent_decrease_rounded,
+                    lib.t('Decrease indent', 'Уменьшить отступ'),
                     () => indent(-1),
                   ),
                   tool(
-                    Icons.format_indent_increase,
-                    lib.t(
-                      'Increase indent',
-                      'Увеличить отступ',
-                    ),
+                    Icons.format_indent_increase_rounded,
+                    lib.t('Increase indent', 'Увеличить отступ'),
                     () => indent(1),
                   ),
                 ],
@@ -4992,7 +5132,7 @@ class NoteEditorState extends State<NoteEditor> {
             FocusTool(
               'focus-checklist',
               lib.t('Add checklist item', 'Добавить задачу'),
-              Icons.check_box_outlined,
+              Icons.checklist_rounded,
               () => add('check'),
               1,
             ),
@@ -5631,6 +5771,15 @@ class NoteEditorState extends State<NoteEditor> {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < 700;
     final sections = SectionTree.compute(note.blocks);
+    _outlineHeadings =
+        _outlineAvailable && widget.onActiveSectionChanged != null
+        ? [
+            for (final section in LinkUtils.sectionsOf(note))
+              if (!sections.hiddenIds.contains(section.blockId))
+                section.blockId,
+          ]
+        : const [];
+    _scheduleOutlineUpdate();
     final hits = _findHits;
     _renderFindHits = {};
     for (final hit in hits) {
@@ -5644,6 +5793,7 @@ class NoteEditorState extends State<NoteEditor> {
       bindings: _buildEditorShortcuts(),
       child: LayoutBuilder(
         builder: (context, size) {
+          _scheduleOutlineUpdate();
           // The shell already accounts for system bars and the IME. Limit
           // secondary panels using the actual remaining editor height.
           final panelHeight = (size.maxHeight * .56).clamp(0.0, 340.0);
@@ -5957,11 +6107,15 @@ class NoteEditorState extends State<NoteEditor> {
                       ),
                     );
                     return Listener(
+                      key: _documentViewportKey,
                       onPointerDown: _selectionPointerDown,
                       onPointerMove: _selectionPointerMove,
                       onPointerUp: _endSelectionPointer,
                       onPointerCancel: _endSelectionPointer,
-                      child: scrollView,
+                      child: NotificationListener<Notification>(
+                        onNotification: _onDocumentScrollNotification,
+                        child: scrollView,
+                      ),
                     );
                   },
                 ),

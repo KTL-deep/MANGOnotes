@@ -51,6 +51,7 @@ class FocusToolbar extends StatelessWidget {
     final dark = cs.brightness == Brightness.dark;
     final inset = phone ? 10.0 : 14.0;
     final slot = phone ? 44.0 : 38.0;
+    final iconSize = phone ? 21.0 : 20.0;
     final height = phone ? 52.0 : 46.0;
     final selectedFill = cs.primary.withValues(alpha: dark ? .21 : .17);
     final keyboard = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
@@ -129,8 +130,8 @@ class FocusToolbar extends StatelessWidget {
                             ),
                             Icon(
                               formatting
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
+                                  ? Icons.expand_less_rounded
+                                  : AppIcons.expandMore,
                               size: 17,
                             ),
                           ] else
@@ -148,7 +149,7 @@ class FocusToolbar extends StatelessWidget {
                         key: ValueKey(tool.id),
                         tooltip: tool.label,
                         onPressed: tool.invoke,
-                        icon: Icon(tool.icon, size: phone ? 21 : 20),
+                        icon: Icon(tool.icon, size: iconSize),
                         style: IconButton.styleFrom(
                           padding: EdgeInsets.zero,
                           minimumSize: Size.zero,
@@ -170,7 +171,11 @@ class FocusToolbar extends StatelessWidget {
                           ? 'Инструменты текста'
                           : 'Text & editing tools',
                       padding: EdgeInsets.zero,
-                      icon: Icon(AppIcons.more, size: 21, color: foreground),
+                      icon: Icon(
+                        AppIcons.more,
+                        size: iconSize,
+                        color: foreground,
+                      ),
                       onSelected: (value) {
                         final picked = hidden
                             .where((item) => item.id == value)

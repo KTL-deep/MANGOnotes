@@ -1,5 +1,6 @@
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,6 +30,7 @@ Future<NoteEditorState> openEditor(
   bool dark = false,
   String accent = 'amber',
   TargetPlatform? platform,
+  ValueChanged<String?>? onSection,
   bool inlineTags = true,
   double scale = 1,
   double inset = 0,
@@ -61,6 +63,7 @@ Future<NoteEditorState> openEditor(
           lib: lib,
           changed: () {},
           showInlineTags: inlineTags,
+          onActiveSectionChanged: onSection,
         ),
       ),
     ),
@@ -362,6 +365,153 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Outline follows the reading viewport and skips folded sections',
+    (tester) async {
+      final active = <String?>[];
+      final parent = paragraph('parent', 'Section one', heading: true);
+      final nested = paragraph('child', 'Section one: detail', heading: true);
+      (nested['marks'] as List).single['s'] = 'subheading';
+      final last = paragraph('last', 'Section two', heading: true);
+      final note = Note(
+        id: 'scrollspy',
+        title: 'Notebook',
+        blocks: [
+          for (var i = 0; i < 10; i++) paragraph('intro-$i', 'Intro line'),
+          parent,
+          for (var i = 0; i < 16; i++)
+            paragraph('body-$i', 'Example paragraph'),
+          nested,
+          for (var i = 0; i < 14; i++)
+            paragraph('detail-$i', 'Detail paragraph'),
+          last,
+          for (var i = 0; i < 12; i++) paragraph('outro-$i', 'Last section'),
+        ],
+      );
+      final editor = await openEditor(
+        tester,
+        note,
+        size: const Size(1100, 500),
+        onSection: active.add,
+      );
+      final scroll = find
+          .descendant(
+            of: find.byType(NoteEditor),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is SingleChildScrollView &&
+                  w.controller != null &&
+                  w.scrollDirection == Axis.vertical,
+            ),
+          )
+          .first;
+      Finder field(Map<String, dynamic> block) {
+        final c = editor.controller(block);
+        return find.byWidgetPredicate(
+          (w) => w is TextField && w.controller == c,
+        );
+      }
+
+      Future<void> wheel(double dy) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.mouse,
+            position: tester.getCenter(scroll),
+            scrollDelta: Offset(0, dy),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> readAt(Map<String, dynamic> block, {double inset = 44}) =>
+          wheel(
+            tester.getTopLeft(field(block)).dy -
+                tester.getTopLeft(scroll).dy -
+                inset,
+          );
+
+      expect(active, [null]);
+      await readAt(parent);
+      expect(active, [null, 'parent']);
+      await wheel(20);
+      expect(active, [null, 'parent']);
+      await readAt(nested);
+      expect(active, [null, 'parent', 'child']);
+      await wheel(2000);
+      expect(active.last, 'last');
+      await wheel(-4000);
+      expect(active.last, isNull);
+
+      editor.toggleCollapse(parent);
+      await tester.pumpAndSettle();
+      expect(field(nested), findsNothing);
+      final afterFold = active.length;
+      // The next sibling now sits immediately after the folded heading.
+      // Keep that sibling below the reading line.
+      await readAt(parent, inset: 95);
+      expect(active.last, 'parent');
+      expect(active.skip(afterFold), isNot(contains('child')));
+      editor.focusSection('child');
+      await tester.pumpAndSettle();
+      expect(parent['collapsed'], isFalse);
+      expect(
+        active.last,
+        'child',
+        reason:
+            'events=$active viewport=${tester.getRect(scroll)} '
+            'heading=${tester.getRect(field(nested))} '
+            'focus=${editor.focus('child').hasFocus}',
+      );
+
+      note.locked = true;
+      editor.recordChange();
+      await tester.pumpAndSettle();
+      expect(active.last, isNull);
+      final afterLock = active.length;
+      await wheel(2000);
+      expect(active, hasLength(afterLock));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Outline jumps work even when a short note cannot scroll', (
+    tester,
+  ) async {
+    final active = <String?>[];
+    final short = Note(
+      id: 'short',
+      title: 'Short note',
+      blocks: [
+        paragraph('one', 'First', heading: true),
+        paragraph('two', 'Second', heading: true),
+        paragraph('body', 'More'),
+      ],
+    );
+    final editor = await openEditor(
+      tester,
+      short,
+      size: const Size(900, 850),
+      onSection: active.add,
+    );
+    editor.focusSection('two');
+    await tester.pumpAndSettle();
+    expect(active.last, 'two');
+    final replacement = Note(
+      id: 'next-note',
+      title: 'Replacement',
+      blocks: [paragraph('next-id', 'New section', heading: true)],
+    );
+    final nextActive = <String?>[];
+    await openEditor(
+      tester,
+      replacement,
+      size: const Size(900, 850),
+      onSection: nextActive.add,
+    );
+    expect(nextActive, ['next-id']);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'Outline jumps preserve unrelated folds and locked notes reject tag edits',

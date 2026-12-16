@@ -87,7 +87,7 @@ class FocusRail extends StatelessWidget {
           shape: RoundedRectangleBorder(borderRadius: AppRadii.brSm),
         ),
         icon: icon,
-        iconSize: 21,
+        iconSize: 20,
       ),
     );
     return Container(
@@ -109,7 +109,7 @@ class FocusRail extends StatelessWidget {
                   button(
                     'compose',
                     lib.t('New note', 'Новая заметка'),
-                    const FolioIcon(FolioGlyph.compose, size: 23),
+                    const FolioIcon(FolioGlyph.compose, size: 20),
                     compose,
                     primary: true,
                   ),
@@ -292,6 +292,7 @@ class FocusInspector extends StatefulWidget {
   final Note note;
   final VoidCallback close;
   final ValueChanged<String> jump, addTag, removeTag;
+  final String? activeBlockId;
   const FocusInspector({
     super.key,
     required this.lib,
@@ -300,6 +301,7 @@ class FocusInspector extends StatefulWidget {
     required this.jump,
     required this.addTag,
     required this.removeTag,
+    this.activeBlockId,
   });
 
   @override
@@ -307,7 +309,6 @@ class FocusInspector extends StatefulWidget {
 }
 
 class _FocusInspectorState extends State<FocusInspector> {
-  String? _active;
   bool _adding = false;
   final _tag = TextEditingController();
 
@@ -315,7 +316,6 @@ class _FocusInspectorState extends State<FocusInspector> {
   void didUpdateWidget(covariant FocusInspector oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.note != oldWidget.note) {
-      _active = null;
       _adding = false;
       _tag.clear();
     }
@@ -342,9 +342,7 @@ class _FocusInspectorState extends State<FocusInspector> {
     final sections = hidden
         ? const <({String blockId, String title, int level})>[]
         : LinkUtils.sectionsOf(n);
-    final active = sections.any((s) => s.blockId == _active)
-        ? _active
-        : sections.firstOrNull?.blockId;
+    final active = widget.activeBlockId;
     final tags = hidden
         ? <String>{}
         : n.tags
@@ -425,7 +423,7 @@ class _FocusInspectorState extends State<FocusInspector> {
             ),
           ),
           if (!hidden) ...[
-            const SizedBox(height: 22),
+            const SizedBox(height: 16),
             heading(Icons.toc_rounded, lib.t('Outline', 'Структура')),
             const SizedBox(height: 12),
             if (sections.isEmpty)
@@ -451,10 +449,7 @@ class _FocusInspectorState extends State<FocusInspector> {
                     child: InkWell(
                       key: ValueKey('inspector-heading-${section.blockId}'),
                       borderRadius: AppRadii.brXs,
-                      onTap: () {
-                        setState(() => _active = section.blockId);
-                        widget.jump(section.blockId);
-                      },
+                      onTap: () => widget.jump(section.blockId),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -463,6 +458,9 @@ class _FocusInspectorState extends State<FocusInspector> {
                         child: Row(
                           children: [
                             Container(
+                              key: active == section.blockId
+                                  ? const ValueKey('inspector-active-section')
+                                  : null,
                               width: 3,
                               height: 18,
                               decoration: BoxDecoration(
@@ -490,10 +488,7 @@ class _FocusInspectorState extends State<FocusInspector> {
                     ),
                   ),
                 ),
-            Divider(
-              height: 44,
-              color: cs.outlineVariant.withValues(alpha: .65),
-            ),
+            const SizedBox(height: 24),
             heading(Icons.sell_outlined, lib.t('Tags', 'Теги')),
             const SizedBox(height: 12),
             Wrap(

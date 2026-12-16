@@ -87,6 +87,7 @@ class Library extends ChangeNotifier {
   final Map<String, ({String by, bool asc})> viewSorts = {};
   final Map<String, String> viewGroups = {}; // viewId -> 'date' | 'tags' | 'none'
   String defaultGroupBy = 'date';
+  bool compactNoteList = false;
   bool openLastNoteOnStartup = false;
   String? lastOpenedNoteId;
   double sidebarWidth = defaultSidebarWidth;
@@ -341,6 +342,7 @@ class Library extends ChangeNotifier {
     _loadViewGroups(await db.getSetting('viewGroups'));
     final dg = await db.getSetting('defaultGroupBy');
     defaultGroupBy = const ['date', 'tags', 'none'].contains(dg) ? dg! : 'date';
+    compactNoteList = (await db.getSetting('compactNoteList')) == 'true';
     openLastNoteOnStartup =
         (await db.getSetting('openLastNoteOnStartup') ?? 'false') == 'true';
     lastOpenedNoteId = await db.getSetting('lastOpenedNoteId');
@@ -1787,6 +1789,8 @@ class Library extends ChangeNotifier {
         defaultGroupBy = const ['date', 'tags', 'none'].contains(value)
             ? value
             : 'date';
+      case 'compactNoteList':
+        compactNoteList = value == 'true';
       case 'openLastNoteOnStartup':
         openLastNoteOnStartup = value == 'true';
       case 'tagMatchMode':

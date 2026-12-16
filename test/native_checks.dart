@@ -1517,6 +1517,75 @@ void main(List<String> args) async {
           find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
       'Focus desktop rail, combined library and inspector are present',
     );
+    final focusModeButton = find.byKey(const ValueKey('workspace-focus-mode'));
+    final editorBeforeFocus = uiController.state<NoteEditorState>(
+      find.byType(NoteEditor),
+    );
+    await uiController.tap(focusModeButton);
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      find
+              .byKey(const ValueKey('focus-rail'))
+              .hitTestable()
+              .evaluate()
+              .isEmpty &&
+          find
+              .byKey(const ValueKey('focus-library'))
+              .hitTestable()
+              .evaluate()
+              .isEmpty &&
+          find
+              .byKey(const ValueKey('focus-inspector'))
+              .hitTestable()
+              .evaluate()
+              .isEmpty &&
+          identical(
+            uiController.state<NoteEditorState>(find.byType(NoteEditor)),
+            editorBeforeFocus,
+          ),
+      'Concentration mode hides all side panels without recreating the selected editor',
+    );
+    await screenshot('$path/../concentration.png');
+    await uiController.tap(focusModeButton);
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      find
+              .byKey(const ValueKey('focus-library'))
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty &&
+          find
+              .byKey(const ValueKey('focus-inspector'))
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty &&
+          identical(
+            uiController.state<NoteEditorState>(find.byType(NoteEditor)),
+            editorBeforeFocus,
+          ),
+      'Exiting concentration mode restores the previous panels and editor',
+    );
+    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
+    await uiController.pump(const Duration(milliseconds: 500));
+    await uiController.tap(
+      find.byKey(const ValueKey('list-density-compact')).hitTestable(),
+    );
+    await uiController.pump(const Duration(milliseconds: 350));
+    await lib.flush();
+    final densityRead = Library();
+    await densityRead.open(directory: path);
+    check(
+      lib.compactNoteList && densityRead.compactNoteList,
+      'Compact note density is applied and persists across reopening',
+    );
+    densityRead.dispose();
+    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
+    await uiController.pump(const Duration(milliseconds: 500));
+    await uiController.tap(
+      find.byKey(const ValueKey('list-density-standard')).hitTestable(),
+    );
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(!lib.compactNoteList, 'Standard note list density can be restored');
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty,
