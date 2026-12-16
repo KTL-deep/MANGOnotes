@@ -37,7 +37,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.4.2',
+  defaultValue: '1.6.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
