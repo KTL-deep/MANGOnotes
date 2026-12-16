@@ -17,7 +17,8 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class PdfPreviewInstrumentedTest {
   private String fixture() throws IOException {
-    try (PdfDocument document = new PdfDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+    PdfDocument document = new PdfDocument();
+    try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
       for (int i = 0; i < 2; i++) {
         PdfDocument.Page page = document.startPage(new PdfDocument.PageInfo.Builder(100, 160, i + 1).create());
         Paint paint = new Paint();
@@ -28,6 +29,8 @@ public final class PdfPreviewInstrumentedTest {
       }
       document.writeTo(output);
       return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
+    } finally {
+      document.close();
     }
   }
   @Test public void rendersBothPagesAndRejectsOutOfRange() throws Exception {

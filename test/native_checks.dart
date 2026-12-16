@@ -224,8 +224,14 @@ void main(List<String> args) async {
       'Notes, tables, files and strokes survive reopening',
     );
     check(
-      copy.blocks[3]['data'] == note.blocks[3]['data'],
-      'Attachment bytes survive SQLite round-trip',
+      copy.blocks[3]['data'] == null && copy.blocks[3]['relPath'] is String,
+      'Reopening metadata does not inline managed attachment bytes',
+    );
+    await reopened.ensureNoteAttachmentsLoaded(copy, requireBytes: true);
+    check(
+      copy.blocks[3]['data'] == base64Encode(utf8.encode('%PDF-1.4\n%%EOF')) &&
+          copy.blocks[3]['data'] == note.blocks[3]['data'],
+      'Attachment bytes survive SQLite round-trip and on-demand loading',
     );
     check(
       reopened.schemaVersion == 2,
@@ -274,6 +280,7 @@ void main(List<String> args) async {
     await storage.flush();
     final afterFailure = Library();
     await afterFailure.open(directory: storagePath);
+    await afterFailure.ensureNoteAttachmentsLoaded(afterFailure.notes.single, requireBytes: true);
     check(
       protectFailed &&
           !doc.locked &&
@@ -408,6 +415,7 @@ void main(List<String> args) async {
     }
     final afterKill = Library();
     await afterKill.open(directory: crashDir);
+    await afterKill.ensureNoteAttachmentsLoaded(afterKill.notes.single, requireBytes: true);
     final integrity = await afterKill.db.query('PRAGMA integrity_check');
     check(
       afterKill.notes.length == 1 &&
@@ -472,6 +480,7 @@ void main(List<String> args) async {
     final migratedNote = migratedLib.notes.firstWhere(
       (x) => x.id == 'legacy-note-1',
     );
+    await migratedLib.ensureNoteAttachmentsLoaded(migratedNote, requireBytes: true);
     final migratedRaw = (await migratedLib.db.query(
       "SELECT payload FROM records WHERE id='legacy-note-1'",
     )).single;
