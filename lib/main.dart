@@ -2056,6 +2056,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final cs = Theme.of(context).colorScheme;
     final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
     final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
+    final canToggleInspector =
+        view != SystemFolders.attachments && _canInspect(selected);
     return Shortcuts(
       shortcuts: _buildShortcuts(),
       child: Actions(
@@ -2216,6 +2218,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             const SizedBox(width: 10),
                           ],
                           IconButton(
+                            key: const ValueKey('folder-sidebar-toggle'),
                             tooltip: lib.t(
                               'Toggle sidebar',
                               'Скрыть или показать папки',
@@ -2255,6 +2258,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   )
                                 : const SizedBox.shrink(),
                           ),
+                          if (wide)
+                            IconButton(
+                              key: const ValueKey('inspector-toggle'),
+                              tooltip: !canToggleInspector
+                                  ? lib.t('Outline and tags', 'Структура и теги')
+                                  : _inspectorOpen
+                                  ? lib.t('Hide right sidebar', 'Скрыть правую панель')
+                                  : lib.t('Show right sidebar', 'Показать правую панель'),
+                              onPressed: canToggleInspector
+                                  ? () => setState(() => _inspectorOpen = !_inspectorOpen)
+                                  : null,
+                              icon: Transform.flip(
+                                flipX: true,
+                                child: const FolioIcon(FolioGlyph.sidebar, size: 19),
+                              ),
+                            ),
                           _SyncStatusDot(
                             key: const ValueKey('sync-status-dot-desktop'),
                             lib: lib,
@@ -4461,38 +4480,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Icon(AppIcons.pinned, size: 15, color: cs.primary),
               ],
               if (phone || _quickNoteBanner) const Spacer(),
-              if (_canInspect(n) &&
-                  !_quickNoteBanner &&
-                  !showMobileDone &&
-                  MediaQuery.sizeOf(context).width >= _wideBreakpoint)
+              if (_canInspect(n))
                 IconButton(
-                  key: const ValueKey('inspector-toggle'),
-                  tooltip: lib.t('Outline and tags', 'Структура и теги'),
-                  onPressed: () => _showStructure(n),
-                  icon: Icon(
-                    Icons.view_sidebar_outlined,
-                    size: 20,
-                    color: inspectorVisible ? cs.onSurface : cs.onSurfaceVariant,
-                  ),
+                  key: const ValueKey('focus-export'),
+                  tooltip: lib.t('Export', 'Экспорт'),
+                  onPressed: () => guard(() => showExportNoteDialog(n)),
+                  icon: const Icon(AppIcons.export, size: 20),
                 ),
-              if (_canInspect(n)) ...[
-                if (MediaQuery.sizeOf(context).width >= 1100)
-                  OutlinedButton.icon(
-                    key: const ValueKey('focus-export'),
-                    onPressed: () => guard(() => showExportNoteDialog(n)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: cs.onSurface, padding: const EdgeInsets.symmetric(horizontal: 12)),
-                    icon: const Icon(AppIcons.export, size: 17),
-                    label: Text(lib.t('Export', 'Экспорт')),
-                  )
-                else
-                  IconButton(
-                    key: const ValueKey('focus-export'),
-                    tooltip: lib.t('Export', 'Экспорт'),
-                    onPressed: () => guard(() => showExportNoteDialog(n)),
-                    icon: const Icon(AppIcons.export, size: 20),
-                  ),
-              ],
               if (n.deleted != null) ...[
                 TextButton.icon(
                   onPressed: () {

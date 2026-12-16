@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:folio/platform.dart';
+import 'package:folio/ui/icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/main.dart' as app;
@@ -78,6 +79,42 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Desktop inspector mirrors the folders toggle in the title bar', (
+    tester,
+  ) async {
+    final lib = await _open(tester, const Size(1280, 800));
+    final left = _k('folder-sidebar-toggle');
+    final right = _k('inspector-toggle');
+    final sync = _k('sync-status-dot-desktop');
+    final menu = _k('workspace-more-menu');
+    final sourceIcon = tester.widget<IconButton>(left).icon as FolioIcon;
+    final mirror = tester.widget<IconButton>(right).icon as Transform;
+    final mirrorIcon = mirror.child! as FolioIcon;
+    expect(sourceIcon.glyph, FolioGlyph.sidebar);
+    expect(mirrorIcon.glyph, sourceIcon.glyph);
+    expect(mirrorIcon.size, sourceIcon.size);
+    expect(mirror.transform.entry(0, 0), -1);
+    expect(mirror.transform.entry(1, 1), 1);
+    final controls = [left, right, sync, menu].map(tester.getCenter).toList();
+    expect(controls.map((p) => p.dy).toSet(), hasLength(1));
+    expect(controls[1].dx, greaterThan(controls[0].dx));
+    expect(controls[1].dx, lessThan(controls[2].dx));
+    expect(controls[2].dx, lessThan(controls[3].dx));
+    expect(tester.widget<IconButton>(right).onPressed, isNull);
+    await _tap(tester, _k('swipe-sample'));
+    expect(find.byTooltip('Скрыть правую панель'), findsOneWidget);
+    await _tap(tester, right);
+    expect(_k('focus-inspector'), findsNothing);
+    expect(find.byTooltip('Показать правую панель'), findsOneWidget);
+    await _tap(tester, right);
+    expect(_k('focus-inspector'), findsOneWidget);
+    lib.notes.single.locked = true;
+    lib.changed(lib.notes.single);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(right).onPressed, isNull);
+    expect(_k('focus-inspector'), findsNothing);
+  });
+
   testWidgets('Desktop rail returns a scrolled tag footer to its heading', (
     tester,
   ) async {
@@ -248,6 +285,9 @@ void main() {
       await _tap(tester, _k('swipe-sample'));
       final export = _k('focus-export');
       expect(export, findsOneWidget);
+      expect(tester.widget<IconButton>(export).tooltip, 'Экспорт');
+      expect(find.byTooltip('Экспорт'), findsOneWidget);
+      expect(find.text('Экспорт'), findsNothing);
       await _tap(tester, export);
       expect(find.text('Экспорт заметки'), findsOneWidget);
       expect(_k('export-fmt-pdf'), findsOneWidget);
