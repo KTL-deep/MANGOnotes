@@ -1512,19 +1512,17 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 350));
     await screenshot('$path/../editor.png');
     // --- Stage 1: Windows UI shell, resizable panes, accents, toolbar, fullscreen, multi-window ---
-    // Native CI monitors can start with smaller client widths than a local PC.
-    // Test independent resize behavior with enough room for both sidebars and
-    // the editor minimum, rather than expecting growth at a responsive clamp.
-    final layoutDpr = View.of(uiController.element(find.byType(app.Home))).devicePixelRatio;
-    await Native.call('testWindowSize', {
-      'width': (1440 * layoutDpr).round(),
-      'height': (900 * layoutDpr).round(),
-    });
-    await uiController.pump(const Duration(milliseconds: 350));
-    check(
-      MediaQuery.sizeOf(uiController.element(find.byType(app.Home))).width >= 1320,
-      'Resize fixture uses a spacious logical desktop viewport',
-    );
+    // Optional native QA stress viewport: exercise responsive divider limits on
+    // a large monitor without changing the user or system display settings.
+    final stressWidth = double.tryParse(Platform.environment['MANGO_STRESS_LAYOUT_WIDTH'] ?? '');
+    if (stressWidth != null) {
+      final stressDpr = View.of(uiController.element(find.byType(app.Home))).devicePixelRatio;
+      await Native.call('testWindowSize', {
+        'width': (stressWidth * stressDpr).round(),
+        'height': (800 * stressDpr).round(),
+      });
+      await uiController.pump(const Duration(milliseconds: 350));
+    }
     if (inspectorToggle.evaluate().isNotEmpty &&
         find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
       await uiController.tap(inspectorToggle);
@@ -1636,20 +1634,43 @@ void main(List<String> args) async {
       lib.sidebarWidth > initialSidebarW + 20,
       'Dragging sidebar divider resizes the navigation pane',
     );
+    // A docked outline consumes extra width. Close it before exercising the
+    // independent notes divider so even a narrow CI monitor has room to drag.
+    // Reopen it afterward to verify its own saved width was not overwritten.
+    final initialOutlineW = lib.outlineWidth;
+    await uiController.tap(inspectorToggle);
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      !lib.showOutline &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty,
+      'Outline can close independently before resizing notes',
+    );
     final noteColumn = find.byKey(const ValueKey('focus-notes-column'));
     final initialNoteColumnW = uiController.getSize(noteColumn).width;
     final initialListW = lib.listWidth;
-    final initialOutlineW = lib.outlineWidth;
+    final editorWidth = uiController.getSize(find.byType(NoteEditor)).width;
+    // Negative drag is intentional when the responsive editor minimum
+    // prevents growth; in either direction the actual column must move.
+    final dx = editorWidth > 392 ? 36.0 : -36.0;
     await uiController.drag(
       find.byKey(const ValueKey('list-divider')),
-      const Offset(36, 0),
+      Offset(dx, 0),
     );
     await uiController.pump(const Duration(milliseconds: 220));
+    final savedDelta = lib.listWidth - initialListW;
+    final renderedDelta = uiController.getSize(noteColumn).width - initialNoteColumnW;
     check(
-      lib.listWidth > initialListW + 12 &&
-          uiController.getSize(noteColumn).width > initialNoteColumnW + 12 &&
+      savedDelta * dx > 12 * dx.abs() &&
+          renderedDelta * dx > 12 * dx.abs() &&
           lib.outlineWidth == initialOutlineW,
       'Resizing notes does not overwrite the saved outline width',
+    );
+    await uiController.tap(inspectorToggle);
+    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      lib.showOutline && lib.outlineWidth == initialOutlineW &&
+          find.byKey(const ValueKey('focus-inspector')).evaluate().isNotEmpty,
+      'Reopening outline restores its independent saved width',
     );
     await lib.flush();
     final layoutRead = Library();
@@ -1657,6 +1678,7 @@ void main(List<String> args) async {
     check(
       (layoutRead.sidebarWidth - lib.sidebarWidth).abs() < 1.5 &&
           (layoutRead.listWidth - lib.listWidth).abs() < 1.5 &&
+          (layoutRead.outlineWidth - initialOutlineW).abs() < 1.5 &&
           layoutRead.showOutline,
       'Independent column widths and explicit outline visibility persist after reopening',
     );
