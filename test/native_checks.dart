@@ -1512,6 +1512,19 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 350));
     await screenshot('$path/../editor.png');
     // --- Stage 1: Windows UI shell, resizable panes, accents, toolbar, fullscreen, multi-window ---
+    // Native CI monitors can start with smaller client widths than a local PC.
+    // Test independent resize behavior with enough room for both sidebars and
+    // the editor minimum, rather than expecting growth at a responsive clamp.
+    final layoutDpr = View.of(uiController.element(find.byType(app.Home))).devicePixelRatio;
+    await Native.call('testWindowSize', {
+      'width': (1440 * layoutDpr).round(),
+      'height': (900 * layoutDpr).round(),
+    });
+    await uiController.pump(const Duration(milliseconds: 350));
+    check(
+      MediaQuery.sizeOf(uiController.element(find.byType(app.Home))).width >= 1320,
+      'Resize fixture uses a spacious logical desktop viewport',
+    );
     if (inspectorToggle.evaluate().isNotEmpty &&
         find.byKey(const ValueKey('focus-inspector')).evaluate().isEmpty) {
       await uiController.tap(inspectorToggle);
@@ -1623,6 +1636,8 @@ void main(List<String> args) async {
       lib.sidebarWidth > initialSidebarW + 20,
       'Dragging sidebar divider resizes the navigation pane',
     );
+    final noteColumn = find.byKey(const ValueKey('focus-notes-column'));
+    final initialNoteColumnW = uiController.getSize(noteColumn).width;
     final initialListW = lib.listWidth;
     final initialOutlineW = lib.outlineWidth;
     await uiController.drag(
@@ -1631,7 +1646,9 @@ void main(List<String> args) async {
     );
     await uiController.pump(const Duration(milliseconds: 220));
     check(
-      lib.listWidth > initialListW + 12 && lib.outlineWidth == initialOutlineW,
+      lib.listWidth > initialListW + 12 &&
+          uiController.getSize(noteColumn).width > initialNoteColumnW + 12 &&
+          lib.outlineWidth == initialOutlineW,
       'Resizing notes does not overwrite the saved outline width',
     );
     await lib.flush();
