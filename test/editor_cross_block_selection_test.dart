@@ -194,10 +194,9 @@ void main() {
       'Attach a file',
     ]);
     expect(labels, contains('Add table'));
-    await tester.tap(find.byKey(const ValueKey('editor-text-tools')));
-    await tester.pumpAndSettle();
-    expect(find.text('Draw'), findsOneWidget);
-    expect(find.text('Copy with formatting'), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-text-tools')), findsNothing);
+    expect(find.byKey(const ValueKey('editor-tools-scroll')), findsOneWidget);
+    expect(labels, containsAll(['Draw', 'Copy with formatting']));
   });
 
   testWidgets('Ctrl+A selects a contiguous checklist, then the document', (

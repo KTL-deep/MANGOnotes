@@ -43,155 +43,38 @@ class FocusBrand extends StatelessWidget {
   }
 }
 
-class FocusRail extends StatelessWidget {
-  final Library lib;
-  final VoidCallback compose, folders, pinned, tags, settings, collapse;
-  final bool showPinned, collapsed;
-  const FocusRail({
-    super.key,
-    required this.lib,
-    required this.compose,
-    required this.folders,
-    required this.pinned,
-    required this.tags,
-    required this.settings,
-    required this.collapse,
-    required this.showPinned,
-    required this.collapsed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    Widget button(
-      String id,
-      String label,
-      Widget icon,
-      VoidCallback action, {
-      bool selected = false,
-      bool primary = false,
-    }) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: IconButton(
-        key: ValueKey('focus-rail-$id'),
-        tooltip: label,
-        onPressed: action,
-        style: IconButton.styleFrom(
-          fixedSize: const Size.square(42),
-          foregroundColor: primary ? cs.onPrimary : cs.onSurface,
-          backgroundColor: primary
-              ? cs.primary
-              : selected
-              ? cs.surfaceContainerHighest
-              : null,
-          shape: RoundedRectangleBorder(borderRadius: AppRadii.brSm),
-        ),
-        icon: icon,
-        iconSize: 20,
-      ),
-    );
-    return Container(
-      width: 60,
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        border: Border(
-          right: BorderSide(color: cs.outlineVariant.withValues(alpha: .6)),
-        ),
-      ),
-      child: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              primary: false,
-              padding: const EdgeInsets.only(top: 12),
-              child: Column(
-                children: [
-                  button(
-                    'compose',
-                    lib.t('New note', 'Новая заметка'),
-                    const FolioIcon(FolioGlyph.compose, size: 20),
-                    compose,
-                    primary: true,
-                  ),
-                  const SizedBox(height: 12),
-                  button(
-                    'folders',
-                    lib.t('Folders', 'Папки'),
-                    const Icon(Icons.folder_outlined),
-                    folders,
-                    selected: !showPinned && lib.showFolders && !collapsed,
-                  ),
-                  button(
-                    'pinned',
-                    lib.t('Pinned', 'Закреплённые'),
-                    const Icon(Icons.bookmark_border_rounded),
-                    pinned,
-                    selected: showPinned,
-                  ),
-                  button(
-                    'tags',
-                    lib.t('Tags', 'Теги'),
-                    const Icon(Icons.sell_outlined),
-                    tags,
-                  ),
-                  button(
-                    'settings',
-                    lib.t('Settings', 'Настройки'),
-                    const Icon(Icons.settings_outlined),
-                    settings,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          button(
-            'collapse',
-            collapsed
-                ? lib.t('Show library', 'Показать библиотеку')
-                : lib.t('Hide library', 'Скрыть библиотеку'),
-            Icon(
-              collapsed
-                  ? Icons.keyboard_double_arrow_right_rounded
-                  : Icons.keyboard_double_arrow_left_rounded,
-            ),
-            collapse,
-          ),
-          const SizedBox(height: 5),
-        ],
-      ),
-    );
-  }
-}
-
 /// Folder & note lists have independent scroll positions. This split adjusts
 /// only the current workspace, leaving stored desktop widths unchanged.
 class FocusShelf extends StatefulWidget {
-  final Widget folders, notes;
+  final Widget folders;
+  final Widget Function(bool needsFolderBack) notesBuilder;
   final Widget? footer;
-  final bool showFolders, browsingFolders;
+  final bool showFolders, browsingFolders, footerExpanded;
   const FocusShelf({
     super.key,
     required this.folders,
-    required this.notes,
+    required this.notesBuilder,
     required this.showFolders,
     required this.browsingFolders,
     this.footer,
+    this.footerExpanded = true,
   });
   @override
   State<FocusShelf> createState() => _FocusShelfState();
 }
 
 class _FocusShelfState extends State<FocusShelf> {
-  double _ratio = .42;
+  static const _defaultRatio = .50;
+  double _ratio = _defaultRatio;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, box) {
         final height = box.maxHeight;
-        final footerLimit = widget.footer == null
+        final footerLimit = widget.footer == null || height < 110
             ? 0.0
-            : (height * .32).clamp(0.0, 176.0);
+            : (height * .32).clamp(42.0, widget.footerExpanded ? 176.0 : 44.0);
         final bodyHeight = height - footerLimit;
         final split = widget.showFolders && bodyHeight >= 320;
         final folderHeight = split
@@ -206,7 +89,7 @@ class _FocusShelfState extends State<FocusShelf> {
                 child: GestureDetector(
                   key: const ValueKey('focus-shelf-divider'),
                   behavior: HitTestBehavior.opaque,
-                  onDoubleTap: () => setState(() => _ratio = .42),
+                  onDoubleTap: () => setState(() => _ratio = _defaultRatio),
                   onVerticalDragUpdate: (d) => setState(() {
                     _ratio = ((folderHeight + d.delta.dy) / bodyHeight).clamp(
                       .15,
@@ -226,9 +109,9 @@ class _FocusShelfState extends State<FocusShelf> {
             Expanded(
               child: !split && widget.showFolders && widget.browsingFolders
                   ? widget.folders
-                  : widget.notes,
+                  : widget.notesBuilder(!split && widget.showFolders),
             ),
-            if (widget.footer case final footer?)
+            if (widget.footer case final footer? when footerLimit > 0)
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: footerLimit),
                 child: footer,
@@ -290,14 +173,14 @@ class FocusMobileNav extends StatelessWidget {
 class FocusInspector extends StatefulWidget {
   final Library lib;
   final Note note;
-  final VoidCallback close;
+  final VoidCallback? close;
   final ValueChanged<String> jump, addTag, removeTag;
   final String? activeBlockId;
   const FocusInspector({
     super.key,
     required this.lib,
     required this.note,
-    required this.close,
+    this.close,
     required this.jump,
     required this.addTag,
     required this.removeTag,
@@ -411,19 +294,20 @@ class _FocusInspectorState extends State<FocusInspector> {
       color: cs.surfaceContainerLow,
       child: ListView(
         primary: false,
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+        padding: EdgeInsets.fromLTRB(14, widget.close == null ? 36 : 8, 14, 24),
         children: [
-          Align(
-            alignment: Alignment.centerRight,
-            child: IconButton(
-              key: const ValueKey('close-inspector'),
-              tooltip: lib.t('Close', 'Закрыть'),
-              onPressed: widget.close,
-              icon: const Icon(Icons.close, size: 19),
+          if (widget.close != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                key: const ValueKey('close-inspector'),
+                tooltip: lib.t('Close', 'Закрыть'),
+                onPressed: widget.close,
+                icon: const Icon(Icons.close, size: 19),
+              ),
             ),
-          ),
           if (!hidden) ...[
-            const SizedBox(height: 16),
+            if (widget.close != null) const SizedBox(height: 16),
             heading(Icons.toc_rounded, lib.t('Outline', 'Структура')),
             const SizedBox(height: 12),
             if (sections.isEmpty)

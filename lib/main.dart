@@ -37,7 +37,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.6.0',
+  defaultValue: '1.6.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -321,7 +321,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _activeSection.value = blockId == null ? null : (note, blockId);
   }
 
-  final _tagAnchor = GlobalKey();
   final _foldersScroll = ScrollController();
   final _tagsScroll = ScrollController();
 
@@ -339,42 +338,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
-  void _showLibrary({bool tags = false}) {
-    setState(() {
-      _libraryCollapsed = false;
-      if (!tags) mobilePage = 0;
-    });
-    if (!tags && !lib.showFolders) {
-      guard(() => lib.preference('showFolders', 'true'));
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final anchor = _tagAnchor.currentContext;
-      if (tags) {
-        if (anchor != null) {
-          Scrollable.ensureVisible(
-            anchor,
-            duration: AppMotion.duration(context, AppMotion.normal),
-          );
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(lib.t('No tags yet', 'Тегов пока нет')),
-          ));
-        }
-      } else if (_foldersScroll.hasClients) {
-        _foldersScroll.animateTo(0, duration: const Duration(milliseconds: 170), curve: Curves.easeOut);
-      }
-    });
-  }
-
   Widget _inspector(Note n, {BuildContext? sheet}) {
-    void close() {
-      if (sheet != null) {
-        Navigator.of(sheet).pop();
-      } else {
-        setState(() => _inspectorOpen = false);
-      }
-    }
+    final VoidCallback? close = sheet == null
+        ? null
+        : () => Navigator.of(sheet).pop();
     bool editable() => mounted && selected == n && _canInspect(n);
     return ValueListenableBuilder<(Note, String)?>(
       valueListenable: _activeSection,
@@ -385,7 +352,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         close: close,
         activeBlockId: identical(section?.$1, n) ? section?.$2 : null,
         jump: (blockId) {
-          if (sheet != null) close();
+          close?.call();
           if (editable()) editor.currentState?.focusSection(blockId);
         },
         addTag: (raw) {
@@ -418,98 +385,170 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
+  Widget _paneChevron({bool right = false, required bool collapsed}) {
+    final pointsRight = right != collapsed;
+    return Align(
+      alignment: right ? Alignment.bottomLeft : Alignment.bottomRight,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(right ? 4 : 0, 0, right ? 0 : 4, 4),
+        child: IconButton(
+          key: ValueKey(right ? 'inspector-toggle' : 'folder-sidebar-toggle'),
+          tooltip: right
+              ? (collapsed
+                    ? lib.t('Show right sidebar', 'Показать правую панель')
+                    : lib.t('Hide right sidebar', 'Скрыть правую панель'))
+              : (collapsed
+                    ? lib.t('Show library', 'Показать библиотеку')
+                    : lib.t('Hide library', 'Скрыть библиотеку')),
+          onPressed: right
+              ? () => setState(() => _inspectorOpen = !_inspectorOpen)
+              : toggleSidebar,
+          icon: Icon(
+            pointsRight
+                ? Icons.keyboard_double_arrow_right_rounded
+                : Icons.keyboard_double_arrow_left_rounded,
+            size: 20,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Keep an existing pane mounted while closed or temporarily hidden by
+  /// concentration, but exclude it from layout, hit testing and focus.
+  Widget _paneSlot({
+    required bool focusActive,
+    bool right = false,
+    required bool collapsed,
+    required Widget child,
+  }) => Visibility(
+    visible: !focusActive,
+    maintainState: true,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Visibility(visible: !collapsed, maintainState: true, child: child),
+        if (collapsed)
+          SizedBox(
+            width: 40,
+            child: _paneChevron(right: right, collapsed: true),
+          ),
+      ],
+    ),
+  );
+
   Widget _wideWorkspace(BoxConstraints box, {required bool focusActive}) {
     final cs = Theme.of(context).colorScheme;
     final catalog = view == SystemFolders.attachments;
-    final showInspector = !catalog && _inspectorOpen && _canInspect(selected);
-    // Keep the user's existing split preferences, expressed as deltas from
-    // the default widths. The two left panes now share a single shelf.
-    final available = box.maxWidth - 60;
-    final navigationWidth = _libraryCollapsed ? 0.0 :
-        (318 + lib.sidebarWidth - Library.defaultSidebarWidth)
-            .clamp(262.0, (available - (showInspector ? 570 : 410)).clamp(262.0, 462.0));
+    final canInspect = !catalog && _canInspect(selected);
+    final showInspector = canInspect && _inspectorOpen;
+    final available = box.maxWidth -
+        (_libraryCollapsed ? 40 : 0) -
+        (canInspect && !_inspectorOpen ? 40 : 0);
+    final navigationWidth = (318 + lib.sidebarWidth - Library.defaultSidebarWidth)
+        .clamp(262.0, (available - (showInspector ? 570 : 410)).clamp(262.0, 462.0));
     final panelWidth = (236 + lib.listWidth - Library.defaultListWidth)
-        .clamp(168.0, (available - navigationWidth - 395).clamp(168.0, 438.0));
-    return Row(children: [
-      Visibility(
-        visible: !focusActive,
-        maintainState: true,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-      FocusRail(
-        key: const ValueKey('focus-rail'), lib: lib, compose: newNote,
-        folders: () => _showLibrary(),
-        pinned: () {
-          setState(() => _libraryCollapsed = false);
-          choose(SystemFolders.pinned);
-        },
-        tags: () => _showLibrary(tags: true), settings: settings,
-        showPinned: view == SystemFolders.pinned, collapsed: _libraryCollapsed,
-        collapse: () => setState(() => _libraryCollapsed = !_libraryCollapsed),
-      ),
-      if (!_libraryCollapsed) ...[
-        SizedBox(
-          key: const ValueKey('focus-library'), width: navigationWidth,
-          child: ColoredBox(color: cs.surfaceContainerLow,
-            child: Column(children: [
-              _searchField(),
-              Expanded(child: FocusShelf(
-                showFolders: !catalog && lib.showFolders,
-                browsingFolders: mobilePage == 0,
-                folders: sidebar(includeTags: false),
-                notes: catalog ? sidebar(includeTags: false) : noteList(),
-                footer: _globalTags(desktop: true),
-              )),
-            ])),
-        ),
-        SplitDivider(
-          key: const ValueKey('sidebar-divider'),
-          tooltip: lib.t('Drag to resize library (double-click to reset)', 'Ширина библиотеки (двойной клик — сброс)'),
-          onDelta: (dx) => setState(() {
-            lib.sidebarWidth = (navigationWidth - 82 + dx).clamp(180.0, 380.0);
-          }),
-          onDragEnd: () => lib.preference('sidebarWidth', lib.sidebarWidth.toStringAsFixed(1)),
-          onReset: () => lib.preference('sidebarWidth', Library.defaultSidebarWidth.toString()),
-        ),
-      ],
-          ],
-        ),
-      ),
-      if (catalog) Expanded(child: AttachmentsCatalogView(
-        lib: lib,
-        onOpenSourceNote: (n) {
-          choose(SystemFolders.all);
-          _selectNoteSingle(n, phone: false);
-        },
-        onError: error,
-      )) else ...[
-        Expanded(child: detail(
-          inspectorVisible: showInspector,
-          concentrating: focusActive,
-        )),
-        if (showInspector)
-          Visibility(
-            visible: !focusActive,
-            maintainState: true,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-          SplitDivider(
-            key: const ValueKey('list-divider'),
-            tooltip: lib.t('Drag to resize outline (double-click to reset)', 'Ширина структуры (двойной клик — сброс)'),
-            onDelta: (dx) => setState(() {
-              lib.listWidth = (panelWidth + 82 - dx).clamp(240.0, 520.0);
-            }),
-            onDragEnd: () => lib.preference('listWidth', lib.listWidth.toStringAsFixed(1)),
-            onReset: () => lib.preference('listWidth', Library.defaultListWidth.toString()),
+        .clamp(168.0, (available - (_libraryCollapsed ? 0 : navigationWidth) - 395)
+            .clamp(168.0, 438.0));
+    return Row(
+      children: [
+        _paneSlot(
+          focusActive: focusActive,
+          collapsed: _libraryCollapsed,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                key: const ValueKey('focus-library'),
+                width: navigationWidth,
+                child: ColoredBox(
+                  color: cs.surfaceContainerLow,
+                  child: Column(
+                    children: [
+                      _searchField(),
+                      Expanded(
+                        child: FocusShelf(
+                          showFolders: !catalog && lib.showFolders,
+                          browsingFolders: mobilePage == 0,
+                          folders: sidebar(includeTags: false),
+                          notesBuilder: (needsFolderBack) => catalog
+                              ? sidebar(includeTags: false)
+                              : noteList(needsFolderBack: needsFolderBack),
+                          footer: _globalTags(desktop: true),
+                          footerExpanded: lib.showGlobalTags,
+                        ),
+                      ),
+                      _paneChevron(collapsed: false),
+                    ],
+                  ),
+                ),
+              ),
+              SplitDivider(
+                key: const ValueKey('sidebar-divider'),
+                tooltip: lib.t('Drag to resize library (double-click to reset)', 'Ширина библиотеки (двойной клик — сброс)'),
+                onDelta: (dx) => setState(() {
+                  lib.sidebarWidth = (navigationWidth - 82 + dx).clamp(180.0, 380.0);
+                }),
+                onDragEnd: () => lib.preference('sidebarWidth', lib.sidebarWidth.toStringAsFixed(1)),
+                onReset: () => lib.preference('sidebarWidth', Library.defaultSidebarWidth.toString()),
+              ),
+            ],
           ),
-          SizedBox(width: panelWidth, child: _inspector(selected!)),
-              ],
+        ),
+        if (catalog)
+          Expanded(
+            child: AttachmentsCatalogView(
+              lib: lib,
+              onOpenSourceNote: (n) {
+                choose(SystemFolders.all);
+                _selectNoteSingle(n, phone: false);
+              },
+              onError: error,
+            ),
+          )
+        else ...[
+          Expanded(
+            child: detail(
+              inspectorVisible: showInspector,
+              concentrating: focusActive,
             ),
           ),
+          if (canInspect)
+            _paneSlot(
+              focusActive: focusActive,
+              right: true,
+              collapsed: !_inspectorOpen,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SplitDivider(
+                    key: const ValueKey('list-divider'),
+                    tooltip: lib.t('Drag to resize outline (double-click to reset)', 'Ширина структуры (двойной клик — сброс)'),
+                    onDelta: (dx) => setState(() {
+                      lib.listWidth = (panelWidth + 82 - dx).clamp(240.0, 520.0);
+                    }),
+                    onDragEnd: () => lib.preference('listWidth', lib.listWidth.toStringAsFixed(1)),
+                    onReset: () => lib.preference('listWidth', Library.defaultListWidth.toString()),
+                  ),
+                  SizedBox(
+                    width: panelWidth,
+                    child: ColoredBox(
+                      color: cs.surfaceContainerLow,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: _inspector(selected!)),
+                          _paneChevron(right: true, collapsed: false),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ],
-    ]);
+    );
   }
 
   Widget _searchField({bool launcher = false}) {
@@ -949,19 +988,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> toggleSidebar() async {
-    if (_libraryCollapsed) {
-      setState(() => _libraryCollapsed = false);
-      if (lib.showFolders) return;
-    }
-    final next = !lib.showFolders;
-    await lib.preference('showFolders', next.toString());
-    if (mounted && MediaQuery.sizeOf(context).width < _wideBreakpoint) {
+  void toggleSidebar() {
+    if (_focusActive) return;
+    if (MediaQuery.sizeOf(context).width < _phoneBreakpoint) {
       setState(() {
         _mobileSwipeDir = mobilePage == 0 ? 1 : -1;
         mobilePage = mobilePage == 0 ? 1 : 0;
       });
+      return;
     }
+    setState(() => _libraryCollapsed = !_libraryCollapsed);
+  }
+
+  Future<void> _toggleFolderSection() async {
+    final show = !lib.showFolders;
+    setState(() {
+      _libraryCollapsed = false;
+      mobilePage = show ? 0 : 1;
+    });
+    await guard(() => lib.preference('showFolders', show.toString()));
   }
 
   Future<void> toggleFullscreen() async {
@@ -2108,8 +2153,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final cs = Theme.of(context).colorScheme;
     final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
     final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
-    final canToggleInspector =
-        view != SystemFolders.attachments && _canInspect(selected);
     final focusActive = _focusActive;
     return Shortcuts(
       shortcuts: _buildShortcuts(),
@@ -2276,25 +2319,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               label: Text(lib.t('Exit focus mode', 'Выйти из фокуса')),
                             )
                           else ...[
-                            if (wide) ...[
-                              const FocusBrand(),
-                              const SizedBox(width: 14),
-                              Icon(Icons.computer_outlined, size: 17, color: cs.onSurfaceVariant),
-                              const SizedBox(width: 7),
-                              Text(lib.t('Local notes', 'Локальные заметки'),
-                                style: const TextStyle(fontSize: 13)),
-                              const SizedBox(width: 10),
-                            ],
-                          IconButton(
-                            key: const ValueKey('folder-sidebar-toggle'),
-                            tooltip: lib.t(
-                              'Toggle sidebar',
-                              'Скрыть или показать папки',
-                            ),
-                            onPressed: toggleSidebar,
-                            icon: const FolioIcon(FolioGlyph.sidebar, size: 19),
-                          ),
-                          const SizedBox(width: 4),
+                            const FocusBrand(),
+                            const SizedBox(width: 14),
                           IconButton(
                             key: const ValueKey('nav-back'),
                             tooltip: lib.t('Back', 'Назад'),
@@ -2334,22 +2360,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             onPressed: _canFocusWorkspace ? _toggleFocusMode : null,
                             icon: const Icon(Icons.center_focus_strong_outlined, size: 20),
                           ),
-                          if (wide)
-                            IconButton(
-                              key: const ValueKey('inspector-toggle'),
-                              tooltip: !canToggleInspector
-                                  ? lib.t('Outline and tags', 'Структура и теги')
-                                  : _inspectorOpen
-                                  ? lib.t('Hide right sidebar', 'Скрыть правую панель')
-                                  : lib.t('Show right sidebar', 'Показать правую панель'),
-                              onPressed: canToggleInspector
-                                  ? () => setState(() => _inspectorOpen = !_inspectorOpen)
-                                  : null,
-                              icon: Transform.flip(
-                                flipX: true,
-                                child: const FolioIcon(FolioGlyph.sidebar, size: 19),
-                              ),
-                            ),
                           _SyncStatusDot(
                             key: const ValueKey('sync-status-dot-desktop'),
                             lib: lib,
@@ -2369,6 +2379,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             icon: const Icon(AppIcons.more, size: 20),
                             onSelected: (v) async {
                               switch (v) {
+                                 case 'new_note':
+                                   newNote();
+                                 case 'folder_section':
+                                   await _toggleFolderSection();
                                 case 'quick_note':
                                   await Native.openQuickNote();
                                 case 'fullscreen':
@@ -2380,6 +2394,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               }
                             },
                             itemBuilder: (_) => [
+                               PopupMenuItem(
+                                 key: const ValueKey('workspace-new-note'),
+                                 value: 'new_note',
+                                 child: Row(
+                                   children: [
+                                     const FolioIcon(FolioGlyph.compose, size: 18),
+                                     const SizedBox(width: 10),
+                                     Text(lib.t('New note', 'Новая заметка')),
+                                   ],
+                                 ),
+                               ),
+                               CheckedPopupMenuItem(
+                                 key: const ValueKey('workspace-folders-visibility'),
+                                 value: 'folder_section',
+                                 checked: lib.showFolders,
+                                 child: Text(lib.t('Folder section', 'Раздел папок')),
+                               ),
                               if (Platform.isWindows)
                                 PopupMenuItem(
                                   value: 'quick_note',
@@ -2480,12 +2511,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         : medium
                         ? Row(
                             children: [
-                              Visibility(
-                                visible: !focusActive,
-                                maintainState: true,
+                              _paneSlot(
+                                focusActive: focusActive,
+                                collapsed: _libraryCollapsed,
                                 child: SizedBox(
-                                width: 270,
-                                child: AnimatedSwitcher(
+                                  width: 270,
+                                  child: ColoredBox(
+                                    color: cs.surfaceContainerLow,
+                                    child: Column(
+                                      children: [
+                                        Expanded(child: AnimatedSwitcher(
                                   duration: AppMotion.duration(
                                     context,
                                     AppMotion.normal,
@@ -2516,12 +2551,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     key: ValueKey(
                                       mobilePage == 0 ? 'med-sb' : 'med-list',
                                     ),
-                                    child: mobilePage == 0
+                                    child: mobilePage == 0 && lib.showFolders
                                         ? sidebar()
                                         : noteList(),
                                   ),
+                                        )),
+                                        _paneChevron(collapsed: false),
+                                      ],
+                                    ),
+                                  ),
                                 ),
-                              ),
                               ),
                               Expanded(
                                 child: view == SystemFolders.attachments
@@ -2614,43 +2653,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             .toList()
           ..sort();
     if (tags.isEmpty) return null;
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(
+        19, desktop || phone ? 2 : 12, 12, desktop || phone ? 2 : 6,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.sell_outlined, size: 15, color: cs.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              lib.t('Tags', 'Теги'),
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (selectedTags.isNotEmpty) ...[
+            IconButton(
+              key: const ValueKey('tag-bulk-delete'),
+              tooltip: lib.t('Delete selected tags', 'Удалить выбранные теги'),
+              icon: Icon(Icons.delete_outline, size: 16, color: cs.error),
+              onPressed: _bulkDeleteSelectedTags,
+            ),
+            IconButton(
+              key: const ValueKey('tag-filter-clear'),
+              tooltip: lib.t('Clear tag filter', 'Сбросить фильтр тегов'),
+              icon: const Icon(Icons.close, size: 16),
+              onPressed: () => choose(SystemFolders.all),
+            ),
+          ],
+          IconButton(
+            key: const ValueKey('global-tags-toggle'),
+            tooltip: lib.showGlobalTags
+                ? lib.t('Collapse tags', 'Свернуть теги')
+                : lib.t('Expand tags', 'Развернуть теги'),
+            onPressed: () => guard(() => lib.preference(
+              'showGlobalTags',
+              (!lib.showGlobalTags).toString(),
+            )),
+            style: phone
+                ? IconButton.styleFrom(minimumSize: const Size.square(48))
+                : null,
+            icon: Icon(
+              lib.showGlobalTags ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+              size: 20,
+            ),
+          ),
+        ],
+      ),
+    );
     final contents = Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          key: _tagAnchor,
-          padding: const EdgeInsets.fromLTRB(19, 12, 14, 6),
-          child: Row(
-            children: [
-              Icon(Icons.sell_outlined, size: 15, color: cs.onSurfaceVariant),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  lib.t('Tags', 'Теги'),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (selectedTags.isNotEmpty) ...[
-                IconButton(
-                  key: const ValueKey('tag-bulk-delete'),
-                  tooltip: lib.t('Delete selected tags', 'Удалить выбранные теги'),
-                  icon: Icon(Icons.delete_outline, size: 16, color: cs.error),
-                  onPressed: _bulkDeleteSelectedTags,
-                ),
-                IconButton(
-                  key: const ValueKey('tag-filter-clear'),
-                  tooltip: lib.t('Clear tag filter', 'Сбросить фильтр тегов'),
-                  icon: const Icon(Icons.close, size: 16),
-                  onPressed: () => choose(SystemFolders.all),
-                ),
-              ],
-            ],
-          ),
-        ),
         if (selectedTags.length > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
@@ -2698,21 +2753,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ],
     );
-    if (!desktop) return contents;
+    if (!desktop) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [header, if (lib.showGlobalTags) contents],
+      );
+    }
     return DecoratedBox(
       key: const ValueKey('focus-tags-footer'),
       decoration: BoxDecoration(
         color: cs.surfaceContainer,
         border: Border(top: BorderSide(color: cs.outlineVariant)),
       ),
-      child: Scrollbar(
-        controller: _tagsScroll,
-        child: SingleChildScrollView(
-          controller: _tagsScroll,
-          primary: false,
-          physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
-          child: contents,
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          if (lib.showGlobalTags)
+            Flexible(
+              child: Scrollbar(
+                controller: _tagsScroll,
+                child: SingleChildScrollView(
+                  controller: _tagsScroll,
+                  primary: false,
+                  physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+                  child: contents,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -3416,7 +3487,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return '${date.year}';
   }
 
-  Widget noteList() {
+  Widget noteList({bool needsFolderBack = false}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final currentFolder = lib.folders
@@ -3531,7 +3602,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     },
                     icon: const Icon(Icons.arrow_back_rounded, size: 22),
                   )
-                else if (MediaQuery.sizeOf(context).width < _wideBreakpoint)
+                else if (needsFolderBack ||
+                    MediaQuery.sizeOf(context).width < _wideBreakpoint)
                   IconButton(
                     key: const ValueKey('back-to-folders'),
                     tooltip: lib.t('Folders', 'Папки'),
