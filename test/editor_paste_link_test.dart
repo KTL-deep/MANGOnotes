@@ -52,7 +52,7 @@ void main() {
         'Done',
       ]);
       expect(note.blocks.map((block) => block['list'] ?? block['type']), [
-        'check',
+        'dash',
         'bullet',
         'number',
         'check',
