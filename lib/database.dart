@@ -217,6 +217,9 @@ class NoteDatabase {
   Future<void> setting(String id, String value) => execute(
     'INSERT OR REPLACE INTO settings VALUES (${quote(id)},${quote(value)})',
   );
+  Future<void> removeSetting(String id) =>
+      execute('DELETE FROM settings WHERE id=${quote(id)}');
+
   Future<String?> getSetting(String id) async {
     final rows = await query(
       'SELECT value FROM settings WHERE id=${quote(id)}',

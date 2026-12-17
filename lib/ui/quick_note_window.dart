@@ -9,6 +9,7 @@ import '../library.dart';
 import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
+import 'tag_pill.dart';
 import 'theme.dart';
 
 /// Compact floating Quick Note window for Windows (`--quick-note`).
@@ -240,9 +241,12 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
       ],
       theme: FolioTheme.build(dark: false, accentId: lib.accent),
       darkTheme: FolioTheme.build(dark: true, accentId: lib.accent),
-      builder: (context, child) => Shortcuts(
-        shortcuts: kPhysicalTextEditingShortcuts,
-        child: child ?? const SizedBox.shrink(),
+      builder: (context, child) => TagColorScope(
+        lib: lib,
+        child: Shortcuts(
+          shortcuts: kPhysicalTextEditingShortcuts,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
       home: Builder(
         builder: (context) {
