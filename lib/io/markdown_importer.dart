@@ -32,7 +32,34 @@ class MarkdownImporter {
     r'^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$',
   );
 
-  static ImportedMarkdownNote parse(String raw, {String fallbackTitle = ''}) {
+  /// Returns a native fragment only if the clipboard actually contains Markdown.
+  /// Unlike file imports, paste never consumes a heading or frontmatter as
+  /// metadata for an existing note.
+  static List<Map<String, dynamic>>? parseClipboard(String raw) {
+    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    if (normalized.trim().isEmpty) return null;
+    final lines = normalized.split('\n');
+    final hasBlockSyntax = lines.any((line) {
+      final trimmed = line.trim();
+      return _headingRe.hasMatch(trimmed) ||
+          _checkRe.hasMatch(line) ||
+          _bulletRe.hasMatch(line) ||
+          _dashRe.hasMatch(line) ||
+          _numberRe.hasMatch(line) ||
+          _hrRe.hasMatch(line) ||
+          _fenceRe.hasMatch(line) ||
+          _quoteRe.hasMatch(trimmed) ||
+          _tableSepRe.hasMatch(line);
+    });
+    if (!hasBlockSyntax && !_inlineTokenRe.hasMatch(normalized)) return null;
+    return parse(normalized, asFragment: true).blocks;
+  }
+
+  static ImportedMarkdownNote parse(
+    String raw, {
+    String fallbackTitle = '',
+    bool asFragment = false,
+  }) {
     final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final lines = normalized.split('\n');
     int i = 0;
@@ -41,7 +68,7 @@ class MarkdownImporter {
     final tagSet = <String>{};
 
     // 1. Optional YAML frontmatter (`--- ... ---` at top of file)
-    if (lines.length >= 3 && lines.first.trim() == '---') {
+    if (!asFragment && lines.length >= 3 && lines.first.trim() == '---') {
       int endFm = -1;
       for (int j = 1; j < lines.length && j <= 40; j++) {
         if (lines[j].trim() == '---' || lines[j].trim() == '...') {
@@ -160,7 +187,8 @@ class MarkdownImporter {
       if (hMatch != null) {
         final level = hMatch.group(1)!.length;
         final inline = _parseInline(hMatch.group(2)!);
-        if (level == 1 &&
+        if (!asFragment &&
+            level == 1 &&
             !consumedFirstH1AsTitle &&
             blocks.isEmpty &&
             (title.isEmpty || title == fallbackTitle.trim())) {
@@ -169,7 +197,11 @@ class MarkdownImporter {
           i++;
           continue;
         }
-        final style = level <= 2 ? 'heading' : 'subheading';
+        final style = asFragment && level == 1
+            ? 'title'
+            : level <= 2
+            ? 'heading'
+            : 'subheading';
         final marks = <Map<String, dynamic>>[
           if (inline.text.isNotEmpty)
             {'a': 0, 'b': inline.text.length, 's': style},

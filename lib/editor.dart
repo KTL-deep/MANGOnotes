@@ -17,6 +17,7 @@ import 'ui/pdf_preview.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
+import 'io/markdown_importer.dart';
 import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
 import 'editor/list_table_utils.dart';
@@ -1841,9 +1842,12 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   Future<bool> pasteClipboardAttachment() async {
-    if (!Platform.isWindows) return false;
+    if (!Platform.isWindows || !_canFind) return false;
+    final targetNote = note;
+    final targetId = activeId;
     final file = await Native.readClipboardAttachment();
-    if (file == null || !mounted) return false;
+    if (file == null || !mounted || !identical(note, targetNote) ||
+        !_canFind || activeId != targetId) return false;
     final activeIndex = note.blocks.indexWhere((b) => b['id'] == activeId);
     _insertAttachment(
       file,
@@ -1922,14 +1926,22 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   Future<void> _smartPasteInBlock(Map<String, dynamic> b, MarkController c) async {
+    final targetNote = note;
+    final initialValue = c.value;
+    final restoreVersion = _restoreVersion;
+    bool stillTarget() => mounted && identical(note, targetNote) &&
+        _canFind && restoreVersion == _restoreVersion &&
+        note.blocks.contains(b) && c.value == initialValue;
+    if (!stillTarget()) return;
     active = c;
     activeId = b['id'] as String;
     if (Platform.isWindows) {
       final pastedFile = await pasteClipboardAttachment();
-      if (pastedFile || !mounted) return;
+      if (pastedFile || !stillTarget()) return;
     }
     // If clipboard holds a standalone URL, insert it as a compact link pill (without showing raw URL text).
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!stillTarget()) return;
     final raw = (clip?.text ?? '').trim();
     if (raw.isNotEmpty &&
         !raw.contains(RegExp(r'\s')) &&
@@ -2123,7 +2135,8 @@ class NoteEditorState extends State<NoteEditor> {
         }
 
         // Route hardware-keyboard paste through the rich clipboard on both platforms.
-        if ((Platform.isWindows || Platform.isAndroid) &&
+        if ((Theme.of(context).platform == TargetPlatform.windows ||
+                Theme.of(context).platform == TargetPlatform.android) &&
             (event.logicalKey == LogicalKeyboardKey.keyV ||
                 event.physicalKey == PhysicalKeyboardKey.keyV) &&
             ctrl &&
@@ -3912,13 +3925,19 @@ class NoteEditorState extends State<NoteEditor> {
     String mode, {
     Map<String, dynamic>? targetBlock,
   }) async {
+    if (!_canFind || _rangeAnchor != null) return;
     if (targetBlock == null) _ensureActiveTextBlock();
     final b = targetBlock ?? activeBlock;
     if (b == null) return;
+    final targetNote = note;
     final c = controller(b);
     final savedValue = c.value;
+    final restoreVersion = _restoreVersion;
     final clip = await Native.readClipboardRich();
-    if (!mounted || !note.blocks.contains(b) || c.value != savedValue) return;
+    if (!mounted || !identical(note, targetNote) || !_canFind ||
+        _rangeAnchor != null || restoreVersion != _restoreVersion ||
+        !note.blocks.contains(b) || c.value != savedValue ||
+        _hasComposition(savedValue)) return;
     if (clip.text.isEmpty && (clip.html == null || clip.html!.isEmpty)) return;
     var text = clip.text;
     var marks = <Map<String, dynamic>>[];
@@ -3926,10 +3945,35 @@ class NoteEditorState extends State<NoteEditor> {
       final stored = RichClipboard.matchStored(text);
       if (stored != null) {
         marks = stored;
-      } else if (clip.html?.isNotEmpty ?? false) {
-        final parsed = RichClipboard.parseHtml(clip.html!);
-        if (parsed.text.isNotEmpty) text = parsed.text;
-        marks = parsed.marks;
+      } else {
+        final parsed = (clip.html?.isNotEmpty ?? false)
+            ? RichClipboard.parseHtml(clip.html!)
+            : null;
+        final normalizedPlain = text.replaceAll(RegExp(r'\r\n?'), '\n');
+        // If HTML has already rendered the markup, retain that rich paste.
+        // If it just wraps the literal source (e.g. copied code), parse it.
+        final fragment = parsed == null ||
+                parsed.text.isEmpty ||
+                parsed.text.trim() == normalizedPlain.trim()
+            ? MarkdownImporter.parseClipboard(text)
+            : null;
+        final single = fragment?.length == 1 ? fragment!.single : null;
+        if (single != null &&
+            single['type'] == 'text' &&
+            single['list'] == null &&
+            single['quote'] != true &&
+            !(single['marks'] as List).any((m) =>
+                m['s'] == 'title' ||
+                m['s'] == 'heading' || m['s'] == 'subheading') &&
+            !normalizedPlain.contains('\n')) {
+          text = single['text'] as String;
+          marks = single['marks'] as List<Map<String, dynamic>>;
+        } else if (fragment != null && _pasteMarkdownBlocks(b, c, fragment)) {
+          return;
+        } else if (parsed != null) {
+          if (parsed.text.isNotEmpty) text = parsed.text;
+          marks = parsed.marks;
+        }
       }
     }
     if (mode == 'original' &&
@@ -3947,6 +3991,74 @@ class NoteEditorState extends State<NoteEditor> {
     b['marks'] = c.marks;
     recordChange();
     focus(b['id'] as String).requestFocus();
+  }
+
+  bool _pasteMarkdownBlocks(
+    Map<String, dynamic> block,
+    MarkController current,
+    List<Map<String, dynamic>> fragment,
+  ) {
+    final index = note.blocks.indexOf(block);
+    if (index < 0 || _hasComposition(current.value)) return false;
+    final source = current.text;
+    final selection = current.selection;
+    final start = selection.isValid ? selection.start.clamp(0, source.length) : source.length;
+    final end = selection.isValid ? selection.end.clamp(start, source.length) : start;
+    final replacement = <Map<String, dynamic>>[];
+
+    Map<String, dynamic> originalSlice(int from, int to) => {
+      ...block,
+      'id': uid(),
+      'text': source.substring(from, to),
+      'marks': _sliceMarks(current.marks, from, to),
+    };
+    if (start > 0) replacement.add(originalSlice(0, start));
+    replacement.addAll(fragment);
+    var caretBlock = replacement.length - 1;
+    var caret = (replacement[caretBlock]['text'] as String?)?.length ?? 0;
+    if (end < source.length) {
+      final suffix = originalSlice(end, source.length);
+      suffix.remove('collapsed');
+      replacement.add(suffix);
+    }
+    if (replacement[caretBlock]['type'] != 'text' &&
+        replacement[caretBlock]['type'] != 'check') {
+      caretBlock++;
+      if (caretBlock == replacement.length) {
+        replacement.add({'id': uid(), 'type': 'text', 'text': '',
+          'marks': <Map<String, dynamic>>[]});
+      }
+      caret = 0;
+    }
+
+    final first = replacement.first;
+    first['id'] = block['id'];
+    final targetNote = note;
+    final restoreVersion = _restoreVersion;
+    setState(() {
+      block
+        ..clear()
+        ..addAll(first);
+      note.blocks.insertAll(index + 1, replacement.skip(1));
+      current.marks = (first['marks'] as List<Map<String, dynamic>>?) ?? [];
+      current.previous = (first['text'] as String?) ?? '';
+      current.value = TextEditingValue(
+        text: current.previous,
+        selection: TextSelection.collapsed(offset: caretBlock == 0 ? caret : 0),
+      );
+    });
+    recordChange();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(note, targetNote) || !_canFind ||
+          restoreVersion != _restoreVersion || !note.blocks.contains(block)) return;
+      final target = caretBlock == 0 ? block : replacement[caretBlock];
+      if (!note.blocks.contains(target)) return;
+      activeId = target['id'] as String;
+      active = controller(target)..selection = TextSelection.collapsed(offset: caret);
+      focus(activeId!).requestFocus();
+      _ensureActiveBlockVisible();
+    });
+    return true;
   }
 
   bool _pasteListBlocks(
