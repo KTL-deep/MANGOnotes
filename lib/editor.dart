@@ -11,6 +11,7 @@ import 'editor/note_find.dart';
 import 'editor/note_find_bar.dart';
 import 'editor/focus_toolbar.dart';
 import 'editor/file_drop_target.dart';
+import 'editor/inline_tag.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
 import 'data/shortcut_config.dart';
@@ -28,6 +29,7 @@ import 'platform.dart';
 import 'ui/icons.dart';
 import 'ui/link_dialog.dart';
 import 'ui/motion.dart';
+import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
@@ -678,6 +680,8 @@ class NoteEditor extends StatefulWidget {
   State<NoteEditor> createState() => NoteEditorState();
 }
 
+typedef _ListPoint = ({String id, int offset});
+
 class NoteEditorState extends State<NoteEditor> {
   bool showFormatting = false;
   bool _findOpen = false;
@@ -1327,13 +1331,10 @@ class NoteEditorState extends State<NoteEditor> {
       return;
     }
 
-    final tagMatch = RegExp(
-      r'(?:^|[^\p{L}\p{N}_-])#([\p{L}\p{N}_-]*)$',
-      unicode: true,
-    ).firstMatch(prefix);
-    final tagHits = tagMatch == null
+    final typedTag = InlineTag.prefix(prefix);
+    final tagHits = typedTag == null
         ? const <String>[]
-        : TagUtils.suggestions(lib.tags(), tagMatch.group(1)!, limit: 6);
+        : TagUtils.suggestions(lib.tags(), typedTag, limit: 6);
     if (_linkSuggestions.isNotEmpty ||
         tagHits.join('|') != _tagSuggestions.join('|')) {
       setState(() {
@@ -1343,20 +1344,40 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  // The controller listener records both changes together, so Undo restores
+  // the typed token and removes only tags introduced by that operation.
+  void _storeInlineTag(String tag) {
+    final existing = note.tags.split(RegExp(r'[\s,;]+')).map(TagUtils.normalize);
+    if (existing.contains(tag)) return;
+    note.tags = [note.tags.trim(), tag].where((s) => s.isNotEmpty).join(' ');
+    tags.text = note.tags;
+  }
+
   void _acceptInlineTag(String tag) {
     final c = active;
-    if (c == null || !c.selection.isValid || !c.selection.isCollapsed) return;
-    final offset = c.selection.baseOffset;
-    final prefix = c.text.substring(0, offset);
-    final hashIdx = prefix.lastIndexOf('#');
-    if (hashIdx < 0) return;
-    final nextText = c.text.replaceRange(hashIdx, offset, '$tag ');
-    c.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: hashIdx + tag.length + 1),
-    );
-    setState(() => _tagSuggestions = const []);
+    if (c == null || !_canFind || _rangeAnchor != null) return;
+    final edit = InlineTag.consume(c.value, suggestion: tag);
+    if (edit == null) return;
+    _storeInlineTag(edit.tag);
+    c.value = edit.value;
     if (activeId != null) focuses[activeId]?.requestFocus();
+  }
+
+  TextEditingValue? _finishInlineTag(
+    Map<String, dynamic> block,
+    TextEditingValue old, {
+    required bool newline,
+  }) {
+    if (!_canFind || _rangeAnchor != null) return null;
+    final edit = InlineTag.consume(old, newline: newline);
+    if (edit == null) return null;
+    _storeInlineTag(edit.tag);
+    if (block['quote'] == true) {
+      _pendingQuoteEnter = newline && _isEmptyQuoteLine(edit.value)
+          ? (blockId: block['id'] as String, value: edit.value)
+          : null;
+    }
+    return edit.value;
   }
 
   /// Completes a `>>` trigger into a real internal note or section link with auto-title sync.
@@ -2116,6 +2137,22 @@ class NoteEditorState extends State<NoteEditor> {
         // a soft-break alias. Only two ordinary presses can end the quote.
         final enter = key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter;
+        if ((enter || key == LogicalKeyboardKey.space) &&
+            !shift && !ctrl && !alt && !HardwareKeyboard.instance.isMetaPressed &&
+            event is KeyDownEvent && (b['type'] == 'text' || b['type'] == 'check')) {
+          final c = controller(b);
+          if (!_hasComposition(c.value)) {
+            final finished = _finishInlineTag(b, c.value, newline: enter);
+            if (finished != null) {
+              c.value = finished;
+              if (enter && b['quote'] != true && !_handleHeadingEnter(b, c)) {
+                continueList(b, c.text);
+              }
+              _ensureActiveBlockVisible();
+              return KeyEventResult.handled;
+            }
+          }
+        }
         if (enter && b['type'] == 'text' && b['quote'] == true && !alt &&
             !HardwareKeyboard.instance.isMetaPressed && !(ctrl && shift)) {
           final c = controller(b);
@@ -4694,7 +4731,121 @@ class NoteEditorState extends State<NoteEditor> {
   Map<String, dynamic>? get activeBlock =>
       note.blocks.where((b) => b['id'] == activeId).firstOrNull;
 
+  void _setListKind(Map<String, dynamic> block, String kind) {
+    if (kind == 'check') {
+      final done = block['type'] == 'check' && block['done'] == true;
+      block['type'] = 'check';
+      block.remove('list');
+      block['done'] = done;
+    } else {
+      block['type'] = 'text';
+      block.remove('done');
+      block['list'] = kind;
+    }
+  }
+
+  void _restoreListRange(_ListPoint anchor, _ListPoint extent, bool whole) {
+    final version = _restoreVersion;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || version != _restoreVersion || !_canFind) return;
+      _extendRange(anchor, extent, selectWholeItems: whole);
+      focus(anchor.id).requestFocus();
+    });
+  }
+
+  // Return false only for a caret: keep each command's original fallback.
+  // The focused field can have a collapsed selection within a document range.
+  bool _formatSelectedLines(String kind) {
+    if (!_canFind) return true;
+    final slices = {..._rangeSlices};
+    var anchor = _rangeAnchor;
+    var extent = _rangeExtent;
+    final whole = _includeEmptyRangeEnd;
+    if (anchor == null || extent == null) {
+      final id = activeId;
+      final selection = active?.selection;
+      if (id == null || selection == null || !selection.isValid ||
+          selection.isCollapsed) return false;
+      anchor = (id: id, offset: selection.baseOffset);
+      extent = (id: id, offset: selection.extentOffset);
+      slices[id] = (start: selection.start, end: selection.end, wholeItem: false);
+    }
+    final originalAnchor = anchor;
+    final originalExtent = extent;
+    var newAnchor = originalAnchor;
+    var newExtent = originalExtent;
+    final visible = _editableVisibleBlocks().map((b) => b['id']).toSet();
+    if (!visible.containsAll(slices.keys)) return true;
+
+    final result = <Map<String, dynamic>>[];
+    final selected = <Map<String, dynamic>>[];
+    for (final block in note.blocks) {
+      final id = block['id'] as String;
+      final slice = slices[id];
+      if (slice == null ||
+          (slice.start == slice.end && !slice.wholeItem &&
+              (id == slices.keys.last || slice.start != 0))) {
+        result.add(block);
+        continue;
+      }
+      final c = controller(block);
+      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) {
+        return true;
+      }
+      final text = c.text;
+      if (slice.end > text.length) return true;
+
+      // Split only at explicit newlines in the selected span. The untouched
+      // prefix and suffix each remain a single block, including blank lines.
+      void emit(int from, int to, {bool format = false}) {
+        final newId = from == 0 ? id : uid();
+        final part = <String, dynamic>{
+          ...block,
+          'id': newId,
+          'text': text.substring(from, to),
+          'marks': _sliceMarks(c.marks, from, to),
+        };
+        result.add(part);
+        if (format) selected.add(part);
+        if (originalAnchor.id == id && originalAnchor.offset >= from && originalAnchor.offset <= to) {
+          newAnchor = (id: newId, offset: originalAnchor.offset - from);
+        }
+        if (originalExtent.id == id && originalExtent.offset >= from && originalExtent.offset <= to) {
+          newExtent = (id: newId, offset: originalExtent.offset - from);
+        }
+      }
+
+      var from = slice.start == 0 ? 0 : text.lastIndexOf('\n', slice.start - 1) + 1;
+      if (from > 0) emit(0, from - 1);
+      while (true) {
+        final newline = text.indexOf('\n', from);
+        emit(from, newline < 0 ? text.length : newline, format: true);
+        if (newline < 0) break;
+        from = newline + 1;
+        if (from >= slice.end) {
+          emit(from, text.length);
+          break;
+        }
+      }
+    }
+    if (selected.isEmpty) return true;
+    final remove = kind != 'check' && selected.every((b) => b['list'] == kind);
+    for (final part in selected) {
+      if (remove) {
+        part.remove('list');
+      } else {
+        _setListKind(part, kind);
+      }
+    }
+    note.blocks = result;
+    restoreSnapshot(document());
+    recordChange();
+    _restoreListRange(newAnchor, newExtent, whole);
+    return true;
+  }
+
   void listStyle(String kind) {
+    if (_formatSelectedLines(kind)) return;
     _ensureActiveTextBlock();
     final b = activeBlock;
     if (b == null) {
@@ -4745,6 +4896,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void convertTextToChecklist() {
+    if (_formatSelectedLines('check')) return;
     _ensureActiveTextBlock();
     final b = activeBlock;
     if (b == null || b['type'] != 'text') {
@@ -5310,7 +5462,9 @@ class NoteEditorState extends State<NoteEditor> {
               'focus-checklist',
               lib.t('Add checklist item', 'Добавить задачу'),
               Icons.checklist_rounded,
-              () => add('check'),
+              () {
+                if (!_formatSelectedLines('check')) add('check');
+              },
               priority: 1,
             ),
             FocusTool(
@@ -5560,6 +5714,7 @@ class NoteEditorState extends State<NoteEditor> {
     TextSelection? priorSelection;
     ({int start, int end, int length, List<Map<String, dynamic>> marks})? explicit;
     var activeDialog = true;
+    final pendingTags = <String>{};
 
     bool isHigh(int value) => value >= 0xD800 && value <= 0xDBFF;
     bool isLow(int value) => value >= 0xDC00 && value <= 0xDFFF;
@@ -5714,6 +5869,57 @@ class NoteEditorState extends State<NoteEditor> {
 
 
     var applied = false;
+    _ListPoint? selectionBase;
+    _ListPoint? selectionEnd;
+    void apply(BuildContext dialog, StateSetter update, {bool checklist = false}) {
+      if (!mounted || !identical(note, targetNote) ||
+          jsonEncode(note.blocks) != baseline) {
+        update(() {});
+        return;
+      }
+      // Refuse to save a partially composed IME candidate.
+      if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) {
+        FocusScope.of(dialog).unfocus();
+        return;
+      }
+      if (!_canFind) return;
+      trackParagraphs();
+      for (final tag in pendingTags) {
+        _storeInlineTag(tag);
+        applied = true;
+      }
+      if (checklist || c.text != initial || jsonEncode(committedMarks) != jsonEncode(marks)) {
+        var position = 0;
+        final lines = c.text.split('\n');
+        final replaced = <Map<String, dynamic>>[];
+        for (var i = 0; i < lines.length; i++) {
+          final end = position + lines[i].length;
+          final id = paragraphIds[i];
+          final part = <String, dynamic>{
+            'id': id, 'type': 'text', 'text': lines[i],
+            'marks': _sliceMarks(c.marks, position, end),
+          };
+          if (checklist) {
+            final sel = c.selection;
+            if (sel.start <= end && sel.end > position) {
+              _setListKind(part, 'check');
+            }
+            if (sel.baseOffset >= position && sel.baseOffset <= end) {
+              selectionBase = (id: id, offset: sel.baseOffset - position);
+            }
+            if (sel.extentOffset >= position && sel.extentOffset <= end) {
+              selectionEnd = (id: id, offset: sel.extentOffset - position);
+            }
+          }
+          replaced.add(part);
+          position = end + 1;
+        }
+        note.blocks = replaced;
+        applied = true;
+      }
+      Navigator.pop(dialog);
+    }
+
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<void>(
       context: context,
@@ -5747,6 +5953,16 @@ class NoteEditorState extends State<NoteEditor> {
                     },
                     child: TextField(
                     key: const ValueKey('continuous-document-field'),
+                    inputFormatters: [
+                      TextInputFormatter.withFunction((old, next) {
+                        final delimiter = InlineTag.delimiter(old, next);
+                        if (delimiter == null) return next;
+                        final edit = InlineTag.consume(old, newline: delimiter == '\n');
+                        if (edit == null) return next;
+                        pendingTags.add(edit.tag);
+                        return edit.value;
+                      }),
+                    ],
                     contextMenuBuilder: (_, editable) =>
                         AdaptiveTextSelectionToolbar.buttonItems(
                           anchors: editable.contextMenuAnchors,
@@ -5786,34 +6002,20 @@ class NoteEditorState extends State<NoteEditor> {
               onPressed: () => Navigator.pop(dialog),
               child: Text(lib.t('Cancel', 'Отмена')),
             ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: c,
+              builder: (_, value, _) => IconButton(
+                key: const ValueKey('continuous-checklist'),
+                tooltip: lib.t('Apply and convert selected lines to tasks',
+                    'Применить и превратить выделенные строки в задачи'),
+                icon: const Icon(Icons.checklist_rounded),
+                onPressed: value.selection.isValid && !value.selection.isCollapsed
+                    ? () => apply(dialog, update, checklist: true)
+                    : null,
+              ),
+            ),
             FilledButton(
-              onPressed: () {
-                if (!mounted || !identical(note, targetNote) ||
-                    jsonEncode(note.blocks) != baseline) {
-                  update(() {});
-                  return;
-                }
-                // Refuse to save a partially composed IME candidate.
-                if (c.value.isComposingRangeValid && !c.value.composing.isCollapsed) {
-                  FocusScope.of(dialog).unfocus();
-                  return;
-                }
-                trackParagraphs();
-                if (c.text != initial || jsonEncode(committedMarks) != jsonEncode(marks)) {
-                  var position = 0;
-                  final lines = c.text.split('\n');
-                  final replaced = <Map<String, dynamic>>[];
-                  for (var i = 0; i < lines.length; i++) {
-                    final end = position + lines[i].length;
-                    replaced.add({'id': paragraphIds[i], 'type': 'text',
-                      'text': lines[i], 'marks': _sliceMarks(c.marks, position, end)});
-                    position = end + 1;
-                  }
-                  note.blocks = replaced;
-                  applied = true;
-                }
-                Navigator.pop(dialog);
-              },
+              onPressed: () => apply(dialog, update),
               child: Text(lib.t('Apply', 'Применить')),
             ),
           ],
@@ -5830,6 +6032,9 @@ class NoteEditorState extends State<NoteEditor> {
       _clearBlockRange();
       restoreSnapshot(document());
       recordChange();
+      if (selectionBase != null && selectionEnd != null) {
+        _restoreListRange(selectionBase!, selectionEnd!, false);
+      }
     }
   }
 
@@ -6462,6 +6667,10 @@ class NoteEditorState extends State<NoteEditor> {
       position: RelativeRect.fromLTRB(pos.dx, pos.dy, pos.dx, pos.dy),
       items: [
         PopupMenuItem(
+          value: 'color',
+          child: Text(tagColorAction(lib)),
+        ),
+        PopupMenuItem(
           value: 'plain',
           child: Text(
             lib.t('Convert to plain text', 'Преобразовать в обычный текст'),
@@ -6477,7 +6686,9 @@ class NoteEditorState extends State<NoteEditor> {
       ],
     );
     if (!mounted || action == null) return;
-    if (action == 'plain') {
+    if (action == 'color') {
+      await showTagColorPicker(context, lib, tag);
+    } else if (action == 'plain') {
       await lib.convertTagToPlainText(tag, onlyNote: note);
       _syncControllersFromNote();
     } else if (action == 'remove') {
@@ -6718,11 +6929,16 @@ class NoteEditorState extends State<NoteEditor> {
             c.selection.isValid && !c.selection.isCollapsed && activeId == b['id'];
         Widget field = TextField(
           controller: c,
-          inputFormatters: isQuote
-              ? [TextInputFormatter.withFunction(
-                  (oldValue, nextValue) => _formatQuoteInput(b, c, oldValue, nextValue),
-                )]
-              : null,
+          inputFormatters: [
+            TextInputFormatter.withFunction((old, next) {
+              final delimiter = InlineTag.delimiter(old, next);
+              if (delimiter != null) {
+                final finished = _finishInlineTag(b, old, newline: delimiter == '\n');
+                if (finished != null) return finished;
+              }
+              return isQuote ? _formatQuoteInput(b, c, old, next) : next;
+            }),
+          ],
           readOnly: _rangeAnchor != null,
           onTap: () {
             _preferredCaretX = -1;
@@ -7422,32 +7638,38 @@ class NoteEditorState extends State<NoteEditor> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () => _activateLink(b, link),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  broken
-                      ? Icons.link_off
-                      : link.isInternal
-                      ? Icons.description_outlined
-                      : Icons.open_in_new,
-                  size: 13.5,
-                  color: broken ? cs.error : cs.primary,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+          Flexible(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => _activateLink(b, link),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    broken
+                        ? Icons.link_off
+                        : link.isInternal
+                        ? Icons.description_outlined
+                        : Icons.open_in_new,
+                    size: 13.5,
                     color: broken ? cs.error : cs.primary,
-                    decoration: broken ? TextDecoration.lineThrough : null,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: broken ? cs.error : cs.primary,
+                        decoration: broken ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           if (!link.isInternal &&

@@ -1,39 +1,68 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import '../data/tag_tone.dart';
+import '../library.dart';
 
-/// Deterministic multi-color palette for tag pills (tuned for Light and Dark modes).
+/// A null override uses a stable, automatically assigned tone.
 class TagColors {
-  static const List<({Color light, Color dark})> _palette = [
-    (light: Color(0xff0284c7), dark: Color(0xff38bdf8)), // Sky
-    (light: Color(0xffdb2777), dark: Color(0xfff472b6)), // Rose
-    (light: Color(0xff16a34a), dark: Color(0xff4ade80)), // Emerald
-    (light: Color(0xff7c3aed), dark: Color(0xffa78bfa)), // Violet
-    (light: Color(0xffd97706), dark: Color(0xfffbbf24)), // Amber
-    (light: Color(0xff0d9488), dark: Color(0xff2dd4bf)), // Teal
-    (light: Color(0xffea580c), dark: Color(0xfffb923c)), // Coral
-    (light: Color(0xff4f46e5), dark: Color(0xff818cf8)), // Indigo
-    (light: Color(0xffdc2626), dark: Color(0xfff87171)), // Crimson
-    (light: Color(0xff65a30d), dark: Color(0xffa3e635)), // Lime
-    (light: Color(0xff9333ea), dark: Color(0xffc084fc)), // Orchid
-    (light: Color(0xff0891b2), dark: Color(0xff22d3ee)), // Cyan
-  ];
+  static const _palette = {
+    // Dot, light surface and label, Graphite surface and label.
+    TagTone.amber: (0xffb87a13, 0xfff8ebd1, 0xff704400, 0xff3c301d, 0xfff3c36a),
+    TagTone.coral: (0xffcb6553, 0xfff9e3df, 0xff8d352b, 0xff412b2a, 0xffffada0),
+    TagTone.sage: (0xff668e62, 0xffe7efe1, 0xff3e6639, 0xff2c392b, 0xffb6dbaa),
+    TagTone.teal: (0xff368985, 0xffdff0ed, 0xff216763, 0xff223b3a, 0xff9bdad2),
+    TagTone.denim: (0xff5278b9, 0xffe3ebf9, 0xff36588c, 0xff26354c, 0xffa8c6fb),
+    TagTone.lavender: (
+      0xff8468b4,
+      0xffede5f7,
+      0xff604593,
+      0xff352c46,
+      0xffceb7f5,
+    ),
+    TagTone.rose: (0xffb26390, 0xfff6e5ef, 0xff8b3f6b, 0xff3f2939, 0xfff3afd4),
+    TagTone.slate: (0xff737e8c, 0xffe8ebef, 0xff495565, 0xff30353d, 0xffbcc7d5),
+  };
 
-  static Color accentFor(String tag, {required bool dark}) {
-    final normalized = tag.trim().toLowerCase().replaceFirst(
-      RegExp(r'^#+'),
-      '',
+  static ({Color dot, Color background, Color label}) forTag(
+    String tag, {
+    required bool dark,
+    TagTone? tone,
+  }) {
+    if (tone == null) {
+      final normalized = tag.trim().toLowerCase().replaceFirst(
+        RegExp(r'^#+'),
+        '',
+      );
+      final digest = sha256.convert(utf8.encode(normalized)).bytes;
+      tone = TagTone.values[digest.first % TagTone.values.length];
+    }
+    final (base, lightBg, lightText, darkBg, darkText) = _palette[tone]!;
+    return (
+      dot: Color(dark ? darkText : base),
+      background: Color(dark ? darkBg : lightBg),
+      label: Color(dark ? darkText : lightText),
     );
-    final digest = sha256.convert(utf8.encode(normalized)).bytes;
-    final pair = _palette[digest[0] % _palette.length];
-    return dark ? pair.dark : pair.light;
   }
+
+  static Color accentFor(String tag, {required bool dark}) =>
+      forTag(tag, dark: dark).dot;
 }
 
-/// Oval multi-color tag pill with `#` baseline-aligned to the tag label.
+/// Provides the current library to every pill, including those in dialogs.
+class TagColorScope extends InheritedNotifier<Library> {
+  const TagColorScope({super.key, required Library lib, required super.child})
+    : super(notifier: lib);
+
+  static Library? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<TagColorScope>()?.notifier;
+}
+
 class TagPill extends StatelessWidget {
   final String tag;
   final bool selected;
+  final Key? removeKey;
+  final String? removeTooltip;
   final VoidCallback? onTap;
   final VoidCallback? onRemove;
   final void Function(TapDownDetails details)? onSecondaryTapDown;
@@ -46,6 +75,8 @@ class TagPill extends StatelessWidget {
     this.selected = false,
     this.onTap,
     this.onRemove,
+    this.removeKey,
+    this.removeTooltip,
     this.onSecondaryTapDown,
     this.onLongPressStart,
     this.fontSize = 13,
@@ -54,41 +85,44 @@ class TagPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final hue = TagColors.accentFor(tag, dark: dark);
-    final labelText = tag.startsWith('#') ? tag.substring(1) : tag;
-
-    final bg = selected
-        ? hue.withValues(alpha: dark ? .34 : .22)
-        : hue.withValues(alpha: dark ? .18 : .12);
-    final border = selected
-        ? hue.withValues(alpha: dark ? .85 : .75)
-        : hue.withValues(alpha: dark ? .42 : .32);
-
+    final colors = TagColors.forTag(
+      tag,
+      dark: dark,
+      tone: TagColorScope.maybeOf(context)?.tagColorFor(tag),
+    );
+    final labelText = tag.replaceFirst(RegExp(r'^#+'), '');
+    final dotSize = fontSize * .58;
     final content = Container(
-      padding: EdgeInsets.fromLTRB(11, 5, onRemove != null ? 6 : 11, 5),
+      padding: EdgeInsets.fromLTRB(
+        10,
+        onRemove == null ? 5 : 1,
+        onRemove != null ? 3 : 11,
+        onRemove == null ? 5 : 1,
+      ),
       decoration: BoxDecoration(
-        color: bg,
+        color: colors.background,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: border, width: selected ? 1.4 : 1.0),
+        border: Border.all(
+          color: selected ? colors.dot : Colors.transparent,
+          width: 1.4,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Flexible(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: '#',
-                    style: TextStyle(
-                      letterSpacing: 1.5,
-                      color: hue.withValues(alpha: .82),
-                    ),
-                  ),
-                  TextSpan(text: labelText),
-                ],
+          SizedBox.square(
+            dimension: dotSize,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.dot,
+                shape: BoxShape.circle,
               ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              labelText,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -96,25 +130,25 @@ class TagPill extends StatelessWidget {
                 height: 1.15,
                 leadingDistribution: TextLeadingDistribution.even,
                 fontWeight: FontWeight.w600,
-                color: hue,
+                color: colors.label,
               ),
             ),
           ),
-          if (onRemove != null) ...[
-            const SizedBox(width: 4),
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: onRemove,
-              child: Padding(
-                padding: const EdgeInsets.all(1),
-                child: Icon(
-                  Icons.close,
-                  size: fontSize,
-                  color: hue.withValues(alpha: .8),
-                ),
+          if (onRemove != null)
+            IconButton(
+              key: removeKey,
+              onPressed: onRemove,
+              tooltip:
+                  removeTooltip ??
+                  MaterialLocalizations.of(context).deleteButtonTooltip,
+              style: IconButton.styleFrom(
+                minimumSize: const Size.square(24),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: EdgeInsets.zero,
+                foregroundColor: colors.label,
               ),
+              icon: Icon(Icons.close, size: fontSize + 1),
             ),
-          ],
         ],
       ),
     );
@@ -137,6 +171,8 @@ class TagPill extends StatelessWidget {
         child: wrapped,
       );
     }
-    return wrapped;
+    return onTap == null
+        ? wrapped
+        : Semantics(selected: selected, child: wrapped);
   }
 }

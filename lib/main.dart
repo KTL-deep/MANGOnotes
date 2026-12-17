@@ -31,13 +31,14 @@ import 'ui/share_link_sheet.dart';
 import 'ui/smart_folder_dialog.dart';
 import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
+import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.6.3',
+  defaultValue: '1.6.4',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -210,9 +211,12 @@ class _FolioState extends State<Folio> {
         darkTheme: FolioTheme.build(dark: true, accentId: widget.lib.accent),
         builder: (context, child) {
           _syncNativeChrome(Theme.of(context).brightness);
-          return Shortcuts(
-            shortcuts: kPhysicalTextEditingShortcuts,
-            child: child ?? const SizedBox.shrink(),
+          return TagColorScope(
+            lib: widget.lib,
+            child: Shortcuts(
+              shortcuts: kPhysicalTextEditingShortcuts,
+              child: child ?? const SizedBox.shrink(),
+            ),
           );
         },
         home: _openError != null
@@ -1411,6 +1415,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _chooseTagColor() async {
+    final tag = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(lib.t('Choose a tag', 'Выбрать тег')),
+        children: [
+          for (final tag in lib.tags())
+            SimpleDialogOption(
+              key: ValueKey('choose-tag-color-$tag'),
+              onPressed: () => Navigator.pop(ctx, tag),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TagPill(tag: tag),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (mounted && tag != null) {
+      await showTagColorPicker(context, lib, tag);
+    }
+  }
+
   Future<void> _showTagMenu(String tag, Offset position) async {
     final action = await showMenu<String>(
       context: context,
@@ -1421,6 +1448,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         position.dy,
       ),
       items: [
+        PopupMenuItem(
+          value: 'color',
+          child: Text(tagColorAction(lib)),
+        ),
         PopupMenuItem(
           value: 'rename',
           child: Text(lib.t('Rename tag…', 'Переименовать тег…')),
@@ -1446,6 +1477,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
     if (!mounted || action == null) return;
     switch (action) {
+      case 'color':
+        await showTagColorPicker(context, lib, tag);
       case 'rename':
         final raw = await askText(
           lib.t('Rename tag', 'Переименовать тег'),
@@ -2666,8 +2699,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       child: Row(
         children: [
-          Icon(Icons.sell_outlined, size: 15, color: cs.onSurfaceVariant),
-          const SizedBox(width: 8),
+          IconButton(
+            key: const ValueKey('tag-colors'),
+            tooltip: lib.t('Tag colors', 'Цвета тегов'),
+            onPressed: _chooseTagColor,
+            style: IconButton.styleFrom(
+              foregroundColor: cs.onSurfaceVariant,
+              minimumSize: Size.square(phone ? 48 : 36),
+              padding: EdgeInsets.zero,
+            ),
+            icon: const Icon(Icons.palette_outlined, size: 17),
+          ),
           Expanded(
             child: Text(
               lib.t('Tags', 'Теги'),

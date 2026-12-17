@@ -7,6 +7,7 @@ import 'data/migrations.dart';
 import 'data/note_search_index.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
+import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'database.dart';
 import 'editor/link_utils.dart';
@@ -101,6 +102,7 @@ class Library extends ChangeNotifier {
   bool autoCorrect = true;
   bool autoSortChecklists = false;
   String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
+  final _tagColors = <String, TagTone>{};
   bool quickNoteAlwaysOnTop = true;
   bool quickNoteResumeLast = true;
   String quickNoteHotCorner = 'off';
@@ -155,6 +157,36 @@ class Library extends ChangeNotifier {
       }
     }
     return found.toList()..sort();
+  }
+
+  /// A local appearance preference, independent of note content and sync.
+  TagTone? tagColorFor(String tag) => _tagColors[TagTone.preferenceKey(tag)];
+
+  Future<void> setTagColor(String tag, TagTone? tone) async {
+    final key = TagTone.preferenceKey(tag);
+    if (key == null || _tagColors[key] == tone) return;
+    if (tone == null) {
+      await db.removeSetting(key);
+      _tagColors.remove(key);
+    } else {
+      await db.setting(key, tone.name);
+      _tagColors[key] = tone;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _loadTagColors() async {
+    final prefix = TagTone.preferencePrefix;
+    final entries = await db.query(
+      "SELECT id || ':' || value FROM settings WHERE id GLOB '$prefix*'",
+    );
+    _tagColors.clear();
+    for (final entry in entries) {
+      final split = entry.lastIndexOf(':');
+      if (split != prefix.length + 64) continue;
+      final tone = TagTone.fromId(entry.substring(split + 1));
+      if (tone != null) _tagColors[entry.substring(0, split)] = tone;
+    }
   }
 
   /// Finds the most recently edited unlocked Quick Note (when [forceNew] is false
@@ -372,6 +404,7 @@ class Library extends ChangeNotifier {
         (await db.getSetting('autoSortChecklists') ?? 'false') == 'true';
     final tm = await db.getSetting('tagMatchMode');
     tagMatchMode = tm == 'any' ? 'any' : 'all';
+    await _loadTagColors();
     quickNoteAlwaysOnTop =
         (await db.getSetting('quickNoteAlwaysOnTop') ?? 'true') != 'false';
     quickNoteResumeLast =

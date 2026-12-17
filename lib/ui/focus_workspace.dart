@@ -5,6 +5,8 @@ import '../library.dart';
 import '../data/smart_folder_rules.dart';
 import '../models.dart';
 import 'icons.dart';
+import 'tag_color_picker.dart';
+import 'tag_pill.dart';
 import 'theme.dart';
 
 /// The native launcher artwork is reused verbatim, not redrawn by the UI.
@@ -161,38 +163,14 @@ class _FocusInspectorState extends State<FocusInspector> {
       ],
     );
     Widget pill(String tag, {required bool removable}) {
-      return Container(
+      return TagPill(
         key: ValueKey('inspector-tag-$tag'),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerHighest,
-          borderRadius: AppRadii.brPill,
-        ),
-        constraints: const BoxConstraints(minHeight: 28),
-        padding: EdgeInsets.fromLTRB(10, 4, removable ? 4 : 10, 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                removable ? tag.replaceFirst('#', '') : tag,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, color: cs.onSurface),
-              ),
-            ),
-            if (removable)
-              IconButton(
-                key: ValueKey('inspector-remove-$tag'),
-                style: IconButton.styleFrom(
-                  minimumSize: const Size.square(24),
-                  padding: EdgeInsets.zero,
-                ),
-                icon: const Icon(Icons.close, size: 14),
-                tooltip: lib.t('Remove tag', 'Убрать тег'),
-                onPressed: () => widget.removeTag(tag),
-              ),
-          ],
-        ),
+        tag: tag,
+        removeKey: ValueKey('inspector-remove-$tag'),
+        removeTooltip: lib.t('Remove tag', 'Убрать тег'),
+        onRemove: removable ? () => widget.removeTag(tag) : null,
+        onSecondaryTapDown: (_) => showTagColorPicker(context, lib, tag),
+        onLongPressStart: (_) => showTagColorPicker(context, lib, tag),
       );
     }
 
@@ -317,10 +295,17 @@ class _FocusInspectorState extends State<FocusInspector> {
                   ),
                 ),
               ),
-              for (final match in matches)
-                TextButton(
-                  onPressed: () => _save(match),
-                  child: Text(match, overflow: TextOverflow.ellipsis),
+              if (matches.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final match in matches)
+                        TagPill(tag: match, onTap: () => _save(match)),
+                    ],
+                  ),
                 ),
             ],
           ],

@@ -2580,8 +2580,8 @@ void main(List<String> args) async {
     );
     await uiController.pump(const Duration(milliseconds: 120));
     check(
-      acCtrl.text == 'Check #ideas ',
-      'Tapping an inline tag suggestion completes the tag in the editor',
+      acCtrl.text == 'Check ' && n.tags.split(' ').contains('#ideas'),
+      'Tapping an inline tag suggestion adds metadata and removes the token',
     );
     n.blocks.remove(acBlk);
     s5Editor.recordChange();

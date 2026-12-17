@@ -153,7 +153,8 @@ void main() {
         final tag = _k('inline-tag-suggest-#проект');
         expect(tag, findsOneWidget);
         await _tap(tester, tag);
-        expect(body.text, '#проект ');
+        expect(body.text, isEmpty);
+        expect(note.tags, '#проект');
 
         await tester.enterText(input, '>>Сист');
         await tester.pumpAndSettle();
