@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/data/note_search_index.dart';
 import 'package:folio/database.dart';
 import 'package:folio/models.dart';
+import 'package:folio/library.dart';
 
 Note restored(String id, String text, {bool locked = false}) {
   final note = Note(
@@ -113,6 +114,78 @@ void main() {
       expect(index.lookup(notes, ['😀'], () {}), isNull);
       index.clear();
       expect(skip(miss), isFalse);
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test(
+    'Russian trigram agrees with public exact search before and after edits',
+    () async {
+      final hit = restored('hit-ru', '🚉 ПРИОЗЁРСК у берега. а7Яб. ЁЖИК.');
+      final miss = restored('miss-ru', 'Берег и Приозерск без ё.');
+      final split = restored('split-ru', 'Текст\u0000 ПРИОЗЁРСК у берега');
+      final prefix = restored('prefix-ru', 'недоПРИОЗЁРСКский берег');
+      final decomposed = restored('combining', 'приозе\u0308рск');
+      final locked = restored('locked-ru', 'приозёрск', locked: true);
+      final deleted = restored('deleted-ru', 'приозёрск')..deleted = 1;
+      final notes = [
+        hit,
+        miss,
+        split,
+        prefix,
+        decomposed,
+        locked,
+        deleted,
+        ...List.generate(43, (i) => Note(id: 'ru-$i')),
+      ];
+      final index = NoteSearchIndex();
+      final indexed = Library(searchIndex: index)..notes.addAll(notes);
+      final exact = Library(
+        searchIndex: NoteSearchIndex(database: MissingFts.new),
+      )..notes.addAll(notes);
+      addTearDown(indexed.dispose);
+      addTearDown(exact.dispose);
+
+      Set<String> ids(Library library, String query) => library
+          .visible(SystemFolders.all, query)
+          .map((note) => note.id)
+          .toSet();
+
+      const query = 'ПРИОЗЁРСК';
+      final ready = Completer<void>();
+      indexed.addListener(() {
+        if (!ready.isCompleted) ready.complete();
+      });
+      // Cold lookup cannot hide a valid result while SQLite is preparing.
+      expect(ids(indexed, query), {'hit-ru', 'split-ru', 'prefix-ru'});
+      await ready.future.timeout(const Duration(seconds: 5));
+      final skip = index.lookup(notes, ['приозёрск'], () {})!;
+      expect(skip(miss), isTrue);
+      expect(skip(split), isFalse, reason: 'embedded NUL is never indexed');
+      expect(skip(locked), isFalse);
+      expect(skip(deleted), isFalse);
+      expect(ids(indexed, query), ids(exact, query));
+      for (final q in [
+        'а7Яб',
+        'ёж',
+        '🚉',
+        'приозе\u0308рск',
+        'Берег ПРИОЗЁРСК',
+      ]) {
+        expect(ids(indexed, q), ids(exact, q), reason: q);
+      }
+
+      // Same-tick mutable body and identity changes never use outdated
+      // negative candidates, including a formerly missing note.
+      miss.blocks.first['text'] = 'Приозёрск';
+      final editedTitle = restored('prefix-ru', 'never indexed as this object')
+        ..title = 'Приозёрск';
+      final removed = notes.indexOf(prefix);
+      indexed.notes[removed] = editedTitle;
+      exact.notes[removed] = editedTitle;
+      expect(skip(miss), isFalse);
+      expect(skip(editedTitle), isFalse);
+      expect(ids(indexed, query), ids(exact, query));
     },
     skip: !Platform.isLinux,
   );

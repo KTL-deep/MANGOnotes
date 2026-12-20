@@ -70,6 +70,9 @@ class AttachmentCatalogItem {
 }
 
 class Library extends ChangeNotifier {
+  Library({NoteSearchIndex? searchIndex})
+    : _noteSearchIndex = searchIndex ?? NoteSearchIndex();
+
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
   static const double defaultOutlineWidth = 236;
@@ -1975,7 +1978,7 @@ class Library extends ChangeNotifier {
     folderDescendants: folderDescendants ?? folderDescendantMap(),
   );
 
-  final _noteSearchIndex = NoteSearchIndex();
+  final NoteSearchIndex _noteSearchIndex;
 
   List<Note> visible(
     String view,
