@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
 import 'data/note_search_index.dart';
+import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
@@ -2191,6 +2192,85 @@ class Library extends ChangeNotifier {
     } finally {
       _applyingRemoteMerge = false;
     }
+  }
+
+  /// Adds missing notes and optionally restores selected revisions as separate
+  /// copies. Unlike WebDAV merging, an archive never updates existing rows.
+  Future<({int newNotes, int restoredCopies})> importBackup(
+    NotesBackup archive, {
+    Set<String> restoreCopies = const {},
+  }) async {
+    final requestedCopies = Set<String>.of(restoreCopies);
+    var imported = <Note>[];
+    var addedFolders = <Folder>[];
+    var restored = 0;
+    await _enqueue(() async {
+      await _attachmentTransaction((created) async {
+        final savedIds = (await db.query('SELECT id FROM records')).toSet();
+        final protected = {
+          for (final n in notes)
+            if (n.locked) n.id,
+        };
+        // A separate editor window can have committed a lock while this
+        // window still reflects the preview. Check selected persisted sources.
+        for (final id in requestedCopies.where(savedIds.contains)) {
+          final rows = await db.query(
+            "SELECT payload FROM records WHERE kind='note' AND "
+            "id=${NoteDatabase.quote(id)}",
+          );
+          if (rows.isEmpty) {
+            protected.add(id);
+          } else {
+            final row = jsonDecode(rows.single) as Map<String, dynamic>;
+            if (row['locked'] == true) {
+              protected.add(id);
+            }
+          }
+        }
+        final plan = archive.plan(
+          occupiedIds: {
+            ...savedIds,
+            ...notes.map((n) => n.id),
+            ...folders.map((f) => f.id),
+          },
+          protectedIds: protected,
+          requestedCopies: requestedCopies,
+          removedFolders: {
+            for (final f in folders)
+              if (f.removed) f.id,
+          },
+        );
+
+        Future<void> insertRecord(
+          String id, String kind, Map<String, dynamic> record,
+        ) => db.execute(
+          'INSERT INTO records VALUES ('
+          '${NoteDatabase.quote(id)},${NoteDatabase.quote(kind)},'
+          '${NoteDatabase.quote(jsonEncode(record))})',
+        );
+
+        for (final n in plan.notes) {
+          final prepared = await _prepareRecordForStorage(n, n.json(), created);
+          await insertRecord(n.id, 'note', prepared);
+          _applyCommittedFiles(n, prepared);
+        }
+        for (final f in plan.folders) {
+          await insertRecord(f.id, 'folder', f.json());
+        }
+        imported = plan.notes;
+        addedFolders = plan.folders;
+        restored = plan.copyIds.length;
+      });
+      notes.addAll(imported);
+      folders.addAll(addedFolders);
+      _noteSearchIndex.clear();
+      notifyListeners();
+      if (imported.isNotEmpty || addedFolders.isNotEmpty) _scheduleEditSync();
+    });
+    return (
+      newNotes: imported.where((n) => !n.purged).length - restored,
+      restoredCopies: restored,
+    );
   }
 
   Future<void> backup() async {

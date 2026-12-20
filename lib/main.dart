@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
 import 'data/image_cache.dart';
 import 'data/note_collaboration.dart';
+import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'editor.dart';
@@ -19,6 +20,7 @@ import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
+import 'ui/backup_import_dialog.dart';
 import 'ui/collaboration_dialog.dart';
 import 'ui/focus_workspace.dart';
 import 'ui/icons.dart';
@@ -1936,12 +1938,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (f == null) return;
       final name = f['name'] as String;
       if (name.toLowerCase().endsWith('.folio')) {
-        await lib.merge(
-          Map<String, dynamic>.from(
-            jsonDecode(utf8.decode(base64Decode(f['data']))),
+        final archive = NotesBackup.decode(f['data'] as String);
+        if (!mounted) return;
+        final copies = await previewBackupImport(context, lib, archive);
+        if (copies == null || !mounted) return;
+        final result = await lib.importBackup(archive, restoreCopies: copies);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              lib.t(
+                'Added: ${result.newNotes} · Restored copies: ${result.restoredCopies}',
+                'Добавлено: ${result.newNotes} · Восстановлено копий: ${result.restoredCopies}',
+              ),
+            ),
           ),
         );
-        setState(() => selected = null);
       } else {
         final importedNote = lib.create(SystemFolders.imported, 'imported');
         final lowerName = name.toLowerCase();
