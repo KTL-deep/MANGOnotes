@@ -140,6 +140,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Note / Section'));
     await tester.pumpAndSettle();
+    expect(find.text('New note: “site”'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('link-note-search-clear')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('link-target-target-note')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('link-save-btn')));
@@ -205,6 +208,9 @@ void main() {
       }
 
       await start();
+      expect(tester.widget<TextField>(search).controller!.text, 'this');
+      expect(find.text('New note: “this”'), findsOneWidget);
+      expect(lib.notes, [note]);
       await tester.enterText(search, '   ');
       await tester.pumpAndSettle();
       expect(tester.widget<FilledButton>(save).onPressed, isNull);
@@ -219,13 +225,12 @@ void main() {
       ]);
 
       await start();
-      await tester.enterText(search, '  План поездки  ');
-      await tester.pumpAndSettle();
+      expect(find.text('Create and link'), findsOneWidget);
       await tester.tap(save);
       await tester.pumpAndSettle();
       final target = lib.notes.last;
       expect(target.id, isNot(note.id));
-      expect(target.title, 'План поездки');
+      expect(target.title, 'this');
       expect(target.folder, 'work');
       expect(target.openedAt, isNull);
       expect(lib.lastOpenedNoteId, note.id);
@@ -240,11 +245,13 @@ void main() {
       expect(lib.backlinksTo(target), [note]);
 
       // Case and surrounding spaces don't create a duplicate target.
-      expect(lib.resolveNewNoteLink(note, '  ПЛАН ПОЕЗДКИ '), same(target));
+      expect(lib.resolveNewNoteLink(note, '  THIS '), same(target));
       expect(lib.notes.length, 2);
 
       await start();
-      await tester.enterText(search, 'ПЛАН ПОЕЗДКИ');
+      // Editing an existing link starts with its target, not a new title.
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      await tester.enterText(search, 'THIS');
       await tester.pumpAndSettle();
       expect(find.text('Create and link'), findsNothing);
       expect(tester.widget<FilledButton>(save).onPressed, isNull);

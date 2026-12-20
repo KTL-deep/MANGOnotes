@@ -1437,6 +1437,7 @@ class NoteEditorState extends State<NoteEditor> {
       lib: lib,
       currentNoteId: note.id,
       initialText: initialText,
+      initialNoteSearch: editLink == null && hasSelection ? initialText : '',
       initialUrl: editLink?.url,
       initialNoteId: editLink?.noteId,
       initialSectionId: editLink?.sectionBlockId,

@@ -48,6 +48,7 @@ Future<LinkDialogResult?> showLinkDialog({
   required Library lib,
   required String currentNoteId,
   String initialText = '',
+  String initialNoteSearch = '',
   String? initialUrl,
   String? initialNoteId,
   String? initialSectionId,
@@ -60,6 +61,7 @@ Future<LinkDialogResult?> showLinkDialog({
     lib: lib,
     currentNoteId: currentNoteId,
     initialText: initialText,
+    initialNoteSearch: initialNoteSearch,
     initialUrl: initialUrl,
     initialNoteId: initialNoteId,
     initialSectionId: initialSectionId,
@@ -73,6 +75,7 @@ class _LinkDialog extends StatefulWidget {
   final Library lib;
   final String currentNoteId;
   final String initialText;
+  final String initialNoteSearch;
   final String? initialUrl;
   final String? initialNoteId;
   final String? initialSectionId;
@@ -84,6 +87,7 @@ class _LinkDialog extends StatefulWidget {
     required this.lib,
     required this.currentNoteId,
     required this.initialText,
+    required this.initialNoteSearch,
     this.initialUrl,
     this.initialNoteId,
     this.initialSectionId,
@@ -114,7 +118,7 @@ class _LinkDialogState extends State<_LinkDialog> {
     _internal = widget.initialNoteId != null;
     _text = TextEditingController(text: widget.initialText);
     _url = TextEditingController(text: widget.initialUrl ?? '');
-    _noteSearch = TextEditingController();
+    _noteSearch = TextEditingController(text: widget.initialNoteSearch.trim());
     _selectedNoteId = widget.initialNoteId;
     _selectedSectionId = widget.initialSectionId;
     _autoTitle = widget.initialAutoTitle;
@@ -128,6 +132,11 @@ class _LinkDialogState extends State<_LinkDialog> {
     _noteSearch.dispose();
     super.dispose();
   }
+
+  void _onNoteSearchChanged() => setState(() {
+    _selectedNoteId = null;
+    _selectedSectionId = null;
+  });
 
   List<Note> _candidateNotes() {
     final q = _noteSearch.text.trim().toLowerCase();
@@ -285,13 +294,21 @@ class _LinkDialogState extends State<_LinkDialog> {
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search, size: 18),
                     hintText: lib.t('Find a note…', 'Найти заметку…'),
+                    suffixIcon: _noteSearch.text.isEmpty
+                        ? null
+                        : IconButton(
+                            key: const ValueKey('link-note-search-clear'),
+                            tooltip: lib.t('Clear search', 'Очистить поиск'),
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () {
+                              _noteSearch.clear();
+                              _onNoteSearchChanged();
+                            },
+                          ),
                     border: const OutlineInputBorder(),
                     isDense: true,
                   ),
-                  onChanged: (_) => setState(() {
-                    _selectedNoteId = null;
-                    _selectedSectionId = null;
-                  }),
+                  onChanged: (_) => _onNoteSearchChanged(),
                   onSubmitted: (_) => _submit(),
                 ),
                 const SizedBox(height: 8),
