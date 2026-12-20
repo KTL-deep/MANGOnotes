@@ -84,7 +84,8 @@ void main() {
   ) async {
     final lib = Library()..autoCorrect = false;
     addTearDown(lib.dispose);
-    lib.notes.add(Note(id: 'target-note', title: 'Destination'));
+    final destination = Note(id: 'target-note', title: 'Destination');
+    lib.notes.add(destination);
     final note = Note(id: 'selected-word');
     final paragraph = note.blocks.single
       ..['text'] = 'Open this site'
@@ -118,6 +119,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Insert link…'));
     await tester.pumpAndSettle();
+    final displayMode = find.byKey(const ValueKey('link-display-mode'));
+    expect(displayMode, findsNothing);
     await tester.enterText(
       find.byKey(const ValueKey('link-url-input')),
       'https://example.test',
@@ -141,6 +144,7 @@ void main() {
     await tester.tap(find.text('Note / Section'));
     await tester.pumpAndSettle();
     expect(find.text('New note: “site”'), findsOneWidget);
+    expect(displayMode, findsNothing);
     await tester.tap(find.byKey(const ValueKey('link-note-search-clear')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('link-target-target-note')));
@@ -148,11 +152,40 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('link-save-btn')));
     await tester.pumpAndSettle();
     await noteLink;
-    expect(note.blocks.single['text'], 'Open this site');
+    expect(note.blocks.single['text'], 'Open this Destination');
     expect(
       paragraph['marks'],
-      contains(equals({'a': 10, 'b': 14, 's': 'note:target-note'})),
+      contains(equals({'a': 10, 'b': 21, 's': 'note:target-note|auto'})),
     );
+
+    // Editing with a caret inside the link converts the whole link in place.
+    controller.selection = const TextSelection.collapsed(offset: 12);
+    final edit = editor.insertOrEditLink(targetBlock: paragraph);
+    await tester.pumpAndSettle();
+    expect(displayMode, findsOneWidget);
+    await tester.ensureVisible(find.text('Compact'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compact'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('link-save-btn')));
+    await tester.pumpAndSettle();
+    await edit;
+    expect(paragraph['text'], 'Open this ');
+    expect(
+      paragraph['marks'],
+      isNot(contains(containsPair('s', 'note:target-note|auto'))),
+    );
+    final compact = note.blocks.singleWhere((block) => block['type'] == 'link');
+    expect(compact['display'], 'compact');
+    expect(compact['noteId'], 'target-note');
+    expect(compact['title'], 'Destination');
+    expect(compact['autoTitle'], isTrue);
+    destination.title = 'Renamed destination';
+    // The compact widget uses the target title even though its fallback is old.
+    editor.recordChange();
+    await tester.pumpAndSettle();
+    expect(find.text('Renamed destination'), findsOneWidget);
+    expect(compact['title'], 'Destination');
   });
 
   for (final phone in [false, true]) {
@@ -210,6 +243,7 @@ void main() {
       await start();
       expect(tester.widget<TextField>(search).controller!.text, 'this');
       expect(find.text('New note: “this”'), findsOneWidget);
+      expect(find.byType(SwitchListTile), findsNothing);
       expect(lib.notes, [note]);
       await tester.enterText(search, '   ');
       await tester.pumpAndSettle();
@@ -239,7 +273,7 @@ void main() {
         paragraph['marks'],
         containsAll([
           {'a': 5, 'b': 9, 's': 'bold'},
-          {'a': 5, 'b': 9, 's': 'note:${target.id}'},
+          {'a': 5, 'b': 9, 's': 'note:${target.id}|auto'},
         ]),
       );
       expect(lib.backlinksTo(target), [note]);
@@ -260,6 +294,14 @@ void main() {
       await tester.tap(save);
       await tester.pumpAndSettle();
       expect(lib.notes.length, 2);
+
+      target.title = 'Renamed';
+      expect(lib.syncInternalLinks(), 1);
+      expect(paragraph['text'], 'Open Renamed draft');
+      expect(
+        paragraph['marks'],
+        contains(equals({'a': 5, 'b': 12, 's': 'note:${target.id}|auto'})),
+      );
     });
   }
 }

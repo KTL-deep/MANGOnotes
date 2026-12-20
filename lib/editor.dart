@@ -1441,7 +1441,6 @@ class NoteEditorState extends State<NoteEditor> {
       initialUrl: editLink?.url,
       initialNoteId: editLink?.noteId,
       initialSectionId: editLink?.sectionBlockId,
-      initialAutoTitle: editLink?.autoTitle ?? !hasSelection,
       initialDisplayMode: editLink != null || hasSelection
           ? LinkDisplayMode.inline
           : LinkDisplayMode.compact,
@@ -1463,6 +1462,12 @@ class NoteEditorState extends State<NoteEditor> {
     if (result.isInternal && targetNoteId == null) return;
 
     if (result.displayMode != LinkDisplayMode.inline) {
+      final linkSelection = editLink == null
+          ? savedSelection
+          : TextSelection(
+              baseOffset: editLink.start,
+              extentOffset: editLink.end,
+            );
       final modeStr = result.displayMode == LinkDisplayMode.compact
           ? 'compact'
           : 'card';
@@ -1470,10 +1475,9 @@ class NoteEditorState extends State<NoteEditor> {
         addInternalLinkBlock(
           targetNoteId,
           sectionBlockId: result.sectionBlockId,
-          customTitle: result.autoTitle ? null : result.displayText,
           displayMode: modeStr,
           atBlockId: savedBlockId,
-          atSelection: savedSelection,
+          atSelection: linkSelection,
         );
       } else if (result.url != null) {
         await addLinkPreviewCard(
@@ -1481,7 +1485,7 @@ class NoteEditorState extends State<NoteEditor> {
           customTitle: result.displayText,
           displayMode: modeStr,
           atBlockId: savedBlockId,
-          atSelection: savedSelection,
+          atSelection: linkSelection,
         );
       }
       return;
@@ -1491,7 +1495,7 @@ class NoteEditorState extends State<NoteEditor> {
         ? LinkUtils.encodeNoteLink(
             targetNoteId!,
             sectionBlockId: result.sectionBlockId,
-            autoTitle: result.autoTitle,
+            autoTitle: true,
           )
         : LinkUtils.encodeExternal(result.url!);
 
@@ -1805,28 +1809,22 @@ class NoteEditorState extends State<NoteEditor> {
   void addInternalLinkBlock(
     String noteId, {
     String? sectionBlockId,
-    String? customTitle,
     String displayMode = 'compact',
     String? atBlockId,
     TextSelection? atSelection,
   }) {
     final target = lib.notes.where((n) => n.id == noteId).firstOrNull;
-    final label = (customTitle != null && customTitle.trim().isNotEmpty)
-        ? customTitle.trim()
-        : (LinkUtils.resolveTargetLabel(
-              lib.notes,
-              noteId,
-              sectionBlockId: sectionBlockId,
-            ) ??
-            target?.effectiveTitle ??
-            lib.t('Note', 'Заметка'));
+    final label =
+        LinkUtils.resolveTargetLabel(lib.notes, noteId, sectionBlockId: sectionBlockId) ??
+        target?.effectiveTitle ??
+        lib.t('Note', 'Заметка');
     final card = <String, dynamic>{
       'id': uid(),
       'type': 'link',
       'display': displayMode == 'compact' ? 'compact' : 'card',
       'noteId': noteId,
       if (sectionBlockId != null) 'sectionBlockId': sectionBlockId,
-      'autoTitle': customTitle == null || customTitle.trim().isEmpty,
+      'autoTitle': true,
       'title': label,
       'description': target != null && !target.locked ? target.previewText : '',
       'host': lib.t('Note link', 'Ссылка на заметку'),
@@ -7602,7 +7600,6 @@ class NoteEditorState extends State<NoteEditor> {
         initialUrl: isInternal ? null : url,
         initialNoteId: noteId,
         initialSectionId: sectionId,
-        initialAutoTitle: b['autoTitle'] == true,
         initialDisplayMode:
             isCompact ? LinkDisplayMode.compact : LinkDisplayMode.card,
         editing: true,
@@ -7622,7 +7619,7 @@ class NoteEditorState extends State<NoteEditor> {
               ? LinkUtils.encodeNoteLink(
                   targetNoteId!,
                   sectionBlockId: res.sectionBlockId,
-                  autoTitle: res.autoTitle,
+                  autoTitle: true,
                 )
               : LinkUtils.encodeExternal(res.url!);
           setState(() {
@@ -7645,12 +7642,13 @@ class NoteEditorState extends State<NoteEditor> {
         b.remove('url');
         b['noteId'] = targetNoteId;
         b['sectionBlockId'] = res.sectionBlockId;
-        b['autoTitle'] = res.autoTitle;
+        b['autoTitle'] = true;
         b['title'] = res.displayText;
         b['host'] = lib.t('Note link', 'Ссылка на заметку');
       } else if (res.url != null) {
         b.remove('noteId');
         b.remove('sectionBlockId');
+        b.remove('autoTitle');
         b['url'] = res.url!;
         b['host'] = LinkUtils.hostOf(res.url!);
         b['title'] = res.displayText;

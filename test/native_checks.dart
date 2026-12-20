@@ -3309,8 +3309,8 @@ tags: [работа, #план]
     check(
       find.byKey(const ValueKey('link-dialog')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('link-url-input')).evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('link-display-mode')).evaluate().isNotEmpty,
-      'Link editor dialog (Ctrl+K) asks to choose display mode (Text / Compact / Card)',
+          find.byKey(const ValueKey('link-display-mode')).evaluate().isEmpty,
+      'Adding a link (Ctrl+K) does not ask for its display mode',
     );
     await uiController.tap(find.text('Cancel').last);
     await linkDlgFuture;

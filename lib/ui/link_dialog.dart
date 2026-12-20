@@ -25,7 +25,6 @@ class LinkDialogResult {
   final String? noteId;
   final String? newNoteTitle;
   final String? sectionBlockId;
-  final bool autoTitle;
 
   const LinkDialogResult({
     this.removed = false,
@@ -36,13 +35,12 @@ class LinkDialogResult {
     this.noteId,
     this.newNoteTitle,
     this.sectionBlockId,
-    this.autoTitle = true,
   });
 }
 
 /// Dialog for creating, editing, or removing external URLs / app URIs and
-/// internal note / section links (`Ctrl+K`), explicitly asking the user to
-/// choose how the link should be displayed (Inline text, Compact pill, or Card).
+/// internal note / section links (`Ctrl+K`). New links use the editor default;
+/// existing links can switch between inline text, a compact pill, and a card.
 Future<LinkDialogResult?> showLinkDialog({
   required BuildContext context,
   required Library lib,
@@ -52,7 +50,6 @@ Future<LinkDialogResult?> showLinkDialog({
   String? initialUrl,
   String? initialNoteId,
   String? initialSectionId,
-  bool initialAutoTitle = true,
   LinkDisplayMode initialDisplayMode = LinkDisplayMode.compact,
   bool editing = false,
 }) => showDialog<LinkDialogResult>(
@@ -65,7 +62,6 @@ Future<LinkDialogResult?> showLinkDialog({
     initialUrl: initialUrl,
     initialNoteId: initialNoteId,
     initialSectionId: initialSectionId,
-    initialAutoTitle: initialAutoTitle,
     initialDisplayMode: initialDisplayMode,
     editing: editing,
   ),
@@ -79,7 +75,6 @@ class _LinkDialog extends StatefulWidget {
   final String? initialUrl;
   final String? initialNoteId;
   final String? initialSectionId;
-  final bool initialAutoTitle;
   final LinkDisplayMode initialDisplayMode;
   final bool editing;
 
@@ -91,7 +86,6 @@ class _LinkDialog extends StatefulWidget {
     this.initialUrl,
     this.initialNoteId,
     this.initialSectionId,
-    this.initialAutoTitle = true,
     this.initialDisplayMode = LinkDisplayMode.compact,
     this.editing = false,
   });
@@ -107,7 +101,6 @@ class _LinkDialogState extends State<_LinkDialog> {
   late final TextEditingController _noteSearch;
   String? _selectedNoteId;
   String? _selectedSectionId;
-  late bool _autoTitle;
   late LinkDisplayMode _displayMode;
 
   Library get lib => widget.lib;
@@ -121,7 +114,6 @@ class _LinkDialogState extends State<_LinkDialog> {
     _noteSearch = TextEditingController(text: widget.initialNoteSearch.trim());
     _selectedNoteId = widget.initialNoteId;
     _selectedSectionId = widget.initialSectionId;
-    _autoTitle = widget.initialAutoTitle;
     _displayMode = widget.initialDisplayMode;
   }
 
@@ -177,7 +169,7 @@ class _LinkDialogState extends State<_LinkDialog> {
     if (_internal) {
       final target = _selectedNote();
       final newTitle = target == null ? _newNoteTitle : null;
-      final autoLabel = target == null
+      final label = target == null
           ? newTitle!
           : LinkUtils.resolveTargetLabel(
                   lib.notes,
@@ -185,9 +177,6 @@ class _LinkDialogState extends State<_LinkDialog> {
                   sectionBlockId: _selectedSectionId,
                 ) ??
                 target.effectiveTitle;
-      final label = _autoTitle || _text.text.trim().isEmpty
-          ? autoLabel
-          : _text.text;
       Navigator.pop(
         context,
         LinkDialogResult(
@@ -197,7 +186,6 @@ class _LinkDialogState extends State<_LinkDialog> {
           noteId: target?.id,
           newNoteTitle: newTitle,
           sectionBlockId: target == null ? null : _selectedSectionId,
-          autoTitle: _autoTitle,
         ),
       );
     } else {
@@ -412,68 +400,42 @@ class _LinkDialogState extends State<_LinkDialog> {
                     onChanged: (v) => setState(() => _selectedSectionId = v),
                   ),
                 ],
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  value: _autoTitle,
-                  onChanged: (v) => setState(() => _autoTitle = v),
-                  title: Text(
-                    lib.t(
-                      'Use target note title (auto-update on rename)',
-                      'Использовать название заметки (автообновление)',
-                    ),
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ),
-                if (!_autoTitle)
-                  TextField(
-                    key: const ValueKey('link-custom-text-input'),
-                    controller: _text,
-                    decoration: InputDecoration(
-                      labelText: lib.t(
-                        'Custom link text',
-                        'Собственный текст ссылки',
-                      ),
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onSubmitted: (_) => _submit(),
-                  ),
               ],
-              const SizedBox(height: 14),
-              Text(
-                lib.t('Display style', 'Режим отображения'),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurfaceVariant,
+              if (widget.editing) ...[
+                const SizedBox(height: 14),
+                Text(
+                  lib.t('Display style', 'Режим отображения'),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              SegmentedButton<LinkDisplayMode>(
-                key: const ValueKey('link-display-mode'),
-                segments: [
-                  ButtonSegment(
-                    value: LinkDisplayMode.inline,
-                    icon: const Icon(Icons.text_fields, size: 16),
-                    label: Text(lib.t('Text link', 'Текст')),
-                  ),
-                  ButtonSegment(
-                    value: LinkDisplayMode.compact,
-                    icon: const Icon(Icons.label_outline, size: 16),
-                    label: Text(lib.t('Compact', 'Компактно')),
-                  ),
-                  ButtonSegment(
-                    value: LinkDisplayMode.card,
-                    icon: const Icon(Icons.web_outlined, size: 16),
-                    label: Text(lib.t('Card', 'Карточка')),
-                  ),
-                ],
-                selected: {_displayMode},
-                onSelectionChanged: (s) =>
-                    setState(() => _displayMode = s.first),
-              ),
+                const SizedBox(height: 6),
+                SegmentedButton<LinkDisplayMode>(
+                  key: const ValueKey('link-display-mode'),
+                  segments: [
+                    ButtonSegment(
+                      value: LinkDisplayMode.inline,
+                      icon: const Icon(Icons.text_fields, size: 16),
+                      label: Text(lib.t('Text link', 'Текст')),
+                    ),
+                    ButtonSegment(
+                      value: LinkDisplayMode.compact,
+                      icon: const Icon(Icons.label_outline, size: 16),
+                      label: Text(lib.t('Compact', 'Компактно')),
+                    ),
+                    ButtonSegment(
+                      value: LinkDisplayMode.card,
+                      icon: const Icon(Icons.web_outlined, size: 16),
+                      label: Text(lib.t('Card', 'Карточка')),
+                    ),
+                  ],
+                  selected: {_displayMode},
+                  onSelectionChanged: (s) =>
+                      setState(() => _displayMode = s.first),
+                ),
+              ],
             ],
           ),
         ),
