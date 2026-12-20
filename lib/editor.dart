@@ -6486,20 +6486,45 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  void _syncControllersFromNote() {
-    title.text = note.title;
-    tags.text = note.tags;
-    for (final b in note.blocks) {
-      final c = controllers[b['id']];
-      if (c != null && b['text'] is String && c.text != b['text']) {
-        final next = b['text'] as String;
-        c.value = TextEditingValue(
-          text: next,
-          selection: TextSelection.collapsed(offset: next.length),
-        );
+  /// Keep an already-open editor aligned with a tag edit made by Library.
+  /// Its text and mark offsets were changed together: don't apply a second
+  /// controller diff to the saved marks.
+  void syncAfterTagEdit(Note expected) {
+    if (!mounted || !identical(note, expected)) return;
+    final snapshot = document();
+    if (_history.isNotEmpty && _history.last == snapshot) return;
+
+    _pendingQuoteEnter = null;
+    if (title.text != note.title) title.text = note.title;
+    if (tags.text != note.tags) tags.text = note.tags;
+    for (final block in note.blocks) {
+      final c = controllers[block['id']];
+      final next = block['text'];
+      if (c == null || next is! String || !TagUtils.isTagTextBlock(block)) {
+        continue;
       }
+      final marks = block['marks'] as List? ?? const [];
+      if (c.text == next && jsonEncode(c.marks) == jsonEncode(marks)) {
+        continue;
+      }
+      final selection = c.selection;
+      c.marks = marks.map((m) => Map<String, dynamic>.from(m as Map)).toList();
+      c.previous = next;
+      c.misspelled = const [];
+      c.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(
+          offset: selection.isValid
+              ? selection.extentOffset.clamp(0, next.length)
+              : next.length,
+        ),
+      );
     }
-    setState(() {});
+    _clearBlockRange();
+    _history.add(snapshot);
+    if (_history.length > 150) _history.removeAt(0);
+    _future.clear();
+    setState(() => _restoreVersion++);
   }
 
   Future<void> _showEditorTagMenu(String tag, Offset pos) async {
@@ -6530,8 +6555,10 @@ class NoteEditorState extends State<NoteEditor> {
     if (action == 'color') {
       await showTagColorPicker(context, lib, tag);
     } else if (action == 'plain') {
-      await lib.convertTagToPlainText(tag, onlyNote: note);
-      _syncControllersFromNote();
+      final target = note;
+      if (await lib.convertTagToPlainText(tag, onlyNote: target) > 0) {
+        syncAfterTagEdit(target);
+      }
     } else if (action == 'remove') {
       _removeTag(tag);
     }

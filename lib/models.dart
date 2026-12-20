@@ -280,28 +280,16 @@ class Note {
 
   Set<String> get tagSet {
     if (_hasLazyMetadata) return Set.of(_lazyTags!);
-    final result = TagUtils.extract(title);
+    final result = TagUtils.extract(title)
+      ..addAll(TagUtils.extractMetadata(tags));
     for (final block in readBlocks) {
-      switch (block['type']) {
-        case 'text' || 'check':
-          result.addAll(TagUtils.extract((block['text'] as String?) ?? ''));
-        case 'table':
-          for (final row in block['cells'] as List? ?? const []) {
-            for (final cell in row as List) {
-              result.addAll(TagUtils.extract(cell?.toString() ?? ''));
-            }
-          }
-        // Filenames and link preview metadata aren't note tags.
-        default:
-          break;
+      if (TagUtils.isTagTextBlock(block)) {
+        result.addAll(TagUtils.extract((block['text'] as String?) ?? ''));
       }
-    }
-    // Also recognize bare tag tokens stored explicitly in the `tags` metadata field
-    // (e.g., legacy or imported notes where `#` was omitted).
-    if (tags.trim().isNotEmpty) {
-      for (final part in tags.split(RegExp(r'[\s,;]+'))) {
-        final norm = TagUtils.normalize(part);
-        if (norm.isNotEmpty) result.add(norm);
+      for (final row in TagUtils.tableTagRows(block)) {
+        for (final cell in row.cells) {
+          if (cell is String) result.addAll(TagUtils.extract(cell));
+        }
       }
     }
     return result;

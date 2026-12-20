@@ -1421,7 +1421,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _replaceTag(String oldTag, String newTag) async {
     _pendingTagReplacements.add(oldTag);
     try {
-      await lib.renameTag(oldTag, newTag);
+      final open = selected;
+      final touched = await lib.renameTag(oldTag, newTag);
+      if (mounted && open != null && touched > 0) {
+        editor.currentState?.syncAfterTagEdit(open);
+      }
       if (mounted && selectedTags.remove(oldTag)) selectedTags.add(newTag);
     } finally {
       _pendingTagReplacements.remove(oldTag);
@@ -1560,8 +1564,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             'Все упоминания $tag станут обычным текстом без символа #.',
           ),
         )) {
-          await lib.convertTagToPlainText(tag);
+          final open = selected;
+          final touched = await lib.convertTagToPlainText(tag);
           if (mounted) {
+            if (open != null && touched > 0) {
+              editor.currentState?.syncAfterTagEdit(open);
+            }
             setState(() {
               selectedTags.remove(tag);
               if (view == tag) view = SystemFolders.all;
@@ -1576,8 +1584,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             'Тег $tag будет удалён из всех заметок. Сами заметки сохранятся.',
           ),
         )) {
-          await lib.deleteTag(tag);
+          final open = selected;
+          final touched = await lib.deleteTag(tag);
           if (mounted) {
+            if (open != null && touched > 0) {
+              editor.currentState?.syncAfterTagEdit(open);
+            }
             setState(() {
               selectedTags.remove(tag);
               if (view == tag) view = SystemFolders.all;
@@ -1602,8 +1614,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     )) {
       return;
     }
-    await lib.deleteTags(list);
+    final open = selected;
+    final touched = await lib.deleteTags(list);
     if (mounted) {
+      if (open != null && touched > 0) {
+        editor.currentState?.syncAfterTagEdit(open);
+      }
       setState(() {
         selectedTags.clear();
         view = SystemFolders.all;

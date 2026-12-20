@@ -1458,46 +1458,74 @@ class Library extends ChangeNotifier {
     return folder;
   }
 
+  /// Edits all inline tag sources without shifting an unrelated rich-text
+  /// selection. The table stores styling per cell, so only its strings change.
+  bool _rewriteNoteTagText(
+    Note note,
+    Map<String, String> replacements, {
+    bool plain = false,
+  }) {
+    final title = TagUtils.rewriteInline(
+      note.title,
+      replacements,
+      plain: plain,
+    );
+    bool modified = title.changed;
+    if (title.changed) note.title = title.text;
+    for (final block in note.blocks) {
+      final rawText = block['text'];
+      if (TagUtils.isTagTextBlock(block) && rawText is String) {
+        final edit = TagUtils.rewriteInline(
+          rawText,
+          replacements,
+          plain: plain,
+        );
+        if (!edit.changed) continue;
+        block['text'] = edit.text;
+        final marks = block['marks'];
+        if (marks is List) block['marks'] = edit.remapMarks(marks);
+        modified = true;
+        continue;
+      }
+
+      List<dynamic>? nextRows;
+      for (final row in TagUtils.tableTagRows(block)) {
+        List<dynamic>? nextCells;
+        for (var i = 0; i < row.cells.length; i++) {
+          final cell = row.cells[i];
+          if (cell is! String) continue;
+          final edit = TagUtils.rewriteInline(cell, replacements, plain: plain);
+          if (!edit.changed) continue;
+          nextCells ??= List<dynamic>.of(row.cells);
+          nextCells[i] = edit.text;
+        }
+        if (nextCells != null) {
+          nextRows ??= List<dynamic>.of(block['cells'] as List);
+          nextRows[row.index] = nextCells;
+        }
+      }
+      if (nextRows != null) {
+        block['cells'] = nextRows;
+        modified = true;
+      }
+    }
+    return modified;
+  }
+
   /// Renames or merges [oldTag] into [newTag] across all unprotected notes and
   /// smart folder rules. Returns the number of modified notes.
   Future<int> renameTag(String oldTag, String newTag) async {
     final oldNorm = TagUtils.normalize(oldTag);
     final newNorm = TagUtils.normalize(newTag);
     if (oldNorm.isEmpty || newNorm.isEmpty || oldNorm == newNorm) return 0;
+    final replacements = {oldNorm: newNorm};
     int touched = 0;
     for (final n in notes.where((n) => !n.purged && !n.locked)) {
       if (!n.tagSet.contains(oldNorm)) continue;
-      bool modified = false;
-      final nextTags = TagUtils.renameInString(
-        n.tags,
-        oldNorm,
-        newNorm,
-        isTagListField: true,
-      );
-      if (nextTags != n.tags) {
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final textChanged = _rewriteNoteTagText(n, replacements);
+      if (textChanged || nextTags != n.tags) {
         n.tags = nextTags;
-        modified = true;
-      }
-      final nextTitle = TagUtils.renameInString(n.title, oldNorm, newNorm);
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          final next = TagUtils.renameInString(
-            b['text'] as String,
-            oldNorm,
-            newNorm,
-          );
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-          }
-        }
-      }
-      if (modified) {
         touched++;
         changed(n);
       }
@@ -1525,47 +1553,18 @@ class Library extends ChangeNotifier {
 
   /// Bulk-deletes multiple tags across all unprotected notes.
   Future<int> deleteTags(Iterable<String> tagsToDelete) async {
-    final norms = tagsToDelete
-        .map(TagUtils.normalize)
-        .where((t) => t.isNotEmpty)
-        .toSet();
-    if (norms.isEmpty) return 0;
+    final replacements = {
+      for (final tag in tagsToDelete.map(TagUtils.normalize))
+        if (tag.isNotEmpty) tag: '',
+    };
+    if (replacements.isEmpty) return 0;
     int touched = 0;
     for (final n in notes.where((n) => !n.purged && !n.locked)) {
-      if (n.tagSet.intersection(norms).isEmpty) continue;
-      bool modified = false;
-      String nextTags = n.tags;
-      String nextTitle = n.title;
-      for (final norm in norms) {
-        nextTags = TagUtils.removeFromString(
-          nextTags,
-          norm,
-          isTagListField: true,
-        );
-        nextTitle = TagUtils.removeFromString(nextTitle, norm);
-      }
-      if (nextTags != n.tags) {
+      if (!n.tagSet.any(replacements.containsKey)) continue;
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final textChanged = _rewriteNoteTagText(n, replacements);
+      if (textChanged || nextTags != n.tags) {
         n.tags = nextTags;
-        modified = true;
-      }
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          var next = b['text'] as String;
-          for (final norm in norms) {
-            next = TagUtils.removeFromString(next, norm);
-          }
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-          }
-        }
-      }
-      if (modified) {
         touched++;
         changed(n);
       }
@@ -1575,58 +1574,33 @@ class Library extends ChangeNotifier {
     return touched;
   }
 
-  /// Converts `#tag` into ordinary plain text (`tag` without `#`) across all
-  /// unprotected notes (or a single [onlyNote]).
+  /// Converts a tag into ordinary text in all unprotected notes (or [onlyNote]).
   Future<int> convertTagToPlainText(String tag, {Note? onlyNote}) async {
     final norm = TagUtils.normalize(tag);
     if (norm.isEmpty) return 0;
-    final plainWord = norm.substring(1);
-    final targets = onlyNote != null
-        ? [onlyNote]
-        : notes.where((n) => !n.purged && !n.locked).toList();
+    final replacements = {norm: ''};
+    final targets = onlyNote == null ? notes : [onlyNote];
     int touched = 0;
     for (final n in targets) {
       if (n.purged || n.locked || !n.tagSet.contains(norm)) continue;
-      bool modified = false;
-      bool convertedInline = false;
-      final nextTitle = TagUtils.convertToPlainInString(n.title, norm);
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-        convertedInline = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          final next = TagUtils.convertToPlainInString(
-            b['text'] as String,
-            norm,
-          );
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-            convertedInline = true;
-          }
-        }
-      }
-      final nextTags = TagUtils.removeFromString(
-        n.tags,
-        norm,
-        isTagListField: true,
-      );
-      if (nextTags != n.tags) {
+      final convertedInline = _rewriteNoteTagText(n, replacements, plain: true);
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final metadataChanged = nextTags != n.tags;
+      if (metadataChanged) {
         n.tags = nextTags;
-        modified = true;
-        // If tag only lived in the tag bar, preserve it as plain text in the note body.
         if (!convertedInline) {
-          final targetBlock = n.blocks
-              .where((b) => b['type'] == 'text')
-              .lastOrNull;
-          if (targetBlock != null) {
-            final cur = (targetBlock['text'] as String?) ?? '';
-            targetBlock['text'] = cur.trim().isEmpty
-                ? plainWord
-                : '$cur $plainWord';
+          // A tag which existed only in the tag bar becomes a plain word.
+          // Append rather than replacing any existing marked whitespace.
+          final plainWord = norm.substring(1);
+          final block = n.blocks.where((b) => b['type'] == 'text').lastOrNull;
+          if (block != null) {
+            final current = (block['text'] as String?) ?? '';
+            final separator =
+                current.isEmpty ||
+                    current.substring(current.length - 1).trim().isEmpty
+                ? ''
+                : ' ';
+            block['text'] = '$current$separator$plainWord';
           } else {
             n.blocks.add({
               'id': uid(),
@@ -1637,7 +1611,7 @@ class Library extends ChangeNotifier {
           }
         }
       }
-      if (modified) {
+      if (convertedInline || metadataChanged) {
         touched++;
         changed(n);
       }
