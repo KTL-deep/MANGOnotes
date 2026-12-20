@@ -214,8 +214,8 @@ const List<ShortcutSpec> kShortcutSpecs = [
   ),
   ShortcutSpec(
     id: 'fmtPanel',
-    en: 'Formatting panel (Aa)',
-    ru: 'Панель форматирования (Aa)',
+    en: 'Text style (Aa)',
+    ru: 'Стиль текста (Aa)',
     defaultCombo: 'Ctrl+Shift+P',
     category: ShortcutCategory.formatting,
   ),

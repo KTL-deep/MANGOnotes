@@ -281,15 +281,17 @@ void main() {
       expect(find.byKey(const ValueKey('editor-tags-bar')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('focus-format')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('format-panel')), findsOneWidget);
+      final heading = find.byKey(const ValueKey('focus-style-heading'));
+      expect(heading.hitTestable(), findsOneWidget);
+      expect(tester.getRect(heading).bottom, lessThan(640 - 274));
+      expect(find.byKey(const ValueKey('format-panel')), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byTooltip('Закрыть форматирование'));
+      await tester.tapAt(const Offset(2, 60));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('editor-text-tools')), findsNothing);
       expect(find.byKey(const ValueKey('editor-tools-scroll')), findsOneWidget);
       for (final id in [
-        'focus-table',
-        'focus-draw',
+        'focus-insert',
         'focus-find',
         'focus-undo',
         'focus-redo',

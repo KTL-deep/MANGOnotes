@@ -38,7 +38,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.7.0',
+  defaultValue: '1.7.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -686,7 +686,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   int mobilePage = 0;
-  bool _editorFormattingOpen = false;
   bool _quickNoteBanner = false;
   bool isFullscreen = false;
   (Note, bool)? _editorIdentity;
@@ -2409,17 +2408,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           canPop: medium || mobilePage == 0,
           onPopInvokedWithResult: (didPop, result) {
             if (!didPop && !medium) {
-              if (mobilePage == 2 && _editorFormattingOpen) {
-                editor.currentState?.setFormattingVisible(false);
-                setState(() => _editorFormattingOpen = false);
-                return;
-              }
               FocusManager.instance.primaryFocus?.unfocus();
               AppMotion.hapticSelection();
               setState(() {
                 if (mobilePage == 2) {
                   _quickNoteBanner = false;
-                  _editorFormattingOpen = false;
                 }
                 mobilePage = mobilePage == 2 ? 1 : 0;
               });
@@ -2664,7 +2657,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               } else {
                                 if (mobilePage == 2) {
                                   FocusManager.instance.primaryFocus?.unfocus();
-                                  _editorFormattingOpen = false;
                                 }
                                 setState(() {
                                   if (nextPage != 2) {
@@ -4658,7 +4650,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         phone &&
         n != null &&
         n.deleted == null &&
-        (MediaQuery.viewInsetsOf(context).bottom > 40 || _editorFormattingOpen);
+        MediaQuery.viewInsetsOf(context).bottom > 40;
     if (n == null) return ColoredBox(color: cs.surface, child: welcome());
     return ColoredBox(
       color: cs.surface,
@@ -4678,7 +4670,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     FocusManager.instance.primaryFocus?.unfocus();
                     setState(() {
                       _quickNoteBanner = false;
-                      _editorFormattingOpen = false;
                       mobilePage = 1;
                     });
                   },
@@ -4945,10 +4936,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             haptic: true,
                             onTap: () {
                               FocusManager.instance.primaryFocus?.unfocus();
-                              editor.currentState?.setFormattingVisible(false);
-                              if (_editorFormattingOpen) {
-                                setState(() => _editorFormattingOpen = false);
-                              }
                             },
                             child: Container(
                               width: 36,
@@ -5021,11 +5008,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     changed: () => lib.changed(n),
                     onNavigateToNote: (id, {sectionBlockId}) =>
                         navigateToNote(id, sectionBlockId: sectionBlockId),
-                    onFormattingChanged: (open) {
-                      if (_editorFormattingOpen != open && mounted) {
-                        setState(() => _editorFormattingOpen = open);
-                      }
-                    },
                     highlightSectionBlockId: _highlightSectionId,
                   ),
                 ),
@@ -5429,7 +5411,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         : null;
     setState(() {
       _editorIdentity = null;
-      _editorFormattingOpen = false;
     });
     if (!titleFocused && blockSelection == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {

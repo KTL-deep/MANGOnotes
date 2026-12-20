@@ -198,8 +198,11 @@ void main() {
   ) async {
     final note = fixture(text: 'Заметка');
     final editor = await openEditor(tester, note);
+    final continuous = find.byKey(const ValueKey('continuous-document-mode'));
     for (final action in ['Cancel', 'Apply']) {
-      await tester.tap(find.byKey(const ValueKey('continuous-document-mode')));
+      await tester.ensureVisible(continuous);
+      await tester.pumpAndSettle();
+      await tester.tap(continuous);
       await tester.pumpAndSettle();
       await input(tester, 'Заметка #архив');
       await input(tester, 'Заметка #архив ');

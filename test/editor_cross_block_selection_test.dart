@@ -181,22 +181,35 @@ void main() {
     final labels = tester.widgetList<Tooltip>(
       find.descendant(of: toolbar, matching: find.byType(Tooltip)),
     ).map((tip) => tip.message).whereType<String>().toList();
-    expect(labels.take(10), [
-      'Formatting',
+    expect(labels.take(11), [
+      'Paragraph style',
       'Bold',
       'Italic',
+      'Add / Edit Link',
+      'Add checklist item',
+      'Lists and indents',
+      'Attach a file',
+      'Highlight',
       'Underline',
       'Strikethrough',
-      'Bulleted list',
-      'Numbered list',
-      'Add checklist item',
-      'Add / Edit Link',
-      'Attach a file',
+      'Insert a block',
     ]);
-    expect(labels, contains('Add table'));
+    expect(labels, isNot(contains('Add table')));
     expect(find.byKey(const ValueKey('editor-text-tools')), findsNothing);
     expect(find.byKey(const ValueKey('editor-tools-scroll')), findsOneWidget);
-    expect(labels, containsAll(['Draw', 'Copy with formatting']));
+    final insert = find.byKey(const ValueKey('focus-insert'));
+    await tester.ensureVisible(insert);
+    await tester.tap(insert);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('focus-table')), findsOneWidget);
+    expect(find.byKey(const ValueKey('focus-draw')), findsOneWidget);
+    await tester.tapAt(const Offset(2, 400));
+    await tester.pumpAndSettle();
+    final commands = find.byKey(const ValueKey('focus-edit-commands'));
+    await tester.ensureVisible(commands);
+    await tester.tap(commands);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('focus-copy-rich')), findsOneWidget);
   });
 
   testWidgets('Ctrl+A selects a contiguous checklist, then the document', (

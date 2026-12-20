@@ -655,7 +655,6 @@ class NoteEditor extends StatefulWidget {
   final Library lib;
   final VoidCallback changed;
   final void Function(String noteId, {String? sectionBlockId})? onNavigateToNote;
-  final ValueChanged<bool>? onFormattingChanged;
 
   /// The currently visible section in document order, or null before it.
   /// Only called after layout, and never with a protected note's headings.
@@ -671,7 +670,6 @@ class NoteEditor extends StatefulWidget {
     required this.lib,
     required this.changed,
     this.onNavigateToNote,
-    this.onFormattingChanged,
     this.onActiveSectionChanged,
     this.canReceiveFileDrop,
     this.highlightSectionBlockId,
@@ -684,7 +682,6 @@ class NoteEditor extends StatefulWidget {
 typedef _ListPoint = ({String id, int offset});
 
 class NoteEditorState extends State<NoteEditor> {
-  bool showFormatting = false;
   bool _findOpen = false;
   String _findQuery = '';
   int _findIndex = 0;
@@ -698,7 +695,6 @@ class NoteEditorState extends State<NoteEditor> {
   final _findTableKeys = <String, GlobalKey<TableBlockWidgetState>>{};
 
   void _toggleFind() {
-    if (showFormatting) setFormattingVisible(false);
     if (!_canFind) return;
     setState(() {
       _findOpen = !_findOpen;
@@ -768,15 +764,6 @@ class NoteEditorState extends State<NoteEditor> {
     _showFindHit();
   }
 
-  void setFormattingVisible(bool visible) {
-    if (showFormatting != visible) {
-      setState(() {
-        showFormatting = visible;
-        if (visible) _findOpen = false;
-      });
-      widget.onFormattingChanged?.call(visible);
-    }
-  }
   bool showCreatedDate = false;
   int _restoreVersion = 0;
   final List<String> _history = [];
@@ -1253,8 +1240,7 @@ class NoteEditorState extends State<NoteEditor> {
           recordChange();
         } else if (activeId == id) {
           _updateInlineCompletions(c);
-          if ((showFormatting || LinkUtils.extractBlockLinks(block).isNotEmpty) &&
-              mounted) {
+          if (mounted && LinkUtils.extractBlockLinks(block).isNotEmpty) {
             setState(() {});
           }
         }
@@ -4379,477 +4365,6 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  Widget tool(IconData icon, String name, VoidCallback action) => IconButton(
-    tooltip: name,
-    onPressed: action,
-    icon: Icon(icon, size: 20),
-    style: IconButton.styleFrom(
-      foregroundColor: Theme.of(context).colorScheme.primary,
-    ),
-  );
-
-  Widget formatPanel() {
-    final cs = Theme.of(context).colorScheme;
-    final b = activeBlock;
-    final currentAlign = (b?['align'] as String?) ?? 'left';
-    final isRtl = b?['dir'] == 'rtl';
-    final isQuote = b?['quote'] == true;
-
-    final activeSet = active?.activeStyles() ?? const <String>{};
-
-    bool selected(String style) {
-      if (style == 'body') {
-        return !activeSet.contains('title') &&
-            !activeSet.contains('heading') &&
-            !activeSet.contains('subheading');
-      }
-      return activeSet.contains(style);
-    }
-
-    return FocusScope(
-      canRequestFocus: false,
-      descendantsAreFocusable: false,
-      child: Container(
-        key: const ValueKey('format-panel'),
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerLow,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    lib.t('Formatting', 'Форматирование'),
-                    style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: lib.t('Clear formatting', 'Сбросить форматирование'),
-                  onPressed: clearActiveFormatting,
-                  icon: const Icon(AppIcons.clearFormat, size: 20),
-                ),
-                IconButton(
-                  tooltip: lib.t('Close formatting', 'Закрыть форматирование'),
-                  onPressed: () {
-                    AppMotion.hapticSelection();
-                    setFormattingVisible(false);
-                  },
-                  icon: const Icon(AppIcons.close, size: 20),
-                  style: IconButton.styleFrom(
-                    backgroundColor: cs.surfaceContainer,
-                    shape: const CircleBorder(),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // Row 1: Paragraph styles + Block quote + Divider
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(
-                context,
-                alwaysScrollable: false,
-              ),
-              child: Row(
-                children: [
-                  for (final option in [
-                    ('heading', lib.t('Heading', 'Заголовок'), 20.0),
-                    ('subheading', lib.t('Subheading', 'Подзаголовок'), 17.5),
-                    ('body', lib.t('Body', 'Основной'), 15.5),
-                    ('mono', lib.t('Monospaced', 'Моноширинный'), 15.0),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: AnimatedPressScale(
-                        haptic: true,
-                        onTap: () => format(option.$1),
-                        child: AnimatedContainer(
-                          duration: AppMotion.duration(context, AppMotion.fast),
-                          curve: AppMotion.iosCurve,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: selected(option.$1)
-                                ? cs.primary
-                                : Colors.transparent,
-                            borderRadius: AppRadii.brPill,
-                          ),
-                          child: AnimatedDefaultTextStyle(
-                            duration: AppMotion.duration(
-                              context,
-                              AppMotion.fast,
-                            ),
-                            style: TextStyle(
-                              fontSize: option.$3,
-                              fontFamily: option.$1 == 'mono'
-                                  ? 'Consolas'
-                                  : null,
-                              fontWeight: option.$1 == 'body'
-                                  ? FontWeight.normal
-                                  : FontWeight.w700,
-                              color: selected(option.$1)
-                                  ? cs.onPrimary
-                                  : cs.onSurface,
-                            ),
-                            child: Text(option.$2),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            // Row 2: Inline styles + Quote/Divider + 5 Highlight colors
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                for (final pair in [
-                  (AppIcons.bold, 'bold', lib.t('Bold', 'Жирный')),
-                  (AppIcons.italic, 'italic', lib.t('Italic', 'Курсив')),
-                  (
-                    AppIcons.underline,
-                    'underline',
-                    lib.t('Underline', 'Подчёркивание'),
-                  ),
-                  (
-                    AppIcons.strike,
-                    'strike',
-                    lib.t('Strikethrough', 'Зачёркнутый'),
-                  ),
-                ])
-                  IconButton(
-                    tooltip: pair.$3,
-                    onPressed: () => format(pair.$2),
-                    icon: Icon(pair.$1, size: 20),
-                    style: IconButton.styleFrom(
-                      backgroundColor: selected(pair.$2)
-                          ? cs.primary
-                          : cs.surfaceContainer,
-                      foregroundColor: selected(pair.$2)
-                          ? cs.onPrimary
-                          : cs.onSurface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      minimumSize: const Size(42, 36),
-                    ),
-                  ),
-                IconButton(
-                  key: const ValueKey('btn-quote'),
-                  tooltip: lib.t('Block quote', 'Цитата'),
-                  onPressed: toggleQuote,
-                  icon: const Icon(AppIcons.quote, size: 20),
-                  style: IconButton.styleFrom(
-                    backgroundColor: isQuote ? cs.primary : cs.surfaceContainer,
-                    foregroundColor: isQuote ? cs.onPrimary : cs.onSurface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    minimumSize: const Size(42, 36),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey('btn-divider'),
-                  tooltip: lib.t('Divider line', 'Разделительная линия'),
-                  onPressed: () => add('divider'),
-                  icon: const Icon(AppIcons.divider, size: 20),
-                  style: IconButton.styleFrom(
-                    backgroundColor: cs.surfaceContainer,
-                    foregroundColor: cs.onSurface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    minimumSize: const Size(42, 36),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                for (final hl in RichTextCatalog.highlights)
-                  Tooltip(
-                    message: lib.t(
-                      'Highlight: ${hl.en}',
-                      'Выделение: ${hl.ru}',
-                    ),
-                    child: AnimatedPressScale(
-                      haptic: true,
-                      onTap: () => format(hl.markKey),
-                      child: AnimatedContainer(
-                        key: ValueKey('btn-${hl.markKey}'),
-                        duration: AppMotion.duration(context, AppMotion.fast),
-                        curve: AppMotion.iosCurve,
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: hl.swatch,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: selected(hl.markKey)
-                                ? cs.onSurface
-                                : Colors.transparent,
-                            width: 2.2,
-                          ),
-                        ),
-                        child: AnimatedScale(
-                          scale: selected(hl.markKey) ? 1.0 : 0.0,
-                          duration: AppMotion.duration(context, AppMotion.fast),
-                          curve: AppMotion.iosCurve,
-                          child: const Icon(
-                            Icons.check_rounded,
-                            size: 15,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // Row 3: Font family, font size, text color, alignment, direction, lists, editing tools
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(
-                context,
-                alwaysScrollable: false,
-              ),
-              child: Row(
-                children: [
-                  PopupMenuButton<String>(
-                    tooltip: lib.t('Font family', 'Семейство шрифта'),
-                    onSelected: (v) => format('font:$v'),
-                    itemBuilder: (_) => [
-                      for (final fam in RichTextCatalog.fontFamilies)
-                        CheckedPopupMenuItem(
-                          value: fam,
-                          checked: fam == 'default'
-                              ? !activeSet.any((s) => s.startsWith('font:'))
-                              : activeSet.contains('font:$fam'),
-                          child: Text(
-                            fam == 'default'
-                                ? lib.t('Default font', 'По умолчанию')
-                                : fam,
-                            style: TextStyle(
-                              fontFamily: fam == 'default' ? null : fam,
-                            ),
-                          ),
-                        ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.font_download_rounded, size: 16),
-                          const SizedBox(width: 4),
-                          Text(
-                            lib.t('Font', 'Шрифт'),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  PopupMenuButton<String>(
-                    tooltip: lib.t('Font size', 'Размер шрифта'),
-                    onSelected: (v) => format('size:$v'),
-                    itemBuilder: (_) => [
-                      CheckedPopupMenuItem(
-                        value: 'default',
-                        checked: !activeSet.any((s) => s.startsWith('size:')),
-                        child: Text(lib.t('Default size', 'По умолчанию')),
-                      ),
-                      for (final sz in RichTextCatalog.fontSizes)
-                        CheckedPopupMenuItem(
-                          value: '$sz',
-                          checked: activeSet.contains('size:$sz'),
-                          child: Text('${sz}pt'),
-                        ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.format_size_rounded, size: 16),
-                          const SizedBox(width: 4),
-                          Text(
-                            lib.t('Size', 'Размер'),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  PopupMenuButton<String>(
-                    tooltip: lib.t('Text color', 'Цвет текста'),
-                    onSelected: format,
-                    itemBuilder: (_) => [
-                      for (final c in RichTextCatalog.textColors)
-                        CheckedPopupMenuItem(
-                          value: c.markKey,
-                          checked: c.markKey == 'color:default'
-                              ? !activeSet.any((s) => s.startsWith('color:'))
-                              : activeSet.contains(c.markKey),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 14,
-                                height: 14,
-                                decoration: BoxDecoration(
-                                  color: c.color ?? cs.onSurface,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(lib.t(c.en, c.ru)),
-                            ],
-                          ),
-                        ),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.format_color_text_rounded, size: 16),
-                          const SizedBox(width: 4),
-                          Text(
-                            lib.t('Color', 'Цвет'),
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  for (final al in [
-                    (
-                      'left',
-                      Icons.format_align_left_rounded,
-                      lib.t('Align left', 'По левому краю'),
-                    ),
-                    (
-                      'center',
-                      Icons.format_align_center_rounded,
-                      lib.t('Align center', 'По центру'),
-                    ),
-                    (
-                      'right',
-                      Icons.format_align_right_rounded,
-                      lib.t('Align right', 'По правому краю'),
-                    ),
-                    (
-                      'justify',
-                      Icons.format_align_justify_rounded,
-                      lib.t('Justify', 'По ширине'),
-                    ),
-                  ])
-                    IconButton(
-                      tooltip: al.$3,
-                      onPressed: () => setAlignment(al.$1),
-                      icon: Icon(al.$2, size: 20),
-                      style: IconButton.styleFrom(
-                        backgroundColor: currentAlign == al.$1
-                            ? cs.primary.withValues(alpha: .18)
-                            : Colors.transparent,
-                        foregroundColor: currentAlign == al.$1
-                            ? cs.primary
-                            : cs.onSurfaceVariant,
-                      ),
-                    ),
-                  IconButton(
-                    tooltip: lib.t(
-                      isRtl
-                          ? 'Direction: RTL (switch to LTR)'
-                          : 'Direction: LTR (switch to RTL)',
-                      isRtl
-                          ? 'Направление: RTL (на LTR)'
-                          : 'Направление: LTR (на RTL)',
-                    ),
-                    onPressed: toggleDirection,
-                    icon: Icon(
-                      isRtl
-                          ? Icons.format_textdirection_r_to_l_rounded
-                          : Icons.format_textdirection_l_to_r_rounded,
-                      size: 18,
-                    ),
-                    style: IconButton.styleFrom(
-                      backgroundColor: isRtl
-                          ? cs.primary.withValues(alpha: .18)
-                          : Colors.transparent,
-                      foregroundColor: isRtl ? cs.primary : cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  tool(
-                    Icons.format_list_bulleted_rounded,
-                    lib.t('Bulleted list', 'Маркированный список'),
-                    () => listStyle('bullet'),
-                  ),
-                  tool(
-                    Icons.remove_rounded,
-                    lib.t('Dash list', 'Список с тире'),
-                    () => listStyle('dash'),
-                  ),
-                  tool(
-                    Icons.format_list_numbered_rounded,
-                    lib.t('Numbered list', 'Нумерованный список'),
-                    () => listStyle('number'),
-                  ),
-                  tool(
-                    Icons.format_indent_decrease_rounded,
-                    lib.t('Decrease indent', 'Уменьшить отступ'),
-                    () => indent(-1),
-                  ),
-                  tool(
-                    Icons.format_indent_increase_rounded,
-                    lib.t('Increase indent', 'Увеличить отступ'),
-                    () => indent(1),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Map<String, dynamic>? get activeBlock =>
       note.blocks.where((b) => b['id'] == activeId).firstOrNull;
 
@@ -5510,6 +5025,8 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
+  final _paragraphMenuKey = GlobalKey<PopupMenuButtonState<FocusTool>>();
+
   Widget editingToolbar({required bool phone}) {
     // Listen only to selection changes on the active controller. Moving the
     // caret should repaint the toolbar, not lay out the entire note again.
@@ -5517,68 +5034,97 @@ class NoteEditorState extends State<NoteEditor> {
       listenable: active ?? title,
       builder: (context, _) {
         final marks = active?.activeStyles() ?? const <String>{};
-        final style = marks.contains('heading')
-            ? lib.t('Heading', 'Заголовок')
-            : marks.contains('subheading')
-            ? lib.t('Subheading', 'Подзаголовок')
-            : marks.contains('mono')
-            ? lib.t('Monospaced', 'Моноширинный')
-            : lib.t('Body text', 'Обычный текст');
-        final list = activeBlock?['list'];
+        final block = activeBlock;
+        final list = block?['list'];
+        final alignment = block?['align'] ?? 'left';
+        final rtl = block?['dir'] == 'rtl';
+        final heading = marks.contains('heading');
+        final subheading = marks.contains('subheading');
+        final mono = marks.contains('mono');
+
+        FocusTool mark(
+          String id,
+          String style,
+          String en,
+          String ru,
+          IconData icon, {
+          bool? selected,
+          Color? tint,
+        }) => FocusTool(
+          id,
+          lib.t(en, ru),
+          icon,
+          () => format(style),
+          selected: selected ?? marks.contains(style),
+          tint: tint,
+        );
+        FocusTool listChoice(
+          String kind,
+          String en,
+          String ru,
+          IconData icon,
+        ) => FocusTool(
+          'focus-list-$kind',
+          lib.t(en, ru),
+          icon,
+          () => listStyle(kind),
+          selected: list == kind,
+        );
+
         return FocusToolbar(
           phone: phone,
-          russian: lib.ru,
-          styleLabel: style,
-          formatting: showFormatting,
-          onFormat: _toggleFormattingPanelPreservingFocus,
+          paragraphMenuKey: _paragraphMenuKey,
+          paragraphStyle: FocusTool(
+            'focus-format',
+            lib.t('Paragraph style', 'Стиль текста'),
+            Icons.text_fields_rounded,
+            null,
+            glyph: 'Aa',
+            selected: heading || subheading || mono,
+            choices: [
+              mark(
+                'focus-style-body',
+                'body',
+                'Normal text',
+                'Обычный текст',
+                Icons.subject_rounded,
+                selected:
+                    !heading &&
+                    !subheading &&
+                    !mono &&
+                    !marks.contains('title'),
+              ),
+              mark(
+                'focus-style-heading',
+                'heading',
+                'Heading',
+                'Заголовок',
+                Icons.title_rounded,
+              ),
+              mark(
+                'focus-style-subheading',
+                'subheading',
+                'Subheading',
+                'Подзаголовок',
+                Icons.short_text_rounded,
+              ),
+              mark(
+                'focus-style-mono',
+                'mono',
+                'Monospaced',
+                'Моноширинный',
+                Icons.code_rounded,
+              ),
+            ],
+          ),
           tools: [
+            mark('focus-bold', 'bold', 'Bold', 'Жирный', AppIcons.bold),
+            mark('focus-italic', 'italic', 'Italic', 'Курсив', AppIcons.italic),
             FocusTool(
-              'focus-bold',
-              lib.t('Bold', 'Жирный'),
-              AppIcons.bold,
-              () => format('bold'),
-              priority: 0,
-              selected: marks.contains('bold'),
-            ),
-            FocusTool(
-              'focus-italic',
-              lib.t('Italic', 'Курсив'),
-              AppIcons.italic,
-              () => format('italic'),
-              priority: 3,
-              selected: marks.contains('italic'),
-            ),
-            FocusTool(
-              'focus-underline',
-              lib.t('Underline', 'Подчёркивание'),
-              AppIcons.underline,
-              () => format('underline'),
-              priority: 4,
-              selected: marks.contains('underline'),
-            ),
-            FocusTool(
-              'focus-strike',
-              lib.t('Strikethrough', 'Зачёркнутый'),
-              AppIcons.strike,
-              () => format('strike'),
-              priority: 8,
-              selected: marks.contains('strike'),
-            ),
-            FocusTool(
-              'focus-bullets',
-              lib.t('Bulleted list', 'Маркированный список'),
-              Icons.format_list_bulleted_rounded,
-              () => listStyle('bullet'),
-              priority: 6,
-              selected: list == 'bullet',
-            ),
-            FocusTool(
-              'focus-numbers',
-              lib.t('Numbered list', 'Нумерованный список'),
-              Icons.format_list_numbered_rounded,
-              () => listStyle('number'),
-              priority: 9,
-              selected: list == 'number',
+              'focus-link',
+              lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
+              AppIcons.link,
+              insertOrEditLink,
             ),
             FocusTool(
               'focus-checklist',
@@ -5587,37 +5133,249 @@ class NoteEditorState extends State<NoteEditor> {
               () {
                 if (!_formatSelectedLines('check')) add('check');
               },
-              priority: 1,
+              selected: block?['type'] == 'check',
             ),
             FocusTool(
-              'focus-link',
-              lib.t('Add / Edit Link', 'Добавить / изменить ссылку'),
-              AppIcons.link,
-              insertOrEditLink,
-              priority: 5,
+              'focus-lists',
+              lib.t('Lists and indents', 'Списки и отступы'),
+              Icons.format_list_bulleted_rounded,
+              null,
+              selected: list != null,
+              choices: [
+                listChoice(
+                  'bullet',
+                  'Bulleted list',
+                  'Маркированный список',
+                  Icons.format_list_bulleted_rounded,
+                ),
+                listChoice(
+                  'number',
+                  'Numbered list',
+                  'Нумерованный список',
+                  Icons.format_list_numbered_rounded,
+                ),
+                listChoice(
+                  'dash',
+                  'Dash list',
+                  'Список с тире',
+                  Icons.remove_rounded,
+                ),
+                FocusTool(
+                  'focus-indent-less',
+                  lib.t('Decrease indent', 'Уменьшить отступ'),
+                  Icons.format_indent_decrease_rounded,
+                  () => indent(-1),
+                ),
+                FocusTool(
+                  'focus-indent-more',
+                  lib.t('Increase indent', 'Увеличить отступ'),
+                  Icons.format_indent_increase_rounded,
+                  () => indent(1),
+                ),
+              ],
             ),
             FocusTool(
               'focus-attach',
               lib.t('Attach a file', 'Прикрепить файл'),
               AppIcons.attachments,
               attach,
-              priority: 2,
             ),
-            if (_continuousEligible)
-              FocusTool(
-                'continuous-document-mode',
-                lib.t('Continuous text editor', 'Сплошной редактор текста'),
-                Icons.notes_rounded,
-                _openContinuousEditor,
-                priority: 7,
+            FocusTool(
+              'focus-highlight',
+              lib.t('Highlight', 'Маркер'),
+              Icons.border_color_rounded,
+              null,
+              selected: marks.any(
+                (s) => s.startsWith('hl:') || s == 'highlight',
               ),
+              choices: [
+                for (final hl in RichTextCatalog.highlights)
+                  mark(
+                    'btn-${hl.markKey}',
+                    hl.markKey,
+                    hl.en,
+                    hl.ru,
+                    Icons.circle,
+                    tint: hl.swatch,
+                  ),
+              ],
+            ),
+            mark(
+              'focus-underline',
+              'underline',
+              'Underline',
+              'Подчёркивание',
+              AppIcons.underline,
+            ),
+            mark(
+              'focus-strike',
+              'strike',
+              'Strikethrough',
+              'Зачёркнутый',
+              AppIcons.strike,
+            ),
+            FocusTool(
+              'focus-insert',
+              lib.t('Insert a block', 'Вставить блок'),
+              Icons.add_box_outlined,
+              null,
+              choices: [
+                FocusTool(
+                  'btn-quote',
+                  lib.t('Block quote', 'Цитата'),
+                  AppIcons.quote,
+                  toggleQuote,
+                  selected: block?['quote'] == true,
+                ),
+                FocusTool(
+                  'btn-divider',
+                  lib.t('Divider line', 'Разделительная линия'),
+                  AppIcons.divider,
+                  () => add('divider'),
+                ),
+                FocusTool(
+                  'focus-table',
+                  lib.t('Add table', 'Добавить таблицу'),
+                  AppIcons.table,
+                  () => add('table'),
+                ),
+                FocusTool(
+                  'focus-draw',
+                  lib.t('Draw', 'Рисовать'),
+                  AppIcons.draw,
+                  () => add('drawing'),
+                ),
+              ],
+            ),
+            FocusTool(
+              'focus-font',
+              lib.t('Font family', 'Шрифт'),
+              Icons.font_download_outlined,
+              null,
+              choices: [
+                for (final fam in RichTextCatalog.fontFamilies)
+                  mark(
+                    'focus-font-$fam',
+                    'font:$fam',
+                    fam == 'default' ? 'Default font' : fam,
+                    fam == 'default' ? 'По умолчанию' : fam,
+                    Icons.font_download_outlined,
+                    selected: fam == 'default'
+                        ? !marks.any((s) => s.startsWith('font:'))
+                        : marks.contains('font:$fam'),
+                  ),
+              ],
+            ),
+            FocusTool(
+              'focus-size',
+              lib.t('Font size', 'Размер шрифта'),
+              Icons.format_size_rounded,
+              null,
+              choices: [
+                mark(
+                  'focus-size-default',
+                  'size:default',
+                  'Default size',
+                  'По умолчанию',
+                  Icons.format_size_rounded,
+                  selected: !marks.any((s) => s.startsWith('size:')),
+                ),
+                for (final size in RichTextCatalog.fontSizes)
+                  mark(
+                    'focus-size-$size',
+                    'size:$size',
+                    '${size}pt',
+                    '$size пт',
+                    Icons.format_size_rounded,
+                  ),
+              ],
+            ),
+            FocusTool(
+              'focus-text-color',
+              lib.t('Text color', 'Цвет текста'),
+              Icons.format_color_text_rounded,
+              null,
+              choices: [
+                for (final color in RichTextCatalog.textColors)
+                  mark(
+                    'focus-${color.markKey}',
+                    color.markKey,
+                    color.en,
+                    color.ru,
+                    Icons.circle,
+                    tint: color.color,
+                    selected: color.markKey == 'color:default'
+                        ? !marks.any((s) => s.startsWith('color:'))
+                        : marks.contains(color.markKey),
+                  ),
+              ],
+            ),
+            FocusTool(
+              'focus-paragraph',
+              lib.t('Paragraph', 'Абзац'),
+              Icons.format_align_left_rounded,
+              null,
+              choices: [
+                for (final (id, en, ru, icon) in const [
+                  (
+                    'left',
+                    'Align left',
+                    'По левому краю',
+                    Icons.format_align_left_rounded,
+                  ),
+                  (
+                    'center',
+                    'Align center',
+                    'По центру',
+                    Icons.format_align_center_rounded,
+                  ),
+                  (
+                    'right',
+                    'Align right',
+                    'По правому краю',
+                    Icons.format_align_right_rounded,
+                  ),
+                  (
+                    'justify',
+                    'Justify',
+                    'По ширине',
+                    Icons.format_align_justify_rounded,
+                  ),
+                ])
+                  FocusTool(
+                    'focus-align-$id',
+                    lib.t(en, ru),
+                    icon,
+                    () => setAlignment(id),
+                    selected: alignment == id,
+                  ),
+                FocusTool(
+                  'focus-direction',
+                  lib.t(
+                    rtl ? 'Switch to LTR' : 'Switch to RTL',
+                    rtl
+                        ? 'Направление слева направо'
+                        : 'Направление справа налево',
+                  ),
+                  rtl
+                      ? Icons.format_textdirection_l_to_r_rounded
+                      : Icons.format_textdirection_r_to_l_rounded,
+                  toggleDirection,
+                ),
+                FocusTool(
+                  'focus-clear-format',
+                  lib.t('Clear formatting', 'Сбросить форматирование'),
+                  AppIcons.clearFormat,
+                  clearActiveFormatting,
+                ),
+              ],
+            ),
             if (_canFind)
               FocusTool(
                 'focus-find',
                 lib.t('Find in note', 'Найти в заметке'),
                 AppIcons.search,
                 _toggleFind,
-                priority: 10,
                 selected: _findOpen,
               ),
             FocusTool(
@@ -5625,30 +5383,27 @@ class NoteEditorState extends State<NoteEditor> {
               lib.t('Undo', 'Отменить'),
               AppIcons.undo,
               _history.length > 1 ? undo : null,
-              priority: 11,
             ),
             FocusTool(
               'focus-redo',
               lib.t('Redo', 'Повторить'),
               AppIcons.redo,
               _future.isNotEmpty ? redo : null,
-              priority: 12,
             ),
+            if (_continuousEligible)
+              FocusTool(
+                'continuous-document-mode',
+                lib.t('Continuous text editor', 'Сплошной редактор текста'),
+                Icons.notes_rounded,
+                _openContinuousEditor,
+              ),
             FocusTool(
-              'focus-table',
-              lib.t('Add table', 'Добавить таблицу'),
-              AppIcons.table,
-              () => add('table'),
-              priority: 13,
+              'focus-edit-commands',
+              lib.t('Editing commands', 'Команды правки'),
+              Icons.edit_note_rounded,
+              null,
+              choices: _advancedEditingTools(),
             ),
-            FocusTool(
-              'focus-draw',
-              lib.t('Draw', 'Рисовать'),
-              AppIcons.draw,
-              () => add('drawing'),
-              priority: 14,
-            ),
-            if (!phone) ..._advancedEditingTools(),
           ],
         );
       },
@@ -5775,23 +5530,6 @@ class NoteEditorState extends State<NoteEditor> {
       ),
     ],
   ];
-
-  void _toggleFormattingPanelPreservingFocus() {
-    final savedId = activeId;
-    final savedSel = active?.selection;
-    _ensureActiveTextBlock();
-    setFormattingVisible(!showFormatting);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _restoreFocusAndSelection(savedId ?? activeId, savedSel);
-      if (showFormatting) {
-        Future.delayed(const Duration(milliseconds: 240), () {
-          if (mounted && showFormatting) {
-            _ensureActiveBlockVisible();
-          }
-        });
-      }
-    });
-  }
 
   void _toggleDefaultHighlight() {
     final activeSet = active?.activeStyles() ?? const <String>{};
@@ -6233,7 +5971,7 @@ class NoteEditorState extends State<NoteEditor> {
     bind('fmtLink', insertOrEditLink);
     bind('fmtTable', () => add('table'));
     bind('fmtClear', clearActiveFormatting);
-    bind('fmtPanel', _toggleFormattingPanelPreservingFocus);
+    bind('fmtPanel', () => _paragraphMenuKey.currentState?.showButtonMenu());
     return map;
   }
 
@@ -6606,38 +6344,6 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
               if (phone)
                 SafeArea(top: false, child: editingToolbar(phone: true)),
-              AnimatedSize(
-                duration: AppMotion.duration(
-                  context,
-                  const Duration(milliseconds: 250),
-                ),
-                curve: AppMotion.iosCurve,
-                alignment: Alignment.bottomCenter,
-                child: AnimatedSwitcher(
-                  duration: AppMotion.duration(context, AppMotion.normal),
-                  switchInCurve: AppMotion.iosCurve,
-                  switchOutCurve: AppMotion.iosExitCurve,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.14),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  ),
-                  child: showFormatting
-                      ? ConstrainedBox(
-                          key: const ValueKey('focus-format-container'),
-                          constraints: BoxConstraints(maxHeight: panelHeight),
-                          child: SingleChildScrollView(child: formatPanel()),
-                        )
-                      : const SizedBox.shrink(
-                          key: ValueKey('format-panel-hidden'),
-                        ),
-                ),
-              ),
             ],
           );
         },

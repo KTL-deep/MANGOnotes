@@ -1033,7 +1033,7 @@ void main() {
         );
         expect(_k('workspace-more-menu'), findsOneWidget);
         expect(controller.position.maxScrollExtent, greaterThan(0));
-        expect(_k('focus-to-table').hitTestable(), findsNothing);
+        expect(_k('focus-edit-commands').hitTestable(), findsNothing);
 
         Future<void> wheel(Offset delta, PointerDeviceKind kind) async {
           await tester.sendEventToBinding(
@@ -1046,14 +1046,15 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        await wheel(const Offset(0, 147), PointerDeviceKind.mouse);
+        final step = controller.position.maxScrollExtent / 8;
+        await wheel(Offset(0, step), PointerDeviceKind.mouse);
         expect(controller.offset, greaterThan(0));
         final afterWheel = controller.offset;
-        await wheel(const Offset(96, 0), PointerDeviceKind.trackpad);
+        await wheel(Offset(step, 0), PointerDeviceKind.trackpad);
         expect(controller.offset, greaterThan(afterWheel));
         final afterTrackpad = controller.offset;
         await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-        await wheel(const Offset(0, 74), PointerDeviceKind.mouse);
+        await wheel(Offset(0, step), PointerDeviceKind.mouse);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         expect(controller.offset, greaterThan(afterTrackpad));
         final afterShiftWheel = controller.offset;
@@ -1070,16 +1071,15 @@ void main() {
         expect(editor.focus('body').hasFocus, isTrue);
         expect(body.selection, selected);
         await wheel(const Offset(0, 1600), PointerDeviceKind.mouse);
+        final commands = _k('focus-edit-commands');
+        expect(commands.hitTestable(), findsOneWidget);
+        await _tap(tester, commands);
         final typography = _k('focus-typography');
-        expect(typography.hitTestable(), findsOneWidget);
-        expect(
-          tester.widget<IconButton>(typography).isSelected,
-          lib.typographicReplacements,
-        );
+        await tester.ensureVisible(typography);
+        await tester.pumpAndSettle();
         final setting = lib.typographicReplacements;
         await _tap(tester, typography);
         expect(lib.typographicReplacements, !setting);
-        expect(tester.widget<IconButton>(typography).isSelected, !setting);
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
@@ -1108,10 +1108,23 @@ void main() {
             .controller!;
         expect(tester.getRect(shelf).bottom, lessThanOrEqualTo(370));
         expect(controller.position.maxScrollExtent, greaterThan(0));
-        expect(_k('focus-table').hitTestable(), findsNothing);
+        final firstTools = [
+          'focus-format', 'focus-bold', 'focus-italic', 'focus-link',
+          'focus-checklist', 'focus-lists', 'focus-attach',
+        ];
+        for (var i = 0; i < firstTools.length; i++) {
+          final button = _k(firstTools[i]).hitTestable();
+          expect(button, findsOneWidget);
+          expect(tester.getSize(button).width, greaterThanOrEqualTo(44));
+          if (i > 0) {
+            expect(tester.getCenter(button).dx,
+                greaterThan(tester.getCenter(_k(firstTools[i - 1])).dx));
+          }
+        }
+        expect(_k('focus-insert').hitTestable(), findsNothing);
         for (
           var i = 0;
-          i < 6 && _k('focus-table').hitTestable().evaluate().isEmpty;
+          i < 6 && _k('focus-insert').hitTestable().evaluate().isEmpty;
           i++
         ) {
           await tester.drag(strip, const Offset(-174, 0));
@@ -1119,7 +1132,7 @@ void main() {
         }
 
         expect(controller.offset, greaterThan(0));
-        expect(_k('focus-table').hitTestable(), findsOneWidget);
+        expect(_k('focus-insert').hitTestable(), findsOneWidget);
         expect(editor.focus('body').hasFocus, isTrue);
         expect(body.selection, selected);
         expect(tester.getCenter(_k('focus-format')), aaPosition);
@@ -1131,13 +1144,28 @@ void main() {
           findsNothing,
         );
         expect(_k('note-more-menu'), findsOneWidget);
+        await tester.ensureVisible(_k('focus-highlight'));
+        await tester.pumpAndSettle();
+        await _tap(tester, _k('focus-highlight'));
+        final purple = _k('btn-hl:purple').hitTestable();
+        expect(purple, findsOneWidget);
+        expect(tester.getRect(purple).bottom, lessThan(370));
+        await _tap(tester, purple);
+        expect(editor.focus('body').hasFocus, isTrue);
+        expect(body.selection, selected);
+        expect(body.marks, contains(equals({'a': 0, 'b': 4, 's': 'hl:purple'})));
+
+        await tester.ensureVisible(_k('focus-insert'));
+        await tester.pumpAndSettle();
+        await _tap(tester, _k('focus-insert'));
         await _tap(tester, _k('focus-table'));
         expect(
           lib.notes.single.blocks.any((b) => b['type'] == 'table'),
           isTrue,
         );
         await _tap(tester, _k('focus-format'));
-        expect(_k('format-panel'), findsOneWidget);
+        expect(_k('format-panel'), findsNothing);
+        expect(_k('focus-style-subheading').hitTestable(), findsOneWidget);
         expect(tester.getRect(shelf).bottom, lessThanOrEqualTo(370));
         expect(tester.takeException(), isNull);
       },

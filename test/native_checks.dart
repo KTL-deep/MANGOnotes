@@ -1164,12 +1164,22 @@ void main(List<String> args) async {
       n.blocks.last['text'] == 'Second' && n.blocks.last['list'] == 'bullet',
       'Return continues an editable list paragraph',
     );
-    await uiController.tap(find.text('Aa'));
-    await uiController.pump(const Duration(milliseconds: 300));
+    Future<void> tapEditorTool(String id) async {
+      final tool = find.byKey(ValueKey(id));
+      await uiController.ensureVisible(tool);
+      await uiController.pump(const Duration(milliseconds: 100));
+      await uiController.tap(tool);
+      await uiController.pump(const Duration(milliseconds: 260));
+    }
+
+    await tapEditorTool('focus-format');
     check(
-      find.text('Formatting').evaluate().isNotEmpty,
-      'Aa opens the Notes formatting panel',
+      find.byKey(const ValueKey('focus-style-heading')).evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('format-panel')).evaluate().isEmpty,
+      'Aa opens only the compact style menu, not a second toolbar',
     );
+    await uiController.tapAt(const Offset(5, 65));
+    await uiController.pump(const Duration(milliseconds: 260));
     // --- Stage 3 UI checks: focus & selection preservation, 5 highlights, quote, divider, align, RTL, collapsible sections ---
     final liveBody = n.blocks.first;
     final liveCtrl = editor.controller(liveBody);
@@ -1179,16 +1189,18 @@ void main(List<String> args) async {
     liveCtrl.selection = const TextSelection(baseOffset: 0, extentOffset: 7);
     editor.active = liveCtrl;
     editor.activeId = liveBody['id'];
-    await uiController.tap(find.byKey(const ValueKey('btn-hl:purple')));
+    await tapEditorTool('focus-highlight');
+    await tapEditorTool('btn-hl:purple');
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       bodyFocus.hasFocus &&
           liveCtrl.selection.start == 0 &&
           liveCtrl.selection.end == 7 &&
           (liveBody['marks'] as List).any((m) => m['s'] == 'hl:purple'),
-      'Formatting panel preserves editor focus and selection while applying 5-color highlights',
+      'The highlight menu preserves editor focus and selection while applying 5-color highlights',
     );
-    await uiController.tap(find.byKey(const ValueKey('btn-quote')));
+    await tapEditorTool('focus-insert');
+    await tapEditorTool('btn-quote');
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       liveBody['quote'] == true &&
@@ -1204,11 +1216,12 @@ void main(List<String> args) async {
     );
     editor.setAlignment('left');
     editor.toggleDirection();
-    await uiController.tap(find.byKey(const ValueKey('btn-divider')));
+    await tapEditorTool('focus-insert');
+    await tapEditorTool('btn-divider');
     await uiController.pump(const Duration(milliseconds: 150));
     check(
       n.blocks.any((b) => b['type'] == 'divider'),
-      'Divider line block inserts cleanly via formatting panel',
+      'Divider line block inserts cleanly via the Insert menu',
     );
     await screenshot('$path/../stage3-formatting.png');
     // Test collapsible heading hover-reveal chevron in real UI + persistence across reopen
@@ -2723,18 +2736,14 @@ void main(List<String> args) async {
     final s61Editor = uiController.state<NoteEditorState>(
       find.byType(NoteEditor),
     );
-    s61Editor.setFormattingVisible(true);
-    await uiController.pump(const Duration(milliseconds: 260));
-    final paragraphStyles = find.byKey(const ValueKey('format-panel'));
-    bool hasStyle(String label) => find
-        .descendant(of: paragraphStyles, matching: find.text(label))
-        .evaluate()
-        .isNotEmpty;
+    await tapEditorTool('focus-format');
+    bool hasStyle(String id) =>
+        find.byKey(ValueKey('focus-style-$id')).evaluate().isNotEmpty;
     check(
-      !hasStyle('Title') && hasStyle('Heading') && hasStyle('Subheading'),
-      'Title style is removed from formatting panel while Heading and Subheading remain',
+      !hasStyle('title') && hasStyle('heading') && hasStyle('subheading'),
+      'The Aa menu offers headings and subheadings, not the removed Title style',
     );
-    s61Editor.setFormattingVisible(false);
+    await uiController.tapAt(const Offset(5, 65));
     await uiController.pump(const Duration(milliseconds: 260));
 
     // --- Stage 6.3 checks: Markdown importer, 5-format exporter (incl. Cyrillic PDF),
@@ -3633,18 +3642,13 @@ tags: [работа, #план]
       find.byType(NoteEditor).evaluate().isNotEmpty,
       'Narrow layout retains the selected note',
     );
-    final drawControl = find.byKey(const ValueKey('focus-draw'));
-    final toolsStrip = find.byKey(const ValueKey('editor-tools-scroll'));
-    for (var i = 0; i < 6 && drawControl.hitTestable().evaluate().isEmpty; i++) {
-      await uiController.drag(toolsStrip, const Offset(-210, 0));
-      await uiController.pump(const Duration(milliseconds: 350));
-    }
+    await tapEditorTool('focus-insert');
     check(
-      drawControl.hitTestable().evaluate().isNotEmpty &&
+      find.byKey(const ValueKey('focus-draw')).hitTestable().evaluate().isNotEmpty &&
           find.byKey(const ValueKey('editor-text-tools')).evaluate().isEmpty,
-      'Drawing is reachable by scrolling the phone toolbar without a menu',
+      'Drawing is in the compact Insert menu on the phone toolbar',
     );
-    await uiController.tap(drawControl);
+    await tapEditorTool('focus-draw');
     for (
       var frame = 0;
       frame < 12 && find.byType(InkSheet).evaluate().isEmpty;
@@ -3851,14 +3855,14 @@ tags: [работа, #план]
     phoneEd.note.blocks.remove(mobileHeadBlk);
     phoneEd.recordChange();
     await uiController.pump(const Duration(milliseconds: 120));
-    await uiController.tap(find.text('Aa'));
-    await uiController.pump(const Duration(milliseconds: 350));
+    await tapEditorTool('focus-format');
     check(
-      find.text('Форматирование').evaluate().isNotEmpty,
-      'Phone editor opens the Russian formatting panel',
+      find.byKey(const ValueKey('focus-style-heading')).evaluate().isNotEmpty &&
+          find.text('Заголовок').evaluate().isNotEmpty,
+      'Phone editor opens the localized style menu',
     );
     await screenshot('$path/../phone-formatting.png');
-    await uiController.tap(find.byTooltip('Закрыть форматирование'));
+    await uiController.tapAt(const Offset(5, 65));
     await uiController.pump(const Duration(milliseconds: 300));
     // Stage 6.4: Swipe right from left edge of Editor returns to List
     await uiController.fling(
