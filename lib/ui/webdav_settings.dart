@@ -1,0 +1,451 @@
+import 'package:flutter/material.dart';
+
+import '../library.dart';
+
+/// Draft credentials and a prepared migration never change the active account.
+/// Only a successful explicit sync applies the draft.
+class WebDavSettings extends StatefulWidget {
+  const WebDavSettings({super.key, required this.library, this.onSynced});
+
+  final Library library;
+  final VoidCallback? onSynced;
+
+  @override
+  State<WebDavSettings> createState() => _WebDavSettingsState();
+}
+
+class _WebDavSettingsState extends State<WebDavSettings> {
+  Library get _lib => widget.library;
+  late final _url = TextEditingController(text: _lib.webDavUrl);
+  late final _user = TextEditingController(text: _lib.webDavUser);
+  late final _password = TextEditingController(text: _lib.webDavPassword);
+  late bool _startup = _lib.webDavSyncOnStartup;
+  late bool _onEdit = _lib.webDavSyncOnEdit;
+
+  bool _busy = false;
+  WebDavCheckResult? _checked;
+  String? _error;
+
+  String get _resolved =>
+      Library.normalizeWebDavEndpoint(_url.text, _user.text);
+  bool get _v2 => Library.isIncrementalWebDavEndpoint(_resolved);
+  bool get _newConnection => _lib.webDavUrl.isEmpty;
+  bool get _changesEndpoint => !_newConnection && _resolved != _lib.webDavUrl;
+  bool get _hasDraft =>
+      _resolved.isNotEmpty &&
+      _user.text.trim().isNotEmpty &&
+      _password.text.isNotEmpty;
+  bool get _matchesSaved =>
+      _lib.hasWebDavConfig &&
+      _resolved == _lib.webDavUrl &&
+      _user.text.trim() == _lib.webDavUser &&
+      _password.text == _lib.webDavPassword;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _user.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _changed() => setState(() {
+    _checked = null;
+    _error = null;
+  });
+
+  String _mode(bool v2) => v2
+      ? _lib.t('Incremental (V2)', 'Обмен изменениями (V2)')
+      : _lib.t('Compatibility (legacy)', 'Совместимость (старый формат)');
+
+  Future<bool> _confirmChange({
+    required String title,
+    required String message,
+    required String action,
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: SingleChildScrollView(child: Text(message)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_lib.t('Cancel', 'Отмена')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(action),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _test() async {
+    if (!_hasDraft || _busy) return;
+    final endpoint = _resolved;
+    final user = _user.text.trim();
+    final password = _password.text;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _checked = null;
+    });
+    try {
+      final result = await _lib.testWebDavConnection(endpoint, user, password);
+      if (mounted) setState(() => _checked = result);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _prepareIncremental() async {
+    final address = Library.incrementalWebDavEndpoint(_resolved);
+    if (address == null) return;
+    if (!_newConnection) {
+      final ok = await _confirmChange(
+        title: _lib.t(
+          'Prepare a separate V2 address?',
+          'Подготовить отдельный адрес V2?',
+        ),
+        message: _lib.t(
+          '1. Update all devices, finish syncing on the old address, and export a backup.\n\n'
+              '2. Test the separate V2 address and connect one device. The sibling sync.folio is read only if V2 does not exist. Custom legacy files are not imported automatically.\n\n'
+              '3. Open and verify notes and attachments on a second device using the exact same V2 address. Set that address everywhere before editing again. Changes at the old address will not reach V2.',
+          '1. Обновите все устройства, завершите обмен по старому адресу и экспортируйте резервную копию.\n\n'
+              '2. Проверьте отдельный адрес V2 и подключите одно устройство. Прежний sync.folio будет только прочитан, если V2 ещё нет. Файлы с другим именем автоматически не импортируются.\n\n'
+              '3. Проверьте заметки и вложения на втором устройстве с тем же точным адресом V2. Укажите его везде до возобновления работы. Правки на старом адресе в V2 не попадут.',
+        ),
+        action: _lib.t('Prepare draft', 'Подготовить черновик'),
+      );
+      if (!mounted || !ok) return;
+    }
+    _url.text = address;
+    _changed();
+    if (_hasDraft) await _test();
+  }
+
+  Future<void> _apply() async {
+    if (_busy || _lib.syncing || !_hasDraft) return;
+    if (!_matchesSaved && _checked?.canConnect(incremental: _v2) != true) {
+      return;
+    }
+    if (_changesEndpoint) {
+      final accepted = await _confirmChange(
+        title: _lib.t(
+          'Connect to a different sync file?',
+          'Подключить другой файл синхронизации?',
+        ),
+        message: _lib.t(
+          'Before switching, make a backup and finish syncing every device at the old address. The two addresses do not exchange later edits. After switching, verify the library on a second device before editing.',
+          'Перед переходом сделайте копию и завершите обмен на всех устройствах по старому адресу. Между адресами дальнейшие правки не передаются. После перехода проверьте библиотеку на втором устройстве до возобновления редактирования.',
+        ),
+        action: _lib.t('Connect and sync', 'Подключить и синхронизировать'),
+      );
+      if (!mounted || !accepted || _lib.syncing) return;
+    }
+    final address = _resolved;
+    final user = _user.text.trim();
+    final password = _password.text;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _lib.connectWebDav(
+        endpoint: address,
+        user: user,
+        password: password,
+        syncOnStartup: _startup,
+        syncOnEdit: _onEdit,
+      );
+      if (mounted) {
+        setState(() => _url.text = address);
+        widget.onSynced?.call();
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _disconnect() async {
+    final accepted = await _confirmChange(
+      title: _lib.t('Disconnect WebDAV?', 'Отключить WebDAV?'),
+      message: _lib.t(
+        'Notes and attachments on this device and on the server are not deleted.',
+        'Заметки и вложения на этом устройстве и сервере не удаляются.',
+      ),
+      action: _lib.t('Disconnect', 'Отключить'),
+    );
+    if (!mounted || !accepted || _lib.syncing) return;
+    setState(() => _busy = true);
+    try {
+      await _lib.clearWebDavConfig();
+      if (mounted) {
+        _url.clear();
+        _user.clear();
+        _password.clear();
+        setState(() {
+          _startup = _lib.webDavSyncOnStartup;
+          _onEdit = _lib.webDavSyncOnEdit;
+          _checked = null;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _localStatus() => _lib.saveFailed
+      ? _lib.t(
+          'Could not save on this device',
+          'Не удалось сохранить на устройстве',
+        )
+      : _lib.saving
+      ? _lib.t('Saving on this device…', 'Сохранение на устройстве…')
+      : _lib.t('Saved on this device', 'Сохранено на устройстве');
+
+  String _remoteStatus() {
+    if (_lib.syncing) return _lib.t('Syncing…', 'Синхронизация…');
+    if (_lib.lastSyncError.isNotEmpty) {
+      return _lib.t(
+        'Sync failed: ${_lib.lastSyncError}',
+        'Ошибка обмена: ${_lib.lastSyncError}',
+      );
+    }
+    if (_lib.hasUnsyncedWebDavChanges) {
+      return _lib.t(
+        'Local changes are waiting to sync',
+        'Локальные правки ещё не переданы',
+      );
+    }
+    final last = _lib.lastSyncedAt;
+    if (last == null) {
+      return _lib.t(
+        'No successful sync in this session',
+        'В этом сеансе успешного обмена не было',
+      );
+    }
+    final value = DateTime.fromMillisecondsSinceEpoch(last);
+    final when = MaterialLocalizations.of(
+      context,
+    ).formatTimeOfDay(TimeOfDay.fromDateTime(value));
+    return _lib.t(
+      'Last successful sync: $when',
+      'Последний успешный обмен: $when',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _lib,
+    builder: (context, _) {
+      final enabled = !_busy && !_lib.syncing;
+      final checked = _checked;
+      final canConnect =
+          enabled &&
+          _hasDraft &&
+          (_matchesSaved || checked?.canConnect(incremental: _v2) == true);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            _lib.t('Nextcloud / WebDAV', 'Nextcloud / WebDAV'),
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Text(_localStatus(), key: const ValueKey('webdav-local-status')),
+          if (_lib.hasWebDavConfig) ...[
+            Text(
+              '${_lib.t('Connected mode', 'Подключённый режим')}: ${_mode(Library.isIncrementalWebDavEndpoint(_lib.webDavUrl))}',
+              key: const ValueKey('webdav-active-mode'),
+            ),
+            Text(_remoteStatus(), key: const ValueKey('webdav-remote-status')),
+            if (_lib.webDavConflictCount > 0)
+              Text(
+                _lib.t(
+                  'Conflicting versions are kept as separate notes: ${_lib.webDavConflictCount}. Open the copies from your notes list.',
+                  'Версии при конфликте сохранены отдельно: ${_lib.webDavConflictCount}. Найдите их по словам «конфликт синхронизации».',
+                ),
+                key: const ValueKey('webdav-conflict-status'),
+              ),
+          ],
+          const SizedBox(height: 12),
+          Text(
+            _lib.t(
+              'Enter the HTTPS folder or file address and the app password. Testing or closing Settings does not change the active connection. Protected notes stay local.',
+              'Укажите HTTPS-адрес папки или файла и пароль приложения. Проверка и закрытие настроек не меняют действующее подключение. Защищённые заметки остаются на устройстве.',
+            ),
+          ),
+          TextField(
+            key: const ValueKey('webdav-url-input'),
+            controller: _url,
+            enabled: enabled,
+            onChanged: (_) => _changed(),
+            decoration: InputDecoration(
+              labelText: _lib.t('WebDAV HTTPS address', 'HTTPS-адрес WebDAV'),
+              hintText: 'https://cloud.example/remote.php/dav/files/login/',
+            ),
+          ),
+          TextField(
+            key: const ValueKey('webdav-user-input'),
+            controller: _user,
+            enabled: enabled,
+            onChanged: (_) => _changed(),
+            decoration: InputDecoration(
+              labelText: _lib.t('Username', 'Имя пользователя'),
+            ),
+          ),
+          TextField(
+            key: const ValueKey('webdav-password-input'),
+            controller: _password,
+            enabled: enabled,
+            obscureText: true,
+            onChanged: (_) => _changed(),
+            decoration: InputDecoration(
+              labelText: _lib.t('App password', 'Пароль приложения'),
+            ),
+          ),
+          if (_resolved.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${_mode(_v2)}: $_resolved',
+              key: const ValueKey('webdav-resolved-url'),
+            ),
+            if (!_v2)
+              Text(
+                _lib.t(
+                  'Compatibility mode shares a whole library snapshot. Simultaneous edits to one note can replace each other.',
+                  'Режим совместимости обменивается целым снимком библиотеки. Одновременные правки одной заметки могут заменить друг друга.',
+                ),
+              ),
+            if (!_v2 && Library.incrementalWebDavEndpoint(_resolved) != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  key: const ValueKey('webdav-v2-prepare'),
+                  onPressed: enabled ? _prepareIncremental : null,
+                  child: Text(
+                    _newConnection
+                        ? _lib.t(
+                            'Check an incremental (V2) address',
+                            'Проверить адрес обмена изменениями (V2)',
+                          )
+                        : _lib.t(
+                            'Plan migration to V2…',
+                            'Подготовить переход на V2…',
+                          ),
+                  ),
+                ),
+              ),
+          ],
+          SwitchListTile(
+            key: const ValueKey('webdav-sync-startup'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(
+              _lib.t('Sync on startup', 'Синхронизировать при запуске'),
+            ),
+            value: _startup,
+            onChanged: enabled
+                ? (value) => setState(() => _startup = value)
+                : null,
+          ),
+          SwitchListTile(
+            key: const ValueKey('webdav-sync-edit'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(
+              _lib.t(
+                'Sync after editing',
+                'Синхронизировать после редактирования',
+              ),
+            ),
+            value: _onEdit,
+            onChanged: enabled
+                ? (value) => setState(() => _onEdit = value)
+                : null,
+          ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              OutlinedButton(
+                key: const ValueKey('webdav-test-btn'),
+                onPressed: enabled && _hasDraft ? _test : null,
+                child: Text(_lib.t('Test connection', 'Проверить подключение')),
+              ),
+              FilledButton(
+                key: const ValueKey('webdav-connect'),
+                onPressed: canConnect ? _apply : null,
+                child: Text(
+                  _matchesSaved
+                      ? _lib.t(
+                          'Sync and save settings',
+                          'Синхронизировать и сохранить настройки',
+                        )
+                      : _lib.t(
+                          'Connect and sync',
+                          'Подключить и синхронизировать',
+                        ),
+                ),
+              ),
+              if (_lib.hasWebDavConfig)
+                TextButton(
+                  onPressed: enabled ? _disconnect : null,
+                  child: Text(_lib.t('Disconnect', 'Отключить')),
+                ),
+            ],
+          ),
+          if (_busy) const LinearProgressIndicator(),
+          if (_error != null)
+            Text(
+              _error!,
+              key: const ValueKey('webdav-setup-error'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            )
+          else if (checked != null) ...[
+            Text(checked.message, key: const ValueKey('webdav-test-result')),
+            if (_v2 &&
+                checked.ok &&
+                checked.fileExists &&
+                !checked.supportsEtag)
+              Text(
+                _lib.t(
+                  'This address lacks a strong ETag. V2 is not available here.',
+                  'У этого адреса нет сильного ETag. V2 здесь недоступен.',
+                ),
+              ),
+            if (_v2 && _newConnection && checked.ok && !checked.fileExists)
+              Text(
+                _lib.t(
+                  'The address responds. The first sync will verify the new index; a read-only test cannot verify a missing file.',
+                  'Адрес отвечает. Новый индекс будет проверен при первом обмене: проверка без записи не может проверить отсутствующий файл.',
+                ),
+              ),
+            if (_v2 &&
+                _newConnection &&
+                checked.ok &&
+                checked.fileExists &&
+                checked.supportsEtag)
+              Text(
+                _lib.t(
+                  'V2 is recommended for a new connection after this successful address check.',
+                  'V2 рекомендуется для нового подключения после успешной проверки адреса.',
+                ),
+                key: const ValueKey('webdav-v2-recommended'),
+              ),
+          ],
+        ],
+      );
+    },
+  );
+}

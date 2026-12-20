@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      test_upgrades:
+        description: Run isolated Android and Windows upgrade checks (never publishes)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -50,7 +55,7 @@ jobs:
           fi
 
   android-native-qa:
-    name: Android instrumented PDF checks
+    name: Android native checks
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
@@ -72,13 +77,29 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run real Android PDF checks
+      - name: Build previous release source for x86_64 synthetic upgrade
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid previous stable tag"; exit 1; }
+          git fetch --no-tags --depth=1 origin "refs/tags/$previous"
+          git worktree add --detach "$RUNNER_TEMP/previous-android" FETCH_HEAD
+          cd "$RUNNER_TEMP/previous-android"
+          flutter pub get
+          flutter build apk --debug --target-platform android-x64
+          cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
+      - name: Run real Android PDF checks and release upgrade smoke
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) }}
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          script: flutter build apk --debug --target-platform android-x64 && cd android && chmod +x gradlew && ./gradlew connectedDebugAndroidTest -Ptarget-platform=android-x64
+          script: bash .github/scripts/run-android-native-qa.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -128,13 +149,20 @@ jobs:
             fi
           fi
       - name: Build Android Release APK
+        shell: bash
         run: |
           APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          flutter build apk --release --target-platform android-arm64 --dart-define="APP_VERSION=$APP_VER"
-      - name: Verify APK signature & print SHA-256 fingerprint
+          bash .github/scripts/build-android-release.sh "$APP_VER"
+      - name: Verify built Android APK
+        shell: bash
         run: |
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          keytool -printcert -jarfile "$APK" | grep -E "Owner:|SHA256:" || true
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            sdkmanager --sdk_root="$sdk" 'build-tools;35.0.0'
+          fi
+          APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
+          python3 .github/scripts/verify-release-apk.py \
+            build/app/outputs/flutter-apk/app-release.apk --version "$APP_VER"
       - name: Rename APK artifact (Obtainium-friendly ABI filename)
         run: |
           mkdir -p dist
@@ -149,6 +177,7 @@ jobs:
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -197,6 +226,24 @@ jobs:
           $ver = ((Select-String '^version:' pubspec.yaml).Line -replace '^version:\s*', '').Split('+')[0]
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
+      - uses: actions/setup-python@v5
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
+        with:
+          python-version: '3.12'
+      - name: Test real Setup upgrade and Portable startup
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'No verified previous Windows release tag' }
+          $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
+          if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
+          & .\.github\scripts\test-windows-upgrade.ps1 -PreviousSetup $previous `
+            -CandidateSetup dist\MANGOnotes-Windows-x64-Setup.exe `
+            -PortableZip dist\MANGOnotes-Windows-x64-portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Windows-Artifacts
@@ -206,9 +253,13 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
     needs: [build-android, build-windows, android-native-qa]
+    concurrency:
+      group: mangonotes-production-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -232,6 +283,27 @@ jobs:
             if [[ "$rc" != 2 ]]; then echo "Unable to verify tag availability."; exit 1; fi
           fi
           echo "name=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify production APK against the currently published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid previous stable tag"; exit 1; }
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
+            --pattern MANGOnotes-Android-arm64-v8a.apk --output "$RUNNER_TEMP/mango-previous-arm64.apk"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            sdkmanager --sdk_root="$sdk" 'build-tools;35.0.0'
+          fi
+          python3 .github/scripts/verify-release-apk.py \
+            artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk \
+            --previous "$RUNNER_TEMP/mango-previous-arm64.apk" --version "${CANDIDATE_TAG#v}"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

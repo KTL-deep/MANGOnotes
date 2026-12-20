@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
 import 'data/migrations.dart';
 import 'data/note_search_index.dart';
+import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
@@ -45,6 +46,9 @@ class WebDavCheckResult {
     required this.supportsEtag,
     required this.message,
   });
+
+  bool canConnect({required bool incremental}) =>
+      ok && (!incremental || !fileExists || supportsEtag);
 }
 
 class AttachmentCatalogItem {
@@ -70,6 +74,9 @@ class AttachmentCatalogItem {
 }
 
 class Library extends ChangeNotifier {
+  Library({NoteSearchIndex? searchIndex})
+    : _noteSearchIndex = searchIndex ?? NoteSearchIndex();
+
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
   static const double defaultOutlineWidth = 236;
@@ -1458,46 +1465,74 @@ class Library extends ChangeNotifier {
     return folder;
   }
 
+  /// Edits all inline tag sources without shifting an unrelated rich-text
+  /// selection. The table stores styling per cell, so only its strings change.
+  bool _rewriteNoteTagText(
+    Note note,
+    Map<String, String> replacements, {
+    bool plain = false,
+  }) {
+    final title = TagUtils.rewriteInline(
+      note.title,
+      replacements,
+      plain: plain,
+    );
+    bool modified = title.changed;
+    if (title.changed) note.title = title.text;
+    for (final block in note.blocks) {
+      final rawText = block['text'];
+      if (TagUtils.isTagTextBlock(block) && rawText is String) {
+        final edit = TagUtils.rewriteInline(
+          rawText,
+          replacements,
+          plain: plain,
+        );
+        if (!edit.changed) continue;
+        block['text'] = edit.text;
+        final marks = block['marks'];
+        if (marks is List) block['marks'] = edit.remapMarks(marks);
+        modified = true;
+        continue;
+      }
+
+      List<dynamic>? nextRows;
+      for (final row in TagUtils.tableTagRows(block)) {
+        List<dynamic>? nextCells;
+        for (var i = 0; i < row.cells.length; i++) {
+          final cell = row.cells[i];
+          if (cell is! String) continue;
+          final edit = TagUtils.rewriteInline(cell, replacements, plain: plain);
+          if (!edit.changed) continue;
+          nextCells ??= List<dynamic>.of(row.cells);
+          nextCells[i] = edit.text;
+        }
+        if (nextCells != null) {
+          nextRows ??= List<dynamic>.of(block['cells'] as List);
+          nextRows[row.index] = nextCells;
+        }
+      }
+      if (nextRows != null) {
+        block['cells'] = nextRows;
+        modified = true;
+      }
+    }
+    return modified;
+  }
+
   /// Renames or merges [oldTag] into [newTag] across all unprotected notes and
   /// smart folder rules. Returns the number of modified notes.
   Future<int> renameTag(String oldTag, String newTag) async {
     final oldNorm = TagUtils.normalize(oldTag);
     final newNorm = TagUtils.normalize(newTag);
     if (oldNorm.isEmpty || newNorm.isEmpty || oldNorm == newNorm) return 0;
+    final replacements = {oldNorm: newNorm};
     int touched = 0;
     for (final n in notes.where((n) => !n.purged && !n.locked)) {
       if (!n.tagSet.contains(oldNorm)) continue;
-      bool modified = false;
-      final nextTags = TagUtils.renameInString(
-        n.tags,
-        oldNorm,
-        newNorm,
-        isTagListField: true,
-      );
-      if (nextTags != n.tags) {
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final textChanged = _rewriteNoteTagText(n, replacements);
+      if (textChanged || nextTags != n.tags) {
         n.tags = nextTags;
-        modified = true;
-      }
-      final nextTitle = TagUtils.renameInString(n.title, oldNorm, newNorm);
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          final next = TagUtils.renameInString(
-            b['text'] as String,
-            oldNorm,
-            newNorm,
-          );
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-          }
-        }
-      }
-      if (modified) {
         touched++;
         changed(n);
       }
@@ -1525,47 +1560,18 @@ class Library extends ChangeNotifier {
 
   /// Bulk-deletes multiple tags across all unprotected notes.
   Future<int> deleteTags(Iterable<String> tagsToDelete) async {
-    final norms = tagsToDelete
-        .map(TagUtils.normalize)
-        .where((t) => t.isNotEmpty)
-        .toSet();
-    if (norms.isEmpty) return 0;
+    final replacements = {
+      for (final tag in tagsToDelete.map(TagUtils.normalize))
+        if (tag.isNotEmpty) tag: '',
+    };
+    if (replacements.isEmpty) return 0;
     int touched = 0;
     for (final n in notes.where((n) => !n.purged && !n.locked)) {
-      if (n.tagSet.intersection(norms).isEmpty) continue;
-      bool modified = false;
-      String nextTags = n.tags;
-      String nextTitle = n.title;
-      for (final norm in norms) {
-        nextTags = TagUtils.removeFromString(
-          nextTags,
-          norm,
-          isTagListField: true,
-        );
-        nextTitle = TagUtils.removeFromString(nextTitle, norm);
-      }
-      if (nextTags != n.tags) {
+      if (!n.tagSet.any(replacements.containsKey)) continue;
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final textChanged = _rewriteNoteTagText(n, replacements);
+      if (textChanged || nextTags != n.tags) {
         n.tags = nextTags;
-        modified = true;
-      }
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          var next = b['text'] as String;
-          for (final norm in norms) {
-            next = TagUtils.removeFromString(next, norm);
-          }
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-          }
-        }
-      }
-      if (modified) {
         touched++;
         changed(n);
       }
@@ -1575,58 +1581,33 @@ class Library extends ChangeNotifier {
     return touched;
   }
 
-  /// Converts `#tag` into ordinary plain text (`tag` without `#`) across all
-  /// unprotected notes (or a single [onlyNote]).
+  /// Converts a tag into ordinary text in all unprotected notes (or [onlyNote]).
   Future<int> convertTagToPlainText(String tag, {Note? onlyNote}) async {
     final norm = TagUtils.normalize(tag);
     if (norm.isEmpty) return 0;
-    final plainWord = norm.substring(1);
-    final targets = onlyNote != null
-        ? [onlyNote]
-        : notes.where((n) => !n.purged && !n.locked).toList();
+    final replacements = {norm: ''};
+    final targets = onlyNote == null ? notes : [onlyNote];
     int touched = 0;
     for (final n in targets) {
       if (n.purged || n.locked || !n.tagSet.contains(norm)) continue;
-      bool modified = false;
-      bool convertedInline = false;
-      final nextTitle = TagUtils.convertToPlainInString(n.title, norm);
-      if (nextTitle != n.title) {
-        n.title = nextTitle;
-        modified = true;
-        convertedInline = true;
-      }
-      for (final b in n.blocks) {
-        if ((b['type'] == 'text' || b['type'] == 'check') &&
-            b['text'] is String) {
-          final next = TagUtils.convertToPlainInString(
-            b['text'] as String,
-            norm,
-          );
-          if (next != b['text']) {
-            b['text'] = next;
-            modified = true;
-            convertedInline = true;
-          }
-        }
-      }
-      final nextTags = TagUtils.removeFromString(
-        n.tags,
-        norm,
-        isTagListField: true,
-      );
-      if (nextTags != n.tags) {
+      final convertedInline = _rewriteNoteTagText(n, replacements, plain: true);
+      final nextTags = TagUtils.rewriteMetadata(n.tags, replacements);
+      final metadataChanged = nextTags != n.tags;
+      if (metadataChanged) {
         n.tags = nextTags;
-        modified = true;
-        // If tag only lived in the tag bar, preserve it as plain text in the note body.
         if (!convertedInline) {
-          final targetBlock = n.blocks
-              .where((b) => b['type'] == 'text')
-              .lastOrNull;
-          if (targetBlock != null) {
-            final cur = (targetBlock['text'] as String?) ?? '';
-            targetBlock['text'] = cur.trim().isEmpty
-                ? plainWord
-                : '$cur $plainWord';
+          // A tag which existed only in the tag bar becomes a plain word.
+          // Append rather than replacing any existing marked whitespace.
+          final plainWord = norm.substring(1);
+          final block = n.blocks.where((b) => b['type'] == 'text').lastOrNull;
+          if (block != null) {
+            final current = (block['text'] as String?) ?? '';
+            final separator =
+                current.isEmpty ||
+                    current.substring(current.length - 1).trim().isEmpty
+                ? ''
+                : ' ';
+            block['text'] = '$current$separator$plainWord';
           } else {
             n.blocks.add({
               'id': uid(),
@@ -1637,7 +1618,7 @@ class Library extends ChangeNotifier {
           }
         }
       }
-      if (modified) {
+      if (convertedInline || metadataChanged) {
         touched++;
         changed(n);
       }
@@ -1975,7 +1956,7 @@ class Library extends ChangeNotifier {
     folderDescendants: folderDescendants ?? folderDescendantMap(),
   );
 
-  final _noteSearchIndex = NoteSearchIndex();
+  final NoteSearchIndex _noteSearchIndex;
 
   List<Note> visible(
     String view,
@@ -2193,6 +2174,85 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// Adds missing notes and optionally restores selected revisions as separate
+  /// copies. Unlike WebDAV merging, an archive never updates existing rows.
+  Future<({int newNotes, int restoredCopies})> importBackup(
+    NotesBackup archive, {
+    Set<String> restoreCopies = const {},
+  }) async {
+    final requestedCopies = Set<String>.of(restoreCopies);
+    var imported = <Note>[];
+    var addedFolders = <Folder>[];
+    var restored = 0;
+    await _enqueue(() async {
+      await _attachmentTransaction((created) async {
+        final savedIds = (await db.query('SELECT id FROM records')).toSet();
+        final protected = {
+          for (final n in notes)
+            if (n.locked) n.id,
+        };
+        // A separate editor window can have committed a lock while this
+        // window still reflects the preview. Check selected persisted sources.
+        for (final id in requestedCopies.where(savedIds.contains)) {
+          final rows = await db.query(
+            "SELECT payload FROM records WHERE kind='note' AND "
+            "id=${NoteDatabase.quote(id)}",
+          );
+          if (rows.isEmpty) {
+            protected.add(id);
+          } else {
+            final row = jsonDecode(rows.single) as Map<String, dynamic>;
+            if (row['locked'] == true) {
+              protected.add(id);
+            }
+          }
+        }
+        final plan = archive.plan(
+          occupiedIds: {
+            ...savedIds,
+            ...notes.map((n) => n.id),
+            ...folders.map((f) => f.id),
+          },
+          protectedIds: protected,
+          requestedCopies: requestedCopies,
+          removedFolders: {
+            for (final f in folders)
+              if (f.removed) f.id,
+          },
+        );
+
+        Future<void> insertRecord(
+          String id, String kind, Map<String, dynamic> record,
+        ) => db.execute(
+          'INSERT INTO records VALUES ('
+          '${NoteDatabase.quote(id)},${NoteDatabase.quote(kind)},'
+          '${NoteDatabase.quote(jsonEncode(record))})',
+        );
+
+        for (final n in plan.notes) {
+          final prepared = await _prepareRecordForStorage(n, n.json(), created);
+          await insertRecord(n.id, 'note', prepared);
+          _applyCommittedFiles(n, prepared);
+        }
+        for (final f in plan.folders) {
+          await insertRecord(f.id, 'folder', f.json());
+        }
+        imported = plan.notes;
+        addedFolders = plan.folders;
+        restored = plan.copyIds.length;
+      });
+      notes.addAll(imported);
+      folders.addAll(addedFolders);
+      _noteSearchIndex.clear();
+      notifyListeners();
+      if (imported.isNotEmpty || addedFolders.isNotEmpty) _scheduleEditSync();
+    });
+    return (
+      newNotes: imported.where((n) => !n.purged).length - restored,
+      restoredCopies: restored,
+    );
+  }
+
   Future<void> backup() async {
     await flush();
     for (final n in notes) {
@@ -2263,6 +2323,76 @@ class Library extends ChangeNotifier {
     return uri.replace(pathSegments: [...segs, 'sync.folio']).toString();
   }
 
+  static bool isIncrementalWebDavEndpoint(String endpoint) =>
+      Uri.tryParse(endpoint)?.pathSegments.lastOrNull ==
+      dav.IncrementalWebDav.filename;
+
+  /// A normal Nextcloud folder resolves to the compatibility filename. Build
+  /// a separate V2 draft only for that canonical name; custom legacy files need
+  /// an explicit export/import, not a misleading automatic migration.
+  static String? incrementalWebDavEndpoint(String endpoint) {
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !uri.hasAuthority ||
+        uri.pathSegments.lastOrNull != 'sync.folio') {
+      return null;
+    }
+    return uri.replace(pathSegments: [
+      ...uri.pathSegments.take(uri.pathSegments.length - 1),
+      dav.IncrementalWebDav.filename,
+    ]).toString();
+  }
+
+  /// Explicitly try a draft before enabling background sync on that address.
+  /// A failed attempt leaves the previously saved connection active.
+  Future<void> connectWebDav({
+    required String endpoint,
+    required String user,
+    required String password,
+    required bool syncOnStartup,
+    required bool syncOnEdit,
+  }) async {
+    if (syncing || _connectingWebDav) {
+      throw StateError(t('Sync is already running.', 'Обмен уже идёт.'));
+    }
+    _connectingWebDav = true;
+    final switching =
+        endpoint != webDavUrl || user != webDavUser || password != webDavPassword;
+    final previousError = lastSyncError;
+    final previousSynced = lastSyncedAt;
+    final previousSyncedRevision = _syncedWebDavRevision;
+    final previousAuthPaused = _webDavAuthPaused;
+    final previousRetryAt = _webDavRetryAt;
+    if (switching) {
+      _webDavAuthPaused = false;
+      _webDavRetryAt = null;
+    }
+    try {
+      await sync(endpoint, user, password);
+      await saveWebDavConfig(
+        url: endpoint,
+        user: user,
+        password: password,
+        syncOnStartup: syncOnStartup,
+        syncOnEdit: syncOnEdit,
+      );
+    } catch (_) {
+      if (switching) {
+        lastSyncError = previousError;
+        lastSyncedAt = previousSynced;
+        _syncedWebDavRevision = previousSyncedRevision;
+        _webDavAuthPaused = previousAuthPaused;
+        _webDavRetryAt = previousRetryAt;
+        notifyListeners();
+      }
+      rethrow;
+    } finally {
+      _connectingWebDav = false;
+      _resumePendingWebDavSync();
+    }
+  }
+
   /// Persists WebDAV sync settings securely (encrypting App Password via
   /// Windows DPAPI / AndroidKeyStore).
   Future<void> saveWebDavConfig({
@@ -2272,38 +2402,40 @@ class Library extends ChangeNotifier {
     bool? syncOnStartup,
     bool? syncOnEdit,
   }) async {
-    if ((url != null && url.trim() != webDavUrl) ||
-        (user != null && user.trim() != webDavUser) ||
-        (password != null && password != webDavPassword)) {
+    final nextUrl = url?.trim();
+    final nextUser = user?.trim();
+    final changedCredentials =
+        (nextUrl != null && nextUrl != webDavUrl) ||
+        (nextUser != null && nextUser != webDavUser) ||
+        (password != null && password != webDavPassword);
+    final settings = <String, String>{
+      if (nextUrl != null) 'webDavUrl': nextUrl,
+      if (nextUser != null) 'webDavUser': nextUser,
+      if (syncOnStartup != null)
+        'webDavSyncOnStartup': syncOnStartup.toString(),
+      if (syncOnEdit != null) 'webDavSyncOnEdit': syncOnEdit.toString(),
+    };
+    if (password != null && (password.isEmpty || changedCredentials)) {
+      final cipher = password.isEmpty ? '' : await Native.protectSecret(password);
+      if (password.isNotEmpty && cipher.isEmpty) {
+        throw StateError(t(
+          'Could not store the app password securely.',
+          'Не удалось сохранить пароль приложения безопасно.',
+        ));
+      }
+      settings['webDavPassCipher'] = cipher;
+    }
+    await _writeWebDavSettings(settings);
+    if (changedCredentials) {
       _webDavAuthPaused = false;
       _webDavRetryAt = null;
     }
-    if (url != null) {
-      webDavUrl = url.trim();
-      await db.setting('webDavUrl', webDavUrl);
-    }
-    if (user != null) {
-      webDavUser = user.trim();
-      await db.setting('webDavUser', webDavUser);
-    }
-    if (password != null) {
-      webDavPassword = password;
-      if (password.isEmpty) {
-        await db.setting('webDavPassCipher', '');
-      } else {
-        try {
-          final cipher = await Native.protectSecret(password);
-          await db.setting('webDavPassCipher', cipher);
-        } catch (_) {}
-      }
-    }
-    if (syncOnStartup != null) {
-      webDavSyncOnStartup = syncOnStartup;
-      await db.setting('webDavSyncOnStartup', syncOnStartup.toString());
-    }
+    if (nextUrl != null) webDavUrl = nextUrl;
+    if (nextUser != null) webDavUser = nextUser;
+    if (password != null) webDavPassword = password;
+    if (syncOnStartup != null) webDavSyncOnStartup = syncOnStartup;
     if (syncOnEdit != null) {
       webDavSyncOnEdit = syncOnEdit;
-      await db.setting('webDavSyncOnEdit', syncOnEdit.toString());
       if (!syncOnEdit) {
         _editSyncTimer?.cancel();
         _editSyncTimer = null;
@@ -2313,7 +2445,26 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Persist endpoint, preferences and the sealed password in one database
+  /// statement. A failed write cannot leave a mixed profile on restart.
+  Future<void> _writeWebDavSettings(Map<String, String> settings) {
+    if (settings.isEmpty) return Future<void>.value();
+    final values = settings.entries
+        .map((e) => '(${NoteDatabase.quote(e.key)},${NoteDatabase.quote(e.value)})')
+        .join(',');
+    return _enqueue(
+      () => db.execute('INSERT OR REPLACE INTO settings VALUES $values'),
+      affectSaveState: false,
+    );
+  }
+
   Future<void> clearWebDavConfig() async {
+    await _writeWebDavSettings({
+      'webDavUrl': '',
+      'webDavUser': '',
+      'webDavPassCipher': '',
+      'webDavSyncOnEdit': 'false',
+    });
     _webDavAuthPaused = false;
     _webDavRetryAt = null;
     _editSyncTimer?.cancel();
@@ -2324,10 +2475,7 @@ class Library extends ChangeNotifier {
     webDavPassword = '';
     webDavSyncOnEdit = false;
     lastSyncError = '';
-    await db.setting('webDavUrl', '');
-    await db.setting('webDavUser', '');
-    await db.setting('webDavPassCipher', '');
-    await db.setting('webDavSyncOnEdit', 'false');
+    lastSyncedAt = null;
     notifyListeners();
   }
 
@@ -2380,30 +2528,31 @@ class Library extends ChangeNotifier {
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
+      req.followRedirects = false;
       req.headers.set('Authorization', auth);
       var res = await req.close().timeout(const Duration(seconds: 12));
       await res.drain();
       if (res.statusCode == 405 || res.statusCode == 501) {
-        final opt = await client
-            .openUrl('OPTIONS', uri)
-            .timeout(const Duration(seconds: 12));
-        opt.headers.set('Authorization', auth);
-        res = await opt.close().timeout(const Duration(seconds: 12));
+        final get = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+        get.followRedirects = false;
+        get.headers.set('Authorization', auth);
+        res = await get.close().timeout(const Duration(seconds: 12));
         await res.drain();
       }
       sw.stop();
       final code = res.statusCode;
       final etag = res.headers.value('etag');
+      final strong = dav.isStrongDavEtag(etag);
       if (code >= 200 && code < 300) {
         return WebDavCheckResult(
           ok: true,
           statusCode: code,
           latencyMs: sw.elapsedMilliseconds,
           fileExists: true,
-          supportsEtag: etag != null && etag.isNotEmpty,
+          supportsEtag: strong,
           message: t(
-            'Connected (${sw.elapsedMilliseconds} ms) · Remote backup found${etag == null ? ' (no ETag)' : ''}.',
-            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл найден${etag == null ? ' (без ETag)' : ''}.',
+            'Connected (${sw.elapsedMilliseconds} ms) · Remote backup found${strong ? '' : ' (no strong ETag)'}.',
+            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл найден${strong ? '' : ' (без сильного ETag)'}.',
           ),
         );
       }
@@ -2415,8 +2564,8 @@ class Library extends ChangeNotifier {
           fileExists: false,
           supportsEtag: false,
           message: t(
-            'Connected (${sw.elapsedMilliseconds} ms) · Folder & sync file will be created on first sync.',
-            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Папка и файл создадутся при первой синхронизации.',
+            'Address reached (${sw.elapsedMilliseconds} ms) · No readable sync file yet. This does not verify write permission.',
+            'Адрес отвечает (${sw.elapsedMilliseconds} мс) · Читаемого файла пока нет. Право записи не проверено.',
           ),
         );
       }
@@ -2459,7 +2608,17 @@ class Library extends ChangeNotifier {
     }
   }
 
+  int _localWebDavRevision = 0;
+  int _syncedWebDavRevision = 0;
+  bool get hasUnsyncedWebDavChanges =>
+      hasWebDavConfig && _localWebDavRevision != _syncedWebDavRevision;
+
+  int get webDavConflictCount => notes.where((note) =>
+      note.id.startsWith('conflict-') &&
+      !note.purged && !note.locked && note.deleted == null).length;
+
   bool syncing = false;
+  bool _connectingWebDav = false;
   bool _webDavAuthPaused = false;
   DateTime? _webDavRetryAt;
 
@@ -2565,15 +2724,23 @@ class Library extends ChangeNotifier {
     if (uri.scheme != 'https' || !uri.hasAuthority) {
       throw const FormatException('Use a complete HTTPS WebDAV file URL.');
     }
+    final localRevision = _localWebDavRevision;
     syncing = true;
     notifyListeners();
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
       await flush();
+      if (saveFailed) {
+        throw StateError(t(
+          'Retry saving locally before syncing.',
+          'Сначала повторите сохранение на устройстве.',
+        ));
+      }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      if (uri.pathSegments.lastOrNull == dav.IncrementalWebDav.filename) {
+      if (isIncrementalWebDavEndpoint(normalized)) {
         await _syncV2(uri, user, dav.DavTransport(client, auth, uri));
+        _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
         _webDavAuthPaused = false;
@@ -2645,6 +2812,7 @@ class Library extends ChangeNotifier {
               : _webDavStatus(sent, 'write').message,
         );
       }
+      _syncedWebDavRevision = localRevision;
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
       _webDavAuthPaused = false;
@@ -2659,10 +2827,15 @@ class Library extends ChangeNotifier {
       client.close(force: true);
       syncing = false;
       notifyListeners();
-      if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
-        _pendingEditSync = false;
-        Future.delayed(const Duration(milliseconds: 800), syncSilent);
-      }
+      if (!_connectingWebDav) _resumePendingWebDavSync();
+    }
+  }
+
+  void _resumePendingWebDavSync() {
+    if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
+      _pendingEditSync = false;
+      _editSyncTimer?.cancel();
+      _editSyncTimer = Timer(const Duration(milliseconds: 800), syncSilent);
     }
   }
 
@@ -2673,7 +2846,7 @@ class Library extends ChangeNotifier {
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
     if (!hasWebDavConfig || _webDavAuthPaused || _webDavCoolingDown) return;
-    if (syncing) {
+    if (syncing || _connectingWebDav) {
       _pendingEditSync = true;
       return;
     }
@@ -2686,7 +2859,9 @@ class Library extends ChangeNotifier {
   }
 
   void _scheduleEditSync() {
-    if (_applyingRemoteMerge || !webDavSyncOnEdit || !hasWebDavConfig) return;
+    if (_applyingRemoteMerge || !hasWebDavConfig) return;
+    _localWebDavRevision++;
+    if (!webDavSyncOnEdit) return;
     final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
     _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);

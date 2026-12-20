@@ -1,5 +1,46 @@
 import 'dart:convert';
+import '../editor/link_utils.dart';
 import '../models.dart';
+
+typedef _TagTextEdit = ({int start, int end, String replacement});
+
+/// New text plus the exact edits needed to move rich-text mark ranges.
+class TagTextRewrite {
+  final String text;
+  final List<_TagTextEdit> _edits;
+
+  const TagTextRewrite._(this.text, this._edits);
+
+  bool get changed => _edits.isNotEmpty;
+
+  int _remap(int offset, {required bool end}) {
+    var delta = 0;
+    for (final edit in _edits) {
+      if (offset <= edit.start) break;
+      if (offset < edit.end) {
+        return edit.start + delta + (end ? edit.replacement.length : 0);
+      }
+      delta += edit.replacement.length - (edit.end - edit.start);
+    }
+    return offset + delta;
+  }
+
+  List<dynamic> remapMarks(List<dynamic> marks) => [
+    for (final mark in marks)
+      if (mark is Map && mark['a'] is num && mark['b'] is num)
+        ..._remapMark(mark)
+      else
+        mark,
+  ];
+
+  Iterable<Map<dynamic, dynamic>> _remapMark(Map<dynamic, dynamic> mark) sync* {
+    final start = (mark['a'] as num).toInt();
+    final end = (mark['b'] as num).toInt();
+    final a = _remap(start, end: false);
+    final b = start == end ? a : _remap(end, end: true);
+    if (b > a || start == end) yield {...mark, 'a': a, 'b': b};
+  }
+}
 
 /// Pure tag parsing, normalization, autocomplete, rename, merge, delete,
 /// and plain-text conversion utilities.
@@ -11,10 +52,7 @@ class TagUtils {
     unicode: true,
   );
 
-  static final RegExp validTagChars = RegExp(
-    r'[\p{L}\p{N}_-]+',
-    unicode: true,
-  );
+  static final RegExp validTagChars = RegExp(r'[\p{L}\p{N}_-]+', unicode: true);
 
   /// Normalizes user input into a canonical `#tag` (lowercase) or empty string.
   static String normalize(String raw) {
@@ -24,14 +62,140 @@ class TagUtils {
     return '#${m.group(0)!.toLowerCase()}';
   }
 
-  /// Extracts all unique normalized `#tags` from [text].
-  static Set<String> extract(String text) => tagMatchPattern
-      .allMatches(text)
-      .map((m) => m.group(2)!.toLowerCase())
+  // Match exactly the same sources for indexing and global tag operations.
+  static bool isTagTextBlock(Map<String, dynamic> block) =>
+      block['type'] == 'text' || block['type'] == 'check';
+
+  static Iterable<({int index, List<dynamic> cells})> tableTagRows(
+    Map<String, dynamic> block,
+  ) sync* {
+    if (block['type'] != 'table') return;
+    final rows = block['cells'];
+    if (rows is! List) return;
+    for (var index = 0; index < rows.length; index++) {
+      final row = rows[index];
+      if (row is List) yield (index: index, cells: row);
+    }
+  }
+
+  static final _metadataSeparators = RegExp(r'[\s,;]+');
+
+  /// The tag bar accepts legacy bare tokens in addition to #tags.
+  static Set<String> extractMetadata(String text) => text
+      .split(_metadataSeparators)
+      .map(normalize)
+      .where((tag) => tag.isNotEmpty)
       .toSet();
 
-  /// Replaces every occurrence of [oldTag] with [newTag] in [text], deduplicating
-  /// adjacent/whitespace-only tag lists cleanly.
+  /// Preserve unrelated legacy tokens and spelling, and deduplicate only a
+  /// destination being merged. Leave the field byte-for-byte unchanged if
+  /// there is no matching tag.
+  static String rewriteMetadata(String text, Map<String, String> replacements) {
+    final parts = text
+        .split(_metadataSeparators)
+        .where((part) => part.isNotEmpty)
+        .toList();
+    final tags = parts.map(normalize).toList();
+    if (!tags.any(replacements.containsKey)) return text;
+
+    final destinations = replacements.values
+        .where((target) => target.isNotEmpty)
+        .toSet();
+    final existing = {
+      for (final tag in tags)
+        if (!replacements.containsKey(tag)) tag,
+    };
+    final emitted = <String>{};
+    final result = <String>[];
+    for (var i = 0; i < parts.length; i++) {
+      final tag = tags[i];
+      final next = replacements[tag];
+      if (next != null) {
+        if (next.isNotEmpty && !existing.contains(next) && emitted.add(next)) {
+          result.add(next);
+        }
+      } else if (!destinations.contains(tag) || emitted.add(tag)) {
+        result.add(parts[i]);
+      }
+    }
+    return result.join(' ');
+  }
+
+  static Iterable<({int start, int end, String token})> _inlineTokens(
+    String text,
+  ) sync* {
+    if (!text.contains('#')) return;
+    final urls = LinkUtils.findUrls(text);
+    var urlIndex = 0;
+    for (final match in tagMatchPattern.allMatches(text)) {
+      final token = match.group(2)!;
+      final start = match.end - token.length;
+      while (urlIndex < urls.length && urls[urlIndex].end <= start) {
+        urlIndex++;
+      }
+      if (urlIndex < urls.length && urls[urlIndex].start < match.end) {
+        continue; // An address fragment is not a note tag.
+      }
+      yield (start: start, end: match.end, token: token);
+    }
+  }
+
+  /// Extracts all unique normalized hashtags, excluding URL fragments.
+  static Set<String> extract(String text) =>
+      _inlineTokens(text).map((token) => token.token.toLowerCase()).toSet();
+
+  static bool _horizontalSpace(String text, int offset) =>
+      offset >= 0 &&
+      offset < text.length &&
+      (text[offset] == ' ' || text[offset] == '\t');
+
+  /// Returns edits in UTF-16 offsets (the same units as Dart and rich marks).
+  /// When converting a tag, remove only the hash so existing styles on the
+  /// remaining letters keep their ranges and the word keeps its original case.
+  static TagTextRewrite rewriteInline(
+    String text,
+    Map<String, String> replacements, {
+    bool plain = false,
+  }) {
+    final edits = <_TagTextEdit>[];
+    var left = 0;
+    for (final hit in _inlineTokens(text)) {
+      final next = replacements[hit.token.toLowerCase()];
+      if (next == null) continue;
+      var start = hit.start;
+      var end = hit.end;
+      if (plain) {
+        end = start + 1;
+      } else if (next.isEmpty) {
+        // Remove one separator made redundant by deleting the token. Never
+        // collapse other spaces, indentation, or line breaks in the note.
+        final before = _horizontalSpace(text, start - 1);
+        final after = _horizontalSpace(text, end);
+        if (before &&
+            start > left &&
+            (after || end == text.length || text[end] == '\n')) {
+          start--;
+        } else if (after &&
+            (start == left || (start > 0 && text[start - 1] == '\n'))) {
+          end++;
+        }
+      }
+      edits.add((start: start, end: end, replacement: next));
+      left = end;
+    }
+    if (edits.isEmpty) return TagTextRewrite._(text, edits);
+    final out = StringBuffer();
+    var start = 0;
+    for (final edit in edits) {
+      out
+        ..write(text.substring(start, edit.start))
+        ..write(edit.replacement);
+      start = edit.end;
+    }
+    out.write(text.substring(start));
+    return TagTextRewrite._(out.toString(), edits);
+  }
+
   static String renameInString(
     String text,
     String oldTag,
@@ -41,28 +205,12 @@ class TagUtils {
     final oldNorm = normalize(oldTag);
     final newNorm = normalize(newTag);
     if (oldNorm.isEmpty || newNorm.isEmpty || oldNorm == newNorm) return text;
-    if (isTagListField) {
-      final list = <String>[];
-      final seen = <String>{};
-      for (final m in tagMatchPattern.allMatches(text)) {
-        final raw = m.group(2)!;
-        final lower = raw.toLowerCase();
-        final next = lower == oldNorm ? newNorm : lower;
-        if (seen.add(next)) list.add(next);
-      }
-      return list.join(' ');
-    }
-    return text.replaceAllMapped(tagMatchPattern, (m) {
-      final prefix = m.group(1)!;
-      final token = m.group(2)!;
-      if (token.toLowerCase() == oldNorm) {
-        return '$prefix$newNorm';
-      }
-      return m.group(0)!;
-    });
+    final replacements = {oldNorm: newNorm};
+    return isTagListField
+        ? rewriteMetadata(text, replacements)
+        : rewriteInline(text, replacements).text;
   }
 
-  /// Removes every occurrence of [tag] from [text].
   static String removeFromString(
     String text,
     String tag, {
@@ -70,38 +218,17 @@ class TagUtils {
   }) {
     final norm = normalize(tag);
     if (norm.isEmpty) return text;
-    if (isTagListField) {
-      final list = <String>[];
-      final seen = <String>{};
-      for (final m in tagMatchPattern.allMatches(text)) {
-        final lower = m.group(2)!.toLowerCase();
-        if (lower != norm && seen.add(lower)) list.add(lower);
-      }
-      return list.join(' ');
-    }
-    final replaced = text.replaceAllMapped(tagMatchPattern, (m) {
-      final prefix = m.group(1)!;
-      final token = m.group(2)!;
-      if (token.toLowerCase() == norm) {
-        return prefix;
-      }
-      return m.group(0)!;
-    });
-    return replaced.replaceAll(RegExp(r'[ \t]{2,}'), ' ').trimRight();
+    final replacements = {norm: ''};
+    return isTagListField
+        ? rewriteMetadata(text, replacements)
+        : rewriteInline(text, replacements).text;
   }
 
-  /// Converts every `#tag` occurrence into plain text (`tag` without `#`).
   static String convertToPlainInString(String text, String tag) {
     final norm = normalize(tag);
-    if (norm.isEmpty) return text;
-    return text.replaceAllMapped(tagMatchPattern, (m) {
-      final prefix = m.group(1)!;
-      final token = m.group(2)!;
-      if (token.toLowerCase() == norm) {
-        return '$prefix${token.substring(1)}';
-      }
-      return m.group(0)!;
-    });
+    return norm.isEmpty
+        ? text
+        : rewriteInline(text, {norm: ''}, plain: true).text;
   }
 
   /// Returns matching tag autocomplete suggestions for [prefix].

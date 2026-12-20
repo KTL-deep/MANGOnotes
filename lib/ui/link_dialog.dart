@@ -130,24 +130,75 @@ class _LinkDialogState extends State<_LinkDialog> {
     _selectedSectionId = null;
   });
 
+  bool _isLinkable(Note note) =>
+      !note.purged && note.deleted == null && !note.locked;
+
+  String get _query => _noteSearch.text.trim().toLowerCase();
+
   List<Note> _candidateNotes() {
-    final q = _noteSearch.text.trim().toLowerCase();
-    return lib.notes
-        .where(
-          (n) =>
-              !n.purged &&
-              n.deleted == null &&
-              !n.locked &&
-              (q.isEmpty ||
-                  n.effectiveTitle.toLowerCase().contains(q) ||
-                  n.plain.toLowerCase().contains(q)),
-        )
-        .toList();
+    final q = _query;
+    final groups = List.generate(4, (_) => <Note>[]);
+    for (final note in lib.notes.where(_isLinkable)) {
+      final title = note.effectiveTitle.toLowerCase();
+      if (q.isEmpty || title == q) {
+        groups[0].add(note);
+      } else if (title.startsWith(q)) {
+        groups[1].add(note);
+      } else if (title.contains(q)) {
+        groups[2].add(note);
+      } else if (note.plain.toLowerCase().contains(q)) {
+        groups[3].add(note);
+      }
+    }
+    return groups.expand((group) => group).toList();
   }
 
   Note? _selectedNote() => _selectedNoteId == null
       ? null
-      : lib.notes.where((n) => n.id == _selectedNoteId).firstOrNull;
+      : lib.notes
+            .where((n) => n.id == _selectedNoteId && _isLinkable(n))
+            .firstOrNull;
+
+  Note? _soleExactMatch() {
+    final q = _query;
+    if (q.isEmpty) return null;
+    Note? match;
+    for (final note in lib.notes.where(_isLinkable)) {
+      if (note.effectiveTitle.toLowerCase() != q) continue;
+      if (match != null) return null;
+      match = note;
+    }
+    return match;
+  }
+
+  Note? _submissionTarget() => _selectedNote() ?? _soleExactMatch();
+
+  String _folderPath(Note note) {
+    final parts = <String>[];
+    final seen = <String>{};
+    String? id = note.folder;
+    while (id != null && seen.add(id)) {
+      final folder = lib.folders
+          .where((folder) => folder.id == id && !folder.removed)
+          .firstOrNull;
+      if (folder == null) {
+        parts.add(switch (id) {
+          SystemFolders.notes => lib.t('Notes', 'Заметки'),
+          SystemFolders.quickNotes => lib.t('Quick Notes', 'Быстрые заметки'),
+          SystemFolders.imported => lib.t('Imported', 'Импортированные'),
+          SystemFolders.callRecordings => lib.t(
+            'Call Recordings',
+            'Записи разговоров',
+          ),
+          _ => lib.t('Unknown folder', 'Неизвестная папка'),
+        });
+        break;
+      }
+      parts.add(folder.name);
+      id = folder.parent;
+    }
+    return parts.reversed.join(' / ');
+  }
 
   String? get _newNoteTitle {
     final title = _noteSearch.text.trim();
@@ -160,14 +211,14 @@ class _LinkDialogState extends State<_LinkDialog> {
   }
 
   bool get _canSubmit {
-    if (_internal) return _selectedNote() != null || _newNoteTitle != null;
+    if (_internal) return _submissionTarget() != null || _newNoteTitle != null;
     return _url.text.trim().isNotEmpty;
   }
 
   void _submit() {
     if (!_canSubmit) return;
     if (_internal) {
-      final target = _selectedNote();
+      final target = _submissionTarget();
       final newTitle = target == null ? _newNoteTitle : null;
       final label = target == null
           ? newTitle!
@@ -206,7 +257,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final candidates = _candidateNotes();
+    final candidates = _internal ? _candidateNotes() : const <Note>[];
     final selNote = _selectedNote();
     final newTitle = _internal ? _newNoteTitle : null;
     final sections = selNote != null
@@ -301,7 +352,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                 ),
                 const SizedBox(height: 8),
                 Container(
-                  height: 140,
+                  height: 174,
                   decoration: BoxDecoration(
                     border: Border.all(
                       color: cs.outlineVariant.withValues(alpha: .65),
@@ -343,12 +394,14 @@ class _LinkDialogState extends State<_LinkDialog> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              subtitle: n.id == widget.currentNoteId
-                                  ? Text(
-                                      lib.t('Current note', 'Текущая заметка'),
-                                      style: const TextStyle(fontSize: 11),
-                                    )
-                                  : null,
+                              subtitle: Text(
+                                n.id == widget.currentNoteId
+                                    ? '${lib.t('Current note', 'Текущая заметка')} · ${_folderPath(n)}'
+                                    : _folderPath(n),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11),
+                              ),
                               onTap: () => setState(() {
                                 _selectedNoteId = n.id;
                                 _selectedSectionId = null;

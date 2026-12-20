@@ -39,8 +39,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 35
-        versionName = "1.7.4"
+        versionCode = 36
+        versionName = "1.8.0"
     }
     signingConfigs {
         if (hasReleaseSigning) {

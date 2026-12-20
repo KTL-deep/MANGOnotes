@@ -288,10 +288,8 @@ void main() {
       await tester.enterText(search, 'THIS');
       await tester.pumpAndSettle();
       expect(find.text('Create and link'), findsNothing);
-      expect(tester.widget<FilledButton>(save).onPressed, isNull);
-      await tester.tap(find.byKey(ValueKey('link-target-${target.id}')));
-      await tester.pumpAndSettle();
-      await tester.tap(save);
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(lib.notes.length, 2);
 

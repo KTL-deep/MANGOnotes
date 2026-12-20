@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
 import 'data/image_cache.dart';
 import 'data/note_collaboration.dart';
+import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'editor.dart';
@@ -19,6 +20,7 @@ import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
 import 'ui/attachments_view.dart';
+import 'ui/backup_import_dialog.dart';
 import 'ui/collaboration_dialog.dart';
 import 'ui/focus_workspace.dart';
 import 'ui/icons.dart';
@@ -34,11 +36,12 @@ import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
+import 'ui/webdav_settings.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.7.4',
+  defaultValue: '1.8.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -701,9 +704,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return editor;
   }
   final search = TextEditingController();
-  final url = TextEditingController(),
-      user = TextEditingController(),
-      password = TextEditingController();
   final collapsed = <String>{};
   final sidebarFocus = FocusNode(debugLabel: 'sidebar');
   final listFocus = FocusNode(debugLabel: 'note-list');
@@ -738,9 +738,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.ensureNoteAttachmentsLoaded(last);
       }
     }
-    url.text = lib.webDavUrl;
-    user.text = lib.webDavUser;
-    password.text = lib.webDavPassword;
     if (lib.hasWebDavConfig && lib.webDavSyncOnStartup) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) lib.syncSilent();
@@ -1421,7 +1418,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _replaceTag(String oldTag, String newTag) async {
     _pendingTagReplacements.add(oldTag);
     try {
-      await lib.renameTag(oldTag, newTag);
+      final open = selected;
+      final touched = await lib.renameTag(oldTag, newTag);
+      if (mounted && open != null && touched > 0) {
+        editor.currentState?.syncAfterTagEdit(open);
+      }
       if (mounted && selectedTags.remove(oldTag)) selectedTags.add(newTag);
     } finally {
       _pendingTagReplacements.remove(oldTag);
@@ -1560,8 +1561,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             'Все упоминания $tag станут обычным текстом без символа #.',
           ),
         )) {
-          await lib.convertTagToPlainText(tag);
+          final open = selected;
+          final touched = await lib.convertTagToPlainText(tag);
           if (mounted) {
+            if (open != null && touched > 0) {
+              editor.currentState?.syncAfterTagEdit(open);
+            }
             setState(() {
               selectedTags.remove(tag);
               if (view == tag) view = SystemFolders.all;
@@ -1576,8 +1581,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             'Тег $tag будет удалён из всех заметок. Сами заметки сохранятся.',
           ),
         )) {
-          await lib.deleteTag(tag);
+          final open = selected;
+          final touched = await lib.deleteTag(tag);
           if (mounted) {
+            if (open != null && touched > 0) {
+              editor.currentState?.syncAfterTagEdit(open);
+            }
             setState(() {
               selectedTags.remove(tag);
               if (view == tag) view = SystemFolders.all;
@@ -1602,8 +1611,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     )) {
       return;
     }
-    await lib.deleteTags(list);
+    final open = selected;
+    final touched = await lib.deleteTags(list);
     if (mounted) {
+      if (open != null && touched > 0) {
+        editor.currentState?.syncAfterTagEdit(open);
+      }
       setState(() {
         selectedTags.clear();
         view = SystemFolders.all;
@@ -1697,18 +1710,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     String label, {
     String value = '',
   }) async {
-    final c = TextEditingController(text: value);
-    final result = await showDialog<String>(
+    var current = value;
+    return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: SizedBox(
           width: 340,
-          child: TextField(
-            controller: c,
+          child: TextFormField(
+            initialValue: value,
+            onChanged: (v) => current = v,
             autofocus: true,
             decoration: InputDecoration(labelText: label),
-            onSubmitted: (v) {
+            onFieldSubmitted: (v) {
               if (v.trim().isNotEmpty) Navigator.pop(context, v.trim());
             },
           ),
@@ -1720,16 +1734,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           FilledButton(
             onPressed: () {
-              if (c.text.trim().isNotEmpty)
-                Navigator.pop(context, c.text.trim());
+              if (current.trim().isNotEmpty) {
+                Navigator.pop(context, current.trim());
+              }
             },
             child: Text(lib.t('Save', 'Сохранить')),
           ),
         ],
       ),
     );
-    c.dispose();
-    return result;
   }
 
   Future<bool> confirm(String title, String body) async =>
@@ -1936,12 +1949,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (f == null) return;
       final name = f['name'] as String;
       if (name.toLowerCase().endsWith('.folio')) {
-        await lib.merge(
-          Map<String, dynamic>.from(
-            jsonDecode(utf8.decode(base64Decode(f['data']))),
+        final archive = NotesBackup.decode(f['data'] as String);
+        if (!mounted) return;
+        final copies = await previewBackupImport(context, lib, archive);
+        if (copies == null || !mounted) return;
+        final result = await lib.importBackup(archive, restoreCopies: copies);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              lib.t(
+                'Added: ${result.newNotes} · Restored copies: ${result.restoredCopies}',
+                'Добавлено: ${result.newNotes} · Восстановлено копий: ${result.restoredCopies}',
+              ),
+            ),
           ),
         );
-        setState(() => selected = null);
       } else {
         final importedNote = lib.create(SystemFolders.imported, 'imported');
         final lowerName = name.toLowerCase();
@@ -4871,7 +4894,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const Icon(AppIcons.share, size: 18),
                             const SizedBox(width: 10),
-                            Flexible(child: Text(lib.t('Share…', 'Поделиться…'))),
+                            Flexible(child: Text(lib.t('Send a copy…', 'Отправить копию…'))),
                           ],
                         ),
                       ),
@@ -4888,7 +4911,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                             const SizedBox(width: 10),
                             Flexible(child: Text(_collaboration.linkFor(n) == null
-                                ? lib.t('Collaborative editing…', 'Совместное редактирование…')
+                                ? lib.t('Edit together…', 'Редактировать вместе…')
                                 : lib.t('Manage shared note…', 'Управление общим доступом…'))),
                           ],
                         ),
@@ -5205,7 +5228,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     final dialogTitle = share
-        ? lib.t('Share note', 'Поделиться заметкой')
+        ? lib.t('Send a copy', 'Отправить копию')
         : lib.t('Export note', 'Экспорт заметки');
     Widget buildExportOptions(BuildContext ctx) {
       final cs = Theme.of(ctx).colorScheme;
@@ -5499,6 +5522,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _manageCollaboration(Note note) async {
     var link = _collaboration.linkFor(note);
     if (link == null) {
+      try {
+        validateCollaborationContent(note.content());
+      } on FormatException catch (problem) {
+        final sendCopy = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(lib.t(
+              'This note cannot be edited together',
+              'Эту заметку нельзя редактировать вместе',
+            )),
+            content: Text(lib.t(
+              'Shared editing supports text, lists, and checklists. Tables, files, drawings, internal links, and notes over 1 MiB are not supported. You can send a copy instead; the original will stay as it is.\n\n${problem.message}',
+              'Совместное редактирование поддерживает текст, списки и чек-листы, но не таблицы, вложения, рисунки, ссылки на заметки и заметки больше 1 МиБ. Можно отправить копию; оригинал не изменится.',
+            )),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(lib.t('Cancel', 'Отмена')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(lib.t('Send a copy', 'Отправить копию')),
+              ),
+            ],
+          ),
+        );
+        if (sendCopy == true && mounted) {
+          await showExportNoteDialog(note, share: true);
+        }
+        return;
+      }
       final input = await promptForCollaboration(context, lib, joining: false);
       if (input == null || !mounted) return;
       link = await _collaboration.share(
@@ -5573,8 +5627,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> settings() async {
-    WebDavCheckResult? webDavTestResult;
-    bool testingWebDav = false;
     final mobileSheet = AppMotion.useMobileMotion(context);
     Widget buildBody(BuildContext context, StateSetter update) {
       final scroll = SingleChildScrollView(
@@ -5953,318 +6005,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   const SizedBox(height: 17),
                   const Divider(),
                   const SizedBox(height: 12),
-                  Text(
-                    lib.t('Optional WebDAV sync', 'Синхронизация WebDAV'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    lib.t(
-                      'Paste your Nextcloud WebDAV link (e.g. up to your username) — the app automatically appends /MANGOnotes/sync.folio and creates the folder. App password is stored encrypted on this device; protected notes stay local.',
-                      'Вставьте стандартную WebDAV-ссылку Nextcloud (до вашего логина) — приложение само допишет /MANGOnotes/sync.folio и создаст папку. Пароль приложения шифруется на устройстве; защищённые заметки остаются локально.',
-                    ),
-                    style: const TextStyle(fontSize: 12, height: 1.55),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    key: const ValueKey('webdav-url-input'),
-                    controller: url,
-                    onChanged: (_) => update(() {}),
-                    decoration: InputDecoration(
-                      labelText: lib.t('WebDAV URL (HTTPS)', 'HTTPS-ссылка WebDAV'),
-                      hintText: 'https://cloud.example/remote.php/dav/files/login/',
-                    ),
-                  ),
-                  if (url.text.trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '${lib.t('Sync file', 'Файл синхронизации')}: ${Library.normalizeWebDavEndpoint(url.text, user.text)}',
-                      key: const ValueKey('webdav-resolved-url'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  if (Uri.tryParse(Library.normalizeWebDavEndpoint(
-                        url.text, user.text,
-                      ))?.pathSegments.lastOrNull == 'sync.folio')
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton(
-                        key: const ValueKey('webdav-v2-prepare'),
-                        onPressed: lib.syncing ? null : () async {
-                          final resolved = Uri.tryParse(
-                            Library.normalizeWebDavEndpoint(url.text, user.text),
-                          );
-                          if (resolved == null ||
-                              resolved.scheme != 'https' ||
-                              resolved.pathSegments.lastOrNull != 'sync.folio') {
-                            return;
-                          }
-                          final approved = await showDialog<bool>(
-                            context: context,
-                            builder: (context) => AlertDialog(
-                              title: Text(lib.t(
-                                'Switch to incremental sync?',
-                                'Перейти на обмен изменениями?',
-                              )),
-                              content: Text(lib.t(
-                                'First finish syncing all devices and create a backup. This creates a separate sync-v2.folio and imports the current sync.folio without writing to it. Update every device and use the new address on each one. Changes written to the old address after migration will not sync to the new one.',
-                                'Сначала синхронизируйте все устройства и сделайте резервную копию. Будет создан отдельный sync-v2.folio, а текущий sync.folio будет только прочитан. Обновите все устройства и укажите новый адрес на каждом. Поздние правки по старому адресу не попадут в новый.',
-                              )),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(context, false),
-                                  child: Text(lib.t('Cancel', 'Отмена')),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.pop(context, true),
-                                  child: Text(lib.t('Prepare address', 'Подготовить адрес')),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (approved != true || !context.mounted) return;
-                          url.text = resolved.replace(pathSegments: [
-                            ...resolved.pathSegments.take(resolved.pathSegments.length - 1),
-                            'sync-v2.folio',
-                          ]).toString();
-                          update(() {});
-                        },
-                        child: Text(lib.t(
-                          'Prepare incremental sync address',
-                          'Подготовить адрес обмена изменениями',
-                        )),
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: user,
-                          onChanged: (_) => update(() {}),
-                          decoration: InputDecoration(
-                            labelText: lib.t('Username', 'Имя пользователя'),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: password,
-                          obscureText: true,
-                          onChanged: (_) => update(() {}),
-                          decoration: InputDecoration(
-                            labelText: lib.t(
-                              'App password',
-                              'Пароль приложения',
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  SwitchListTile(
-                    key: const ValueKey('webdav-sync-startup'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: Text(
-                      lib.t('Sync on startup', 'Синхронизировать при запуске'),
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    subtitle: Text(
-                      lib.t(
-                        'Automatically pulls fresh notes when opening or returning to the app',
-                        'Автоматически подтягивает изменения при запуске и возвращении в приложение',
-                      ),
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                    value: lib.webDavSyncOnStartup,
-                    onChanged: (v) async {
-                      final resolved = Library.normalizeWebDavEndpoint(
-                        url.text,
-                        user.text,
-                      );
-                      await lib.saveWebDavConfig(
-                        url: resolved.isNotEmpty ? resolved : url.text,
-                        user: user.text,
-                        password: password.text,
-                        syncOnStartup: v,
-                      );
-                      if (resolved.isNotEmpty) url.text = resolved;
-                      update(() {});
+                  WebDavSettings(
+                    library: lib,
+                    onSynced: () {
+                      if (mounted) setState(() => selected = null);
                     },
                   ),
-                  SwitchListTile(
-                    key: const ValueKey('webdav-sync-edit'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: Text(
-                      lib.t(
-                        'Sync on edit',
-                        'Синхронизировать при редактировании',
-                      ),
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    subtitle: Text(
-                      lib.t(
-                        'Pushes changes automatically a couple seconds after every edit',
-                        'Автоматически отправляет правки через пару секунд после редактирования',
-                      ),
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                    value: lib.webDavSyncOnEdit,
-                    onChanged: (v) async {
-                      final resolved = Library.normalizeWebDavEndpoint(
-                        url.text,
-                        user.text,
-                      );
-                      await lib.saveWebDavConfig(
-                        url: resolved.isNotEmpty ? resolved : url.text,
-                        user: user.text,
-                        password: password.text,
-                        syncOnEdit: v,
-                      );
-                      if (resolved.isNotEmpty) url.text = resolved;
-                      update(() {});
-                    },
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      OutlinedButton.icon(
-                        key: const ValueKey('webdav-test-btn'),
-                        onPressed: testingWebDav || lib.syncing
-                            ? null
-                            : () async {
-                                final resolved =
-                                    Library.normalizeWebDavEndpoint(
-                                      url.text,
-                                      user.text,
-                                    );
-                                if (resolved.isNotEmpty) url.text = resolved;
-                                await lib.saveWebDavConfig(
-                                  url: url.text,
-                                  user: user.text,
-                                  password: password.text,
-                                );
-                                update(() {
-                                  testingWebDav = true;
-                                  webDavTestResult = null;
-                                });
-                                final res = await lib.testWebDavConnection(
-                                  url.text,
-                                  user.text,
-                                  password.text,
-                                );
-                                if (context.mounted) {
-                                  update(() {
-                                    testingWebDav = false;
-                                    webDavTestResult = res;
-                                  });
-                                }
-                              },
-                        icon: testingWebDav
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.wifi_tethering_rounded, size: 18),
-                        label: Text(
-                          lib.t('Test connection', 'Проверить подключение'),
-                        ),
-                      ),
-                      FilledButton.icon(
-                        onPressed: lib.syncing || testingWebDav
-                            ? null
-                            : () async {
-                                final resolved =
-                                    Library.normalizeWebDavEndpoint(
-                                      url.text,
-                                      user.text,
-                                    );
-                                if (resolved.isNotEmpty) url.text = resolved;
-                                await lib.saveWebDavConfig(
-                                  url: url.text,
-                                  user: user.text,
-                                  password: password.text,
-                                );
-                                update(() {});
-                                try {
-                                  await lib.sync(
-                                    url.text,
-                                    user.text,
-                                    password.text,
-                                  );
-                                  if (mounted) setState(() => selected = null);
-                                } catch (e) {
-                                  error(e);
-                                }
-                                update(() {});
-                              },
-                        icon: Icon(
-                          lib.syncing ? Icons.hourglass_empty : AppIcons.sync,
-                          size: 18,
-                        ),
-                        label: Text(lib.t('Sync now', 'Синхронизировать')),
-                      ),
-                      if (lib.hasWebDavConfig)
-                        TextButton(
-                          onPressed: () async {
-                            await lib.clearWebDavConfig();
-                            url.clear();
-                            user.clear();
-                            password.clear();
-                            webDavTestResult = null;
-                            update(() {});
-                          },
-                          child: Text(lib.t('Disconnect', 'Отключить')),
-                        ),
-                    ],
-                  ),
-                  if (webDavTestResult != null) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      key: const ValueKey('webdav-test-result'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: (webDavTestResult!.ok
-                                ? const Color(0xff16a34a)
-                                : Theme.of(context).colorScheme.error)
-                            .withValues(alpha: .12),
-                        borderRadius: AppRadii.brSm,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            webDavTestResult!.ok
-                                ? AppIcons.checkCircle
-                                : Icons.error_outline_rounded,
-                            size: 17,
-                            color: webDavTestResult!.ok
-                                ? const Color(0xff16a34a)
-                                : Theme.of(context).colorScheme.error,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              webDavTestResult!.message,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 22),
                   Container(
                     key: const ValueKey('settings-version-card'),
@@ -6408,23 +6154,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         context: context,
         builder: (ctx) => StatefulBuilder(builder: buildBody),
       );
-    // Persist WebDAV fields even if the user edited them and closed Settings directly.
-    if (mounted) {
-      final rawUrl = url.text.trim();
-      final resolvedUrl = rawUrl.isNotEmpty
-          ? Library.normalizeWebDavEndpoint(rawUrl, user.text)
-          : '';
-      if (resolvedUrl.isNotEmpty) url.text = resolvedUrl;
-      if (resolvedUrl != lib.webDavUrl ||
-          user.text.trim() != lib.webDavUser ||
-          password.text != lib.webDavPassword) {
-        await lib.saveWebDavConfig(
-          url: resolvedUrl,
-          user: user.text,
-          password: password.text,
-        );
-      }
-    }
     if (joinShared == true && mounted) await guard(_joinSharedNote);
   }
 
@@ -6443,9 +6172,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _openSwipeNoteId.dispose();
     _folderHeadingCtrl.dispose();
     _folderHeadingFocus.dispose();
-    url.dispose();
-    user.dispose();
-    password.dispose();
     super.dispose();
   }
 }
@@ -6634,12 +6360,22 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
         'Sync error: ${lib.lastSyncError}\nTap to retry · Hold for Settings',
         'Ошибка синхронизации: ${lib.lastSyncError}\nНажмите для повтора · Удерживайте для настроек',
       );
-    } else if (lib.syncPending) {
+    } else if (lib.webDavConflictCount > 0) {
       dotColor = amber;
       tip = lib.t(
-        'Pending sync… Tap to sync now',
-        'Ожидает синхронизации… Нажмите, чтобы синхронизировать',
+        'Sync conflicts preserved as separate notes: ${lib.webDavConflictCount}',
+        'Конфликты сохранены отдельными заметками: ${lib.webDavConflictCount}',
       );
+    } else if (lib.syncPending || lib.hasUnsyncedWebDavChanges) {
+      dotColor = amber;
+      tip = lib.saving
+          ? lib.t('Saving on this device…', 'Сохранение на устройстве…')
+          : lib.saveFailed
+          ? lib.t('Local save failed', 'Не удалось сохранить на устройстве')
+          : lib.t(
+              'Saved on this device · Not yet synced',
+              'Сохранено на устройстве · Ещё не синхронизировано',
+            );
     } else if (lib.lastSyncedAt != null) {
       dotColor = green;
       final at = _formatTime(lib.lastSyncedAt!);

@@ -54,6 +54,8 @@ void main() {
   late IncrementalWebDav Function() connect;
   late bool race;
   late int? fakeStatus;
+  late bool weakTag;
+  late bool interruptManifest;
   const manifest = '/dav/sync-v2.folio';
   const legacy = '/dav/sync.folio';
   String tag(List<int> bytes) => '"${davDigest(bytes)}"';
@@ -63,6 +65,8 @@ void main() {
     requests = [];
     race = false;
     fakeStatus = null;
+    weakTag = false;
+    interruptManifest = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     endpoint = Uri.parse('http://127.0.0.1:${server.port}$manifest');
     client = HttpClient();
@@ -82,7 +86,10 @@ void main() {
           case 'HEAD':
             resp.statusCode = old == null ? 404 : 200;
             if (old != null) {
-              resp.headers.set('ETag', tag(old));
+              resp.headers.set(
+                'ETag',
+                weakTag && path == manifest ? 'W/${tag(old)}' : tag(old),
+              );
               if (req.method == 'GET') resp.add(old);
             }
           case 'MKCOL':
@@ -91,13 +98,18 @@ void main() {
             final data = await req.expand((chunk) => chunk).toList();
             final match = req.headers.value('If-Match');
             final create = req.headers.value('If-None-Match') == '*';
-            if (race && path == manifest ||
+            if (interruptManifest && path == manifest) {
+              resp.statusCode = 503;
+            } else if (race && path == manifest ||
                 create && old != null ||
                 match != null && (old == null || tag(old) != match)) {
               resp.statusCode = 412;
             } else if (create || match != null) {
               files[path] = data;
-              resp.headers.set('ETag', tag(data));
+              resp.headers.set(
+                'ETag',
+                weakTag && path == manifest ? 'W/${tag(data)}' : tag(data),
+              );
               resp.statusCode = old == null ? 201 : 204;
             } else {
               resp.statusCode = 400;
@@ -178,6 +190,72 @@ void main() {
     );
     expect(files[manifest], before);
   });
+
+  test(
+    'missing strong tag fails on the first write and existing no-op',
+    () async {
+      weakTag = true;
+      final rejected = throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('ETag'),
+        ),
+      );
+      await expectLater(sync(note('A', 'B', 1)), rejected);
+      // Initial setup may leave the created index, but never reports a usable connection.
+      expect(files[manifest], isNotNull);
+      requests.clear();
+      await expectLater(sync(null), rejected);
+      expect(requests, [('GET', manifest)]);
+    },
+  );
+
+  test(
+    'two offline clients recover from an interrupted commit without losing files',
+    () async {
+      final otherClient = HttpClient();
+      addTearDown(() => otherClient.close(force: true));
+      Future<IncrementalResult> deviceTwo(
+        DavRecord? snapshot,
+        Map<String, String> baseline,
+      ) => IncrementalWebDav(DavTransport(otherClient, 'Basic test', endpoint))
+          .sync(
+            local: {if (snapshot != null) 'n:demo': snapshot},
+            protected: {},
+            baseline: baseline,
+            readAttachment: (_) async => [1, 2, 3],
+          );
+
+      final initial = note('A', 'B', 1, file: true);
+      final first = await sync(initial);
+      final second = await deviceTwo(null, {});
+      final editedFirst = note('PC', 'B', 2, file: true);
+      final editedSecond = note('A', 'Phone', 3, file: true);
+      await sync(editedFirst, first.baseline);
+      final currentIndex = List<int>.of(files[manifest]!);
+      interruptManifest = true;
+      await expectLater(
+        deviceTwo(editedSecond, second.baseline),
+        throwsA(isA<DavException>().having((e) => e.status, 'status', 503)),
+      );
+      expect(files[manifest], currentIndex);
+      interruptManifest = false;
+      final recovered = await deviceTwo(editedSecond, second.baseline);
+      final merged = recovered.notes.single;
+      final blocks = merged['blocks'] as List;
+      expect(blocks[0]['text'], 'PC');
+      expect(blocks[1]['text'], 'Phone');
+      expect(base64Decode(blocks[2]['data'] as String), [1, 2, 3]);
+      final fromStart = await sync(null);
+      expect(fromStart.notes.single, merged);
+      expect(files['/dav/mangonotes-v2-objects/${davDigest([1, 2, 3])}'], [
+        1,
+        2,
+        3,
+      ]);
+    },
+  );
 
   test('401 stops the transaction, 429 provides next retry time', () async {
     fakeStatus = 401;
