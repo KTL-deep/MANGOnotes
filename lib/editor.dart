@@ -5412,8 +5412,8 @@ class NoteEditorState extends State<NoteEditor> {
               ),
             FocusTool(
               'focus-edit-commands',
-              lib.t('Editing commands', 'Команды правки'),
-              Icons.edit_note_rounded,
+              lib.t('More editing commands', 'Ещё команды правки'),
+              Icons.more_horiz_rounded,
               null,
               choices: _advancedEditingTools(),
             ),

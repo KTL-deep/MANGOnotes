@@ -4871,7 +4871,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const Icon(AppIcons.share, size: 18),
                             const SizedBox(width: 10),
-                            Flexible(child: Text(lib.t('Share…', 'Поделиться…'))),
+                            Flexible(child: Text(lib.t('Send a copy…', 'Отправить копию…'))),
                           ],
                         ),
                       ),
@@ -4888,7 +4888,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                             const SizedBox(width: 10),
                             Flexible(child: Text(_collaboration.linkFor(n) == null
-                                ? lib.t('Collaborative editing…', 'Совместное редактирование…')
+                                ? lib.t('Edit together…', 'Редактировать вместе…')
                                 : lib.t('Manage shared note…', 'Управление общим доступом…'))),
                           ],
                         ),
@@ -5205,7 +5205,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     final dialogTitle = share
-        ? lib.t('Share note', 'Поделиться заметкой')
+        ? lib.t('Send a copy', 'Отправить копию')
         : lib.t('Export note', 'Экспорт заметки');
     Widget buildExportOptions(BuildContext ctx) {
       final cs = Theme.of(ctx).colorScheme;
@@ -5499,6 +5499,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _manageCollaboration(Note note) async {
     var link = _collaboration.linkFor(note);
     if (link == null) {
+      try {
+        validateCollaborationContent(note.content());
+      } on FormatException catch (problem) {
+        final sendCopy = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(lib.t(
+              'This note cannot be edited together',
+              'Эту заметку нельзя редактировать вместе',
+            )),
+            content: Text(lib.t(
+              'Shared editing supports text, lists, and checklists. Tables, files, drawings, internal links, and notes over 1 MiB are not supported. You can send a copy instead; the original will stay as it is.\n\n${problem.message}',
+              'Совместное редактирование поддерживает текст, списки и чек-листы, но не таблицы, вложения, рисунки, ссылки на заметки и заметки больше 1 МиБ. Можно отправить копию; оригинал не изменится.',
+            )),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(lib.t('Cancel', 'Отмена')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(lib.t('Send a copy', 'Отправить копию')),
+              ),
+            ],
+          ),
+        );
+        if (sendCopy == true && mounted) {
+          await showExportNoteDialog(note, share: true);
+        }
+        return;
+      }
       final input = await promptForCollaboration(context, lib, joining: false);
       if (input == null || !mounted) return;
       link = await _collaboration.share(

@@ -945,12 +945,29 @@ void main() {
       Navigator.of(tester.element(_k('export-note-dialog'))).pop();
       await tester.pumpAndSettle();
       await _tap(tester, _k('note-more-menu'));
-      expect(find.text('Совместное редактирование…'), findsOneWidget);
+      expect(find.text('Редактировать вместе…'), findsOneWidget);
       expect(find.text('Экспорт…'), findsNothing);
-      await _tap(tester, find.text('Поделиться…'));
-      expect(find.text('Поделиться заметкой'), findsOneWidget);
+      await _tap(tester, find.text('Отправить копию…'));
+      expect(find.text('Отправить копию'), findsOneWidget);
       expect(_k('export-fmt-clipboard'), findsOneWidget);
       expect(_k('export-fmt-pdf'), findsNothing);
+      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
+      await tester.pumpAndSettle();
+
+      final note = lib.notes.firstWhere((note) => note.id == 'sample');
+      final unsupported = <String, dynamic>{
+        'id': 'audit-collaboration-table',
+        'type': 'table',
+        'cells': [['Sample']],
+      };
+      note.blocks.add(unsupported);
+      final before = jsonEncode(note.content());
+      await _tap(tester, _k('note-more-menu'));
+      await _tap(tester, find.text('Редактировать вместе…'));
+      expect(find.text('Эту заметку нельзя редактировать вместе'), findsOneWidget);
+      await _tap(tester, find.text('Отправить копию'));
+      expect(_k('export-note-dialog'), findsOneWidget);
+      expect(jsonEncode(note.content()), before);
       Navigator.of(tester.element(_k('export-note-dialog'))).pop();
       await tester.pumpAndSettle();
     });

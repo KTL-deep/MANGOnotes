@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -19,8 +21,14 @@ import 'theme.dart';
 class QuickNoteApp extends StatefulWidget {
   final Library lib;
   final String? initialUri;
+  final Future<Map<String, dynamic>> Function(String) fetchPreview;
 
-  const QuickNoteApp({super.key, required this.lib, this.initialUri});
+  const QuickNoteApp({
+    super.key,
+    required this.lib,
+    this.initialUri,
+    this.fetchPreview = Native.fetchLinkPreview,
+  });
 
   @override
   State<QuickNoteApp> createState() => _QuickNoteAppState();
@@ -42,7 +50,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
     _syncWindowVisuals();
     if (widget.initialUri != null && widget.initialUri!.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _applyUriPayload(widget.initialUri!);
+        if (mounted) _applyUriPayload(widget.initialUri!);
       });
     }
     Native.channel.setMessageHandler((message) async {
@@ -120,72 +128,110 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
   Future<void> _applyUriPayload(String rawUri) async {
     final parsed = LinkUtils.parseFolioUri(rawUri);
     if (parsed == null || parsed.action != 'quick-note') return;
-    if (parsed.title != null &&
-        parsed.title!.trim().isNotEmpty &&
-        note.title.trim().isEmpty) {
-      note.title = parsed.title!.trim();
-    }
-    if (parsed.url != null && parsed.url!.trim().isNotEmpty) {
-      final cleanUrl = LinkUtils.normalizeExternalUrl(parsed.url!);
-      final preview = await Native.fetchLinkPreview(cleanUrl);
-      note.blocks.add({
-        'id': uid(),
-        'type': 'link',
-        'url': cleanUrl,
-        'host': preview['host'] ?? LinkUtils.hostOf(cleanUrl),
-        'title': (parsed.title != null && parsed.title!.trim().isNotEmpty)
-            ? parsed.title!.trim()
-            : (preview['title'] ?? LinkUtils.hostOf(cleanUrl)),
-        'description': preview['description'] ?? '',
-      });
-    }
-    if (parsed.text != null && parsed.text!.trim().isNotEmpty) {
-      note.blocks.add({
-        'id': uid(),
-        'type': 'text',
-        'text': parsed.text!.trim(),
-        'quote': true,
-        'marks': <dynamic>[],
-      });
-    }
-    lib.changed(note);
-    await lib.flush();
-    if (mounted) setState(() => _editorRev++);
+    await _saveCapture(
+      note,
+      url: parsed.url?.trim() ?? '',
+      text: parsed.text?.trim() ?? '',
+      title: parsed.title?.trim() ?? '',
+      useExplicitTitle: true,
+    );
   }
 
   Future<void> _captureFromBrowserOrClipboard() async {
+    final target = note;
     final ctx = await Native.captureBrowserContext();
-    final url = (ctx['url'] as String?)?.trim() ?? '';
-    final clipText = (ctx['text'] as String?)?.trim() ?? '';
-    final sourceWin = (ctx['sourceWindow'] as String?)?.trim() ?? '';
+    if (!mounted) return;
+    await _saveCapture(
+      target,
+      url: (ctx['url'] as String?)?.trim() ?? '',
+      text: (ctx['text'] as String?)?.trim() ?? '',
+      title: (ctx['sourceWindow'] as String?)?.trim() ?? '',
+    );
+  }
 
-    if (url.isNotEmpty) {
-      final preview = await Native.fetchLinkPreview(url);
-      note.blocks.add({
+  Future<void> _saveCapture(
+    Note target, {
+    required String url,
+    required String text,
+    required String title,
+    bool useExplicitTitle = false,
+  }) async {
+    if (!mounted || !_isActiveNote(target)) return;
+    final useNoteTitle = useExplicitTitle && title.isNotEmpty &&
+        target.title.trim().isEmpty;
+    final cleanUrl = url.isEmpty ? '' : LinkUtils.normalizeExternalUrl(url);
+    final includeText = text.isNotEmpty && (useExplicitTitle || text != url);
+    if (!useNoteTitle && cleanUrl.isEmpty && !includeText) return;
+    if (useNoteTitle) target.title = title;
+
+    Map<String, dynamic>? card;
+    if (cleanUrl.isNotEmpty) {
+      final host = LinkUtils.hostOf(cleanUrl);
+      card = {
         'id': uid(),
         'type': 'link',
-        'url': url,
-        'host': preview['host'] ?? LinkUtils.hostOf(url),
-        'title': (preview['title'] as String?)?.isNotEmpty == true
-            ? preview['title']
-            : (sourceWin.isNotEmpty ? sourceWin : LinkUtils.hostOf(url)),
-        'description': preview['description'] ?? '',
-      });
+        'url': cleanUrl,
+        'host': host,
+        'title': title.isEmpty ? host : title,
+        'description': '',
+      };
+      target.blocks.add(card);
     }
-    if (clipText.isNotEmpty && clipText != url) {
-      note.blocks.add({
+    if (includeText) {
+      target.blocks.add({
         'id': uid(),
         'type': 'text',
-        'text': clipText,
-        'quote': url.isNotEmpty,
+        'text': text,
+        'quote': useExplicitTitle || cleanUrl.isNotEmpty,
         'marks': <dynamic>[],
       });
     }
-    if (url.isNotEmpty || clipText.isNotEmpty) {
-      lib.changed(note);
-      await lib.flush();
-      if (mounted) setState(() => _editorRev++);
+    final original = card == null ? null : Map<String, dynamic>.of(card);
+    lib.changed(target);
+    if (identical(note, target)) setState(() => _editorRev++);
+    await lib.flush();
+    if (!mounted || original == null || card == null || lib.saveFailed) return;
+
+    // Enrich only the untouched original card, after the capture is on disk.
+    // Never reopen the editor or alter a selection for a cosmetic update.
+    unawaited(_enrichCapture(
+      target,
+      card,
+      original,
+      keepTitle: useExplicitTitle && title.isNotEmpty,
+    ));
+  }
+
+  bool _isActiveNote(Note target) => !target.purged &&
+      target.deleted == null && !target.locked && lib.notes.contains(target);
+
+  Future<void> _enrichCapture(
+    Note target,
+    Map<String, dynamic> card,
+    Map<String, dynamic> original, {
+    required bool keepTitle,
+  }) async {
+    final url = original['url'] as String;
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) return;
+    final Map<String, dynamic> preview;
+    try {
+      preview = await widget.fetchPreview(url);
+    } catch (_) {
+      return;
     }
+    if (!mounted || !_isActiveNote(target) ||
+        !target.blocks.contains(card) || !mapEquals(card, original)) return;
+    var changed = false;
+    for (final key in ['host', 'title', 'description']) {
+      if (key == 'title' && keepTitle) continue;
+      final value = preview[key];
+      if (value is String && value.trim().isNotEmpty && value != card[key]) {
+        card[key] = value;
+        changed = true;
+      }
+    }
+    if (changed) lib.changed(target);
   }
 
   Future<void> _pasteClipboardAttachment() async {
