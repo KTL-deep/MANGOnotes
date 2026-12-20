@@ -1713,18 +1713,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     String label, {
     String value = '',
   }) async {
-    final c = TextEditingController(text: value);
-    final result = await showDialog<String>(
+    var current = value;
+    return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: SizedBox(
           width: 340,
-          child: TextField(
-            controller: c,
+          child: TextFormField(
+            initialValue: value,
+            onChanged: (v) => current = v,
             autofocus: true,
             decoration: InputDecoration(labelText: label),
-            onSubmitted: (v) {
+            onFieldSubmitted: (v) {
               if (v.trim().isNotEmpty) Navigator.pop(context, v.trim());
             },
           ),
@@ -1736,16 +1737,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           FilledButton(
             onPressed: () {
-              if (c.text.trim().isNotEmpty)
-                Navigator.pop(context, c.text.trim());
+              if (current.trim().isNotEmpty) {
+                Navigator.pop(context, current.trim());
+              }
             },
             child: Text(lib.t('Save', 'Сохранить')),
           ),
         ],
       ),
     );
-    c.dispose();
-    return result;
   }
 
   Future<bool> confirm(String title, String body) async =>
