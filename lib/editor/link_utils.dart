@@ -204,6 +204,34 @@ class LinkUtils {
     return out;
   }
 
+  /// Collects real internal targets, not plain text mentions or external URLs.
+  static Set<String> internalTargetIds(Note note) {
+    final ids = <String>{};
+    for (final block in note.readBlocks) {
+      if (block['type'] == 'link') {
+        final id = block['noteId'];
+        if (id is String && id.isNotEmpty) ids.add(id);
+      } else if (block['type'] == 'text' || block['type'] == 'check') {
+        final text = block['text'] as String? ?? '';
+        if (text.isEmpty) continue;
+        final marks = block['marks'];
+        if (marks is! List) continue;
+        for (final mark in marks) {
+          if (mark is! Map ||
+              mark['s'] is! String ||
+              !(mark['s'] as String).startsWith('note:') ||
+              mark['a'] is! num ||
+              mark['b'] is! num) {
+            continue;
+          }
+          final id = parseMark(Map<String, dynamic>.from(mark), text)?.noteId;
+          if (id != null && id.isNotEmpty) ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
   /// Returns all heading/subheading section targets inside [note].
   static List<({String blockId, String title, int level})> sectionsOf(Note note) {
     if (note.locked || note.purged) return const [];

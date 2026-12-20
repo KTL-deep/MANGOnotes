@@ -80,6 +80,7 @@ class Library extends ChangeNotifier {
   int schemaVersion = 0;
 
   final notes = <Note>[], folders = <Folder>[];
+  final _linkTargets = Expando<({int updated, Set<String> ids})>();
   String language = 'en',
       theme = 'light',
       accent = 'amber',
@@ -811,6 +812,7 @@ class Library extends ChangeNotifier {
       _enqueue(() => db.setting(key, payload), affectSaveState: false);
 
   void changed(Note note) {
+    _linkTargets[note] = null;
     note.updated = DateTime.now().millisecondsSinceEpoch;
     // Snapshot structurally without re-encoding huge base64 payloads on every keystroke.
     final encrypt = note.locked && unlocked.contains(note.id);
@@ -1049,7 +1051,64 @@ class Library extends ChangeNotifier {
     }
   }
 
-  Note create([String folder = 'notes', String? source]) {
+  Note create([String folder = 'notes', String? source]) =>
+      _createNote(folder, source: source);
+
+  bool _isLinkable(Note note) =>
+      !note.locked && !note.purged && note.deleted == null;
+
+  Note? findLinkableNoteByTitle(String title) {
+    final key = title.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    return notes.where((note) =>
+      _isLinkable(note) && note.effectiveTitle.toLowerCase() == key,
+    ).firstOrNull;
+  }
+
+  /// Create in the source note's ordinary folder, without opening the new note.
+  Note? resolveNewNoteLink(Note source, String title) {
+    final name = title.trim();
+    if (name.isEmpty || !_isLinkable(source)) return null;
+    final existing = findLinkableNoteByTitle(name);
+    if (existing != null) return existing;
+    final inFolder = folders.any((f) =>
+      f.id == source.folder && !f.removed && f.rule == null,
+    );
+    return _createNote(
+      inFolder ? source.folder : SystemFolders.notes,
+      title: name,
+      opened: false,
+    );
+  }
+
+  List<Note> backlinksTo(Note target) {
+    if (!_isLinkable(target)) return const [];
+    final backlinks = <Note>[];
+    for (final note in notes) {
+      if (note.id == target.id || !_isLinkable(note)) continue;
+      var cached = _linkTargets[note];
+      if (cached == null || cached.updated != note.updated) {
+        cached = (
+          updated: note.updated,
+          ids: LinkUtils.internalTargetIds(note),
+        );
+        _linkTargets[note] = cached;
+      }
+      if (cached.ids.contains(target.id)) backlinks.add(note);
+    }
+    return backlinks..sort((a, b) {
+      final byTitle = a.effectiveTitle.toLowerCase()
+          .compareTo(b.effectiveTitle.toLowerCase());
+      return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
+    });
+  }
+
+  Note _createNote(
+    String folder, {
+    String? source,
+    String title = '',
+    bool opened = true,
+  }) {
     final inferredSource =
         source ??
         switch (folder) {
@@ -1063,13 +1122,14 @@ class Library extends ChangeNotifier {
       id: uid(),
       folder: folder,
       source: inferredSource,
+      title: title,
       created: now,
       updated: now,
-      openedAt: now,
+      openedAt: opened ? now : null,
     );
     notes.add(n);
     changed(n);
-    markOpened(n);
+    if (opened) markOpened(n);
     return n;
   }
 

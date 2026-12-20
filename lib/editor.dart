@@ -1472,13 +1472,16 @@ class NoteEditorState extends State<NoteEditor> {
       return;
     }
 
+    final targetNoteId = _resolveLinkNoteId(result);
+    if (result.isInternal && targetNoteId == null) return;
+
     if (result.displayMode != LinkDisplayMode.inline) {
       final modeStr = result.displayMode == LinkDisplayMode.compact
           ? 'compact'
           : 'card';
-      if (result.isInternal && result.noteId != null) {
+      if (targetNoteId != null) {
         addInternalLinkBlock(
-          result.noteId!,
+          targetNoteId,
           sectionBlockId: result.sectionBlockId,
           customTitle: result.autoTitle ? null : result.displayText,
           displayMode: modeStr,
@@ -1499,7 +1502,7 @@ class NoteEditorState extends State<NoteEditor> {
 
     final markStyle = result.isInternal
         ? LinkUtils.encodeNoteLink(
-            result.noteId!,
+            targetNoteId!,
             sectionBlockId: result.sectionBlockId,
             autoTitle: result.autoTitle,
           )
@@ -1532,6 +1535,13 @@ class NoteEditorState extends State<NoteEditor> {
     b['marks'] = c.marks;
     recordChange();
     focus(b['id'] as String).requestFocus();
+  }
+
+  String? _resolveLinkNoteId(LinkDialogResult result) {
+    final title = result.newNoteTitle;
+    return title == null
+        ? result.noteId
+        : lib.resolveNewNoteLink(note, title)?.id;
   }
 
   /// Removes an explicit link mark while keeping the text intact.
@@ -7890,18 +7900,20 @@ class NoteEditorState extends State<NoteEditor> {
             isCompact ? LinkDisplayMode.compact : LinkDisplayMode.card,
         editing: true,
       );
-      if (res == null || !mounted) return;
+      if (res == null || !mounted || !note.blocks.contains(b)) return;
       if (res.removed) {
         setState(() => note.blocks.remove(b));
         recordChange();
         return;
       }
+      final targetNoteId = _resolveLinkNoteId(res);
+      if (res.isInternal && targetNoteId == null) return;
       if (res.displayMode == LinkDisplayMode.inline) {
         final idx = note.blocks.indexOf(b);
         if (idx >= 0) {
           final markStyle = res.isInternal
               ? LinkUtils.encodeNoteLink(
-                  res.noteId!,
+                  targetNoteId!,
                   sectionBlockId: res.sectionBlockId,
                   autoTitle: res.autoTitle,
                 )
@@ -7922,9 +7934,9 @@ class NoteEditorState extends State<NoteEditor> {
       }
       b['display'] =
           res.displayMode == LinkDisplayMode.compact ? 'compact' : 'card';
-      if (res.isInternal && res.noteId != null) {
+      if (targetNoteId != null) {
         b.remove('url');
-        b['noteId'] = res.noteId;
+        b['noteId'] = targetNoteId;
         b['sectionBlockId'] = res.sectionBlockId;
         b['autoTitle'] = res.autoTitle;
         b['title'] = res.displayText;

@@ -82,7 +82,7 @@ class FocusInspector extends StatefulWidget {
   final Library lib;
   final Note note;
   final VoidCallback? close;
-  final ValueChanged<String> jump, addTag, removeTag;
+  final ValueChanged<String> jump, addTag, removeTag, openBacklink;
   final String? activeBlockId;
   const FocusInspector({
     super.key,
@@ -92,6 +92,7 @@ class FocusInspector extends StatefulWidget {
     required this.jump,
     required this.addTag,
     required this.removeTag,
+    required this.openBacklink,
     this.activeBlockId,
   });
 
@@ -142,6 +143,7 @@ class _FocusInspectorState extends State<FocusInspector> {
               .where((t) => t.isNotEmpty)
               .toSet();
     final inlineTags = hidden ? <String>{} : n.tagSet.difference(tags);
+    final backlinks = hidden ? const <Note>[] : lib.backlinksTo(n);
     final matches = _adding && !hidden
         ? TagUtils.suggestions(
             lib.tags(),
@@ -308,6 +310,30 @@ class _FocusInspectorState extends State<FocusInspector> {
                   ),
                 ),
             ],
+            const SizedBox(height: 24),
+            heading(Icons.link, lib.t('Backlinks', 'Обратные ссылки')),
+            const SizedBox(height: 8),
+            if (backlinks.isEmpty)
+              Text(
+                lib.t('No notes link here yet.', 'На эту заметку пока нет ссылок.'),
+                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+              )
+            else
+              for (final source in backlinks)
+                ListTile(
+                  key: ValueKey('inspector-backlink-${source.id}'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.description_outlined, size: 18),
+                  title: Text(
+                    source.effectiveTitle.isEmpty
+                        ? lib.t('Untitled note', 'Заметка без названия')
+                        : source.effectiveTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => widget.openBacklink(source.id),
+                ),
           ],
         ],
       ),

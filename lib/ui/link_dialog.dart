@@ -23,6 +23,7 @@ class LinkDialogResult {
   final String displayText;
   final String? url;
   final String? noteId;
+  final String? newNoteTitle;
   final String? sectionBlockId;
   final bool autoTitle;
 
@@ -33,6 +34,7 @@ class LinkDialogResult {
     this.displayText = '',
     this.url,
     this.noteId,
+    this.newNoteTitle,
     this.sectionBlockId,
     this.autoTitle = true,
   });
@@ -146,8 +148,18 @@ class _LinkDialogState extends State<_LinkDialog> {
       ? null
       : lib.notes.where((n) => n.id == _selectedNoteId).firstOrNull;
 
+  String? get _newNoteTitle {
+    final title = _noteSearch.text.trim();
+    if (title.isEmpty || _selectedNote() != null) return null;
+    final source = lib.notes
+        .where((n) => n.id == widget.currentNoteId)
+        .firstOrNull;
+    if (source?.locked == true) return null;
+    return lib.findLinkableNoteByTitle(title) == null ? title : null;
+  }
+
   bool get _canSubmit {
-    if (_internal) return _selectedNoteId != null;
+    if (_internal) return _selectedNote() != null || _newNoteTitle != null;
     return _url.text.trim().isNotEmpty;
   }
 
@@ -155,24 +167,27 @@ class _LinkDialogState extends State<_LinkDialog> {
     if (!_canSubmit) return;
     if (_internal) {
       final target = _selectedNote();
-      final autoLabel = LinkUtils.resolveTargetLabel(
-            lib.notes,
-            _selectedNoteId!,
-            sectionBlockId: _selectedSectionId,
-          ) ??
-          target?.effectiveTitle ??
-          lib.t('Note', 'Заметка');
+      final newTitle = target == null ? _newNoteTitle : null;
+      final autoLabel = target == null
+          ? newTitle!
+          : LinkUtils.resolveTargetLabel(
+                  lib.notes,
+                  target.id,
+                  sectionBlockId: _selectedSectionId,
+                ) ??
+                target.effectiveTitle;
       final label = _autoTitle || _text.text.trim().isEmpty
           ? autoLabel
-          : _text.text.trim();
+          : _text.text;
       Navigator.pop(
         context,
         LinkDialogResult(
           isInternal: true,
           displayMode: _displayMode,
           displayText: label,
-          noteId: _selectedNoteId,
-          sectionBlockId: _selectedSectionId,
+          noteId: target?.id,
+          newNoteTitle: newTitle,
+          sectionBlockId: target == null ? null : _selectedSectionId,
           autoTitle: _autoTitle,
         ),
       );
@@ -196,6 +211,7 @@ class _LinkDialogState extends State<_LinkDialog> {
     final cs = Theme.of(context).colorScheme;
     final candidates = _candidateNotes();
     final selNote = _selectedNote();
+    final newTitle = _internal ? _newNoteTitle : null;
     final sections = selNote != null
         ? LinkUtils.sectionsOf(selNote)
         : const <({String blockId, String title, int level})>[];
@@ -272,7 +288,11 @@ class _LinkDialogState extends State<_LinkDialog> {
                     border: const OutlineInputBorder(),
                     isDense: true,
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() {
+                    _selectedNoteId = null;
+                    _selectedSectionId = null;
+                  }),
+                  onSubmitted: (_) => _submit(),
                 ),
                 const SizedBox(height: 8),
                 Container(
@@ -286,7 +306,10 @@ class _LinkDialogState extends State<_LinkDialog> {
                   child: candidates.isEmpty
                       ? Center(
                           child: Text(
-                            lib.t('No matching notes', 'Подходящих заметок нет'),
+                            lib.t(
+                              'No matching notes',
+                              'Подходящих заметок нет',
+                            ),
                             style: TextStyle(color: cs.onSurfaceVariant),
                           ),
                         )
@@ -302,8 +325,9 @@ class _LinkDialogState extends State<_LinkDialog> {
                               key: ValueKey('link-target-${n.id}'),
                               dense: true,
                               selected: isSel,
-                              selectedTileColor:
-                                  cs.primary.withValues(alpha: .14),
+                              selectedTileColor: cs.primary.withValues(
+                                alpha: .14,
+                              ),
                               leading: Icon(
                                 Icons.description_outlined,
                                 size: 18,
@@ -328,13 +352,25 @@ class _LinkDialogState extends State<_LinkDialog> {
                           },
                         ),
                 ),
+                if (newTitle != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      lib.t(
+                        'New note: “$newTitle”',
+                        'Новая заметка: «$newTitle»',
+                      ),
+                      key: const ValueKey('link-new-note-title'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 if (sections.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String?>(
                     key: const ValueKey('link-section-dropdown'),
-                    initialValue: sections.any(
-                          (s) => s.blockId == _selectedSectionId,
-                        )
+                    initialValue:
+                        sections.any((s) => s.blockId == _selectedSectionId)
                         ? _selectedSectionId
                         : null,
                     decoration: InputDecoration(
@@ -443,7 +479,11 @@ class _LinkDialogState extends State<_LinkDialog> {
         FilledButton(
           key: const ValueKey('link-save-btn'),
           onPressed: _canSubmit ? _submit : null,
-          child: Text(lib.t('Save', 'Сохранить')),
+          child: Text(
+            newTitle == null
+                ? lib.t('Save', 'Сохранить')
+                : lib.t('Create and link', 'Создать и связать'),
+          ),
         ),
       ],
     );

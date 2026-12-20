@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,11 @@ import 'package:folio/editor.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/platform.dart';
+
+class _LinkLibrary extends Library {
+  @override
+  void changed(Note note) => notifyListeners();
+}
 
 void main() {
   testWidgets(
@@ -145,4 +151,108 @@ void main() {
       contains(equals({'a': 10, 'b': 14, 's': 'note:target-note'})),
     );
   });
+
+  for (final phone in [false, true]) {
+    testWidgets('creates a link target from selected text (phone: $phone)', (
+      tester,
+    ) async {
+      final lib = _LinkLibrary()..autoCorrect = false;
+      addTearDown(lib.dispose);
+      if (phone) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+      }
+      final note = Note(id: 'source', folder: 'work', title: 'Draft');
+      lib.folders.add(Folder(id: 'work', name: 'Work'));
+      lib.notes.add(note);
+      lib.lastOpenedNoteId = note.id;
+      final paragraph = note.blocks.single
+        ..['text'] = 'Open this draft'
+        ..['marks'] = [
+          {'a': 5, 'b': 9, 's': 'bold'},
+        ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            platform: phone ? TargetPlatform.android : TargetPlatform.windows,
+          ),
+          home: Scaffold(
+            body: NoteEditor(
+              note: note,
+              lib: lib,
+              changed: () => lib.changed(note),
+            ),
+          ),
+        ),
+      );
+      final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      final controller = editor.controller(paragraph);
+      final search = find.byKey(const ValueKey('link-note-search'));
+      final save = find.byKey(const ValueKey('link-save-btn'));
+
+      Future<void> start() async {
+        controller.selection = const TextSelection(
+          baseOffset: 5,
+          extentOffset: 9,
+        );
+        // Pump the productive editor action; its future completes on dialog close.
+        unawaited(editor.insertOrEditLink(targetBlock: paragraph));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Note / Section'));
+        await tester.pumpAndSettle();
+      }
+
+      await start();
+      await tester.enterText(search, '   ');
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(search, '  План поездки  ');
+      await tester.pumpAndSettle();
+      expect(find.text('Create and link'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(lib.notes, [note]);
+      expect(paragraph['marks'], [
+        {'a': 5, 'b': 9, 's': 'bold'},
+      ]);
+
+      await start();
+      await tester.enterText(search, '  План поездки  ');
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final target = lib.notes.last;
+      expect(target.id, isNot(note.id));
+      expect(target.title, 'План поездки');
+      expect(target.folder, 'work');
+      expect(target.openedAt, isNull);
+      expect(lib.lastOpenedNoteId, note.id);
+      expect(paragraph['text'], 'Open this draft');
+      expect(
+        paragraph['marks'],
+        containsAll([
+          {'a': 5, 'b': 9, 's': 'bold'},
+          {'a': 5, 'b': 9, 's': 'note:${target.id}'},
+        ]),
+      );
+      expect(lib.backlinksTo(target), [note]);
+
+      // Case and surrounding spaces don't create a duplicate target.
+      expect(lib.resolveNewNoteLink(note, '  ПЛАН ПОЕЗДКИ '), same(target));
+      expect(lib.notes.length, 2);
+
+      await start();
+      await tester.enterText(search, 'ПЛАН ПОЕЗДКИ');
+      await tester.pumpAndSettle();
+      expect(find.text('Create and link'), findsNothing);
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.tap(find.byKey(ValueKey('link-target-${target.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(lib.notes.length, 2);
+    });
+  }
 }

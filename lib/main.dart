@@ -38,7 +38,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.6.5',
+  defaultValue: '1.7.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -367,6 +367,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         },
         removeTag: (tag) {
           if (editable()) editor.currentState?.removeTag(tag);
+        },
+        openBacklink: (id) {
+          if (!editable()) return;
+          close?.call();
+          navigateToNote(id);
         },
       ),
     );

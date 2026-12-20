@@ -95,6 +95,51 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 
 void main() {
   for (final phone in [false, true]) {
+    testWidgets('inspector opens a backlink on desktop and phone ($phone)', (
+      tester,
+    ) async {
+      final lib = await _open(
+        tester,
+        phone ? const Size(390, 844) : const Size(1280, 800),
+      );
+      final source = Note(
+        id: 'backlink-source',
+        folder: 'work',
+        title: 'Заметка с упоминанием',
+        blocks: [
+          {
+            'id': 'reference',
+            'type': 'link',
+            'noteId': 'sample',
+            'display': 'card',
+          },
+          {'id': 'source-text', 'type': 'text', 'text': 'Текст источника'},
+        ],
+      );
+      lib.notes.add(source);
+      lib.changed(source);
+      await tester.pumpAndSettle();
+      if (phone) await _tap(tester, find.text('Все заметки').first);
+      await _tap(tester, _k('swipe-sample'));
+      if (phone) {
+        await _tap(tester, _k('note-more-menu'));
+        await _tap(tester, find.text('Структура и теги'));
+      } else {
+        await _tap(tester, _k('inspector-toggle'));
+      }
+      final backlink = _k('inspector-backlink-backlink-source');
+      await tester.ensureVisible(backlink);
+      expect(find.text('Обратные ссылки'), findsOneWidget);
+      await _tap(tester, backlink);
+      expect(
+        tester.widget<NoteEditor>(find.byType(NoteEditor)).note,
+        same(source),
+      );
+      if (phone) expect(_k('focus-inspector'), findsNothing);
+    });
+  }
+
+  for (final phone in [false, true]) {
     testWidgets(
       'Ordinary typing has no word chips but tag and link completion remain '
       '(phone: $phone)',
