@@ -819,6 +819,62 @@ void main() {
     },
   );
 
+  for (final phone in [false, true]) {
+    testWidgets(
+      'Unused tags disappear without stranding the filter ($phone)',
+      (tester) async {
+        final lib = await _open(
+          tester,
+          phone ? const Size(390, 844) : const Size(1280, 800),
+        );
+        final second = Note(
+          id: 'another-project',
+          title: 'Другой проект',
+          tags: '#проект',
+        );
+        lib.notes.add(second);
+        lib.changed(second);
+        await tester.pumpAndSettle();
+        final tag = _k('sidebar-tag-#проект');
+        await tester.ensureVisible(tag);
+        await _tap(tester, tag);
+        await _tap(tester, _k('swipe-sample'));
+
+        final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+        editor.removeTag('#проект');
+        await tester.pumpAndSettle();
+        expect(lib.tags(), contains('#проект'));
+        expect(find.byType(NoteEditor), findsOneWidget);
+        if (phone) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
+        expect(_k('swipe-another-project'), findsOneWidget);
+        expect(_k('swipe-sample'), findsNothing);
+
+        await _tap(tester, _k('swipe-another-project'));
+        tester
+            .state<NoteEditorState>(find.byType(NoteEditor))
+            .removeTag('#проект');
+        await tester.pumpAndSettle();
+        expect(lib.tags(), isNot(contains('#проект')));
+        expect(find.byType(NoteEditor), findsOneWidget);
+        if (phone) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
+        expect(_k('swipe-sample'), findsOneWidget);
+        expect(_k('swipe-another-project'), findsOneWidget);
+        if (phone) await _tap(tester, _k('back-to-folders'));
+        expect(tag, findsNothing);
+        expect(_k('sidebar-tag-#текст'), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(
+        phone ? TargetPlatform.android : TargetPlatform.windows,
+      ),
+    );
+  }
+
   testWidgets(
     'Desktop sync dot distinguishes configuration from success and error',
     (tester) async {

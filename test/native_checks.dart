@@ -3490,6 +3490,11 @@ tags: [работа, #план]
       'One ordinary Enter does not exit a quote after soft line breaks',
     );
     await quoteEnter();
+    check(
+      quoteTestBlk['quote'] == true && qCtrl.text == '$soft\n\n',
+      'Two ordinary Enters still stay in the quote',
+    );
+    await quoteEnter();
     final afterQuoteBlk = linkHostNote.blocks.last;
     check(
       quoteTestBlk['quote'] == true &&
@@ -3498,7 +3503,7 @@ tags: [работа, #план]
           afterQuoteBlk['quote'] != true &&
           afterQuoteBlk['text'] == '' &&
           s6Editor.focus(afterQuoteBlk['id'] as String).hasPrimaryFocus,
-      'Two ordinary Enters finish a quote and focus a regular paragraph',
+      'Three ordinary Enters finish a quote and focus a regular paragraph',
     );
     linkHostNote.blocks.remove(afterQuoteBlk);
     linkHostNote.blocks.remove(quoteTestBlk);

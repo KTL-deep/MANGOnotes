@@ -61,7 +61,7 @@ Future<void> enter(WidgetTester tester, {bool soft = false}) async {
 void main() {
   for (final phone in [false, true]) {
     testWidgets(
-      'Hardware quote exits only after two ordinary Enters (phone: $phone)',
+      'Hardware quote exits only after three ordinary Enters (phone: $phone)',
       (tester) async {
         final note = Note(
           id: 'quote-hardware',
@@ -90,6 +90,9 @@ void main() {
         expect(note.blocks.single['quote'], isTrue);
         expect(original.text, '$softText\n');
         await enter(tester);
+        expect(note.blocks.single['quote'], isTrue);
+        expect(original.text, '$softText\n\n');
+        await enter(tester);
         expect(note.blocks.length, 2);
         expect(note.blocks.first['text'], softText);
         // The soft line breaks inherit the current style, like ordinary
@@ -104,7 +107,7 @@ void main() {
         editor.undo();
         await tester.pumpAndSettle();
         expect(note.blocks.single['quote'], isTrue);
-        expect(note.blocks.single['text'], '$softText\n');
+        expect(note.blocks.single['text'], '$softText\n\n');
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(
@@ -138,6 +141,8 @@ void main() {
       await enter(tester);
       expect(note.blocks.single['text'], 'left\n\n\nright');
       await enter(tester);
+      expect(note.blocks.single['text'], 'left\n\n\n\nright');
+      await enter(tester);
       expect(note.blocks.map((b) => b['text']), ['left\n', 'right']);
       expect(note.blocks.first['marks'], [
         {'a': 0, 'b': 4, 's': 'bold'},
@@ -152,7 +157,35 @@ void main() {
   );
 
   testWidgets(
-    'Android IME keeps the first Enter in an empty quote and exits on the second',
+    'Typing interrupts the quote exit gesture and the split keeps suffix text',
+    (tester) async {
+      final note = Note(
+        id: 'quote-interrupted',
+        title: 'Interrupted fixture',
+        blocks: [_quote('leftRight')],
+      );
+      final editor = await openQuote(tester, note);
+      final quote = editor.controller(note.blocks.first);
+      quote.selection = const TextSelection.collapsed(offset: 4);
+      await enter(tester);
+      await enter(tester);
+      expect(quote.text, 'left\n\nRight');
+      quote.value = const TextEditingValue(
+        text: 'left\n\nnewRight',
+        selection: TextSelection.collapsed(offset: 9),
+      );
+      await enter(tester);
+      await enter(tester);
+      expect(note.blocks.single['quote'], isTrue);
+      await enter(tester);
+      expect(note.blocks.map((b) => b['text']), ['left\n\nnew', 'Right']);
+      expect(note.blocks.last['quote'], isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Android IME keeps two Enters in an empty quote and exits on the third',
     (tester) async {
       final note = Note(
         id: 'quote-ime',
@@ -180,6 +213,9 @@ void main() {
       expect(note.blocks.single['quote'], isTrue);
       expect(note.blocks.single['text'], '\n');
       await input('\n\n');
+      expect(note.blocks.single['quote'], isTrue);
+      expect(note.blocks.single['text'], '\n\n');
+      await input('\n\n\n');
       expect(note.blocks.single['quote'], isNull);
       expect(note.blocks.single['text'], '');
 

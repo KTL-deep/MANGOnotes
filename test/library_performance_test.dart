@@ -44,6 +44,40 @@ void main() {
     expect(note.cardPreview, 'edited');
   });
 
+  test('file names and link previews do not keep unused tags alive', () {
+    final note = Note(
+      id: 'real-tags',
+      title: 'Title #header',
+      tags: '#temporary imported',
+      blocks: [
+        {'type': 'text', 'text': 'Visible #body'},
+        {'type': 'check', 'text': 'Task #checklist'},
+        {
+          'type': 'table',
+          'cells': [
+            ['#table'],
+          ],
+        },
+        {'type': 'file', 'name': '#temporary.png', 'data': 'abc'},
+        {
+          'type': 'link',
+          'title': 'Preview #temporary',
+          'url': 'https://example.test/guide/#temporary',
+        },
+      ],
+    );
+    expect(note.tagSet, contains('#temporary'));
+    note.tags = 'imported';
+    expect(note.tagSet, {
+      '#header',
+      '#body',
+      '#checklist',
+      '#table',
+      '#imported',
+    });
+    expect(note.plain, contains('#temporary.png'));
+  });
+
   test('purge and locked persistence cannot retain deferred metadata', () {
     final note = restored('protected', 'secret');
     note.locked = true;

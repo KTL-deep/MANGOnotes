@@ -770,7 +770,7 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _future = [];
   Timer? _spellTimer;
   String? _softBreakBlockId;
-  ({String blockId, TextEditingValue value})? _pendingQuoteEnter;
+  ({String blockId, TextEditingValue value, int count})? _pendingQuoteEnter;
 
   String document() => jsonEncode({
     'title': note.title,
@@ -1360,9 +1360,7 @@ class NoteEditorState extends State<NoteEditor> {
     if (edit == null) return null;
     _storeInlineTag(edit.tag);
     if (block['quote'] == true) {
-      _pendingQuoteEnter = newline && _isEmptyQuoteLine(edit.value)
-          ? (blockId: block['id'] as String, value: edit.value)
-          : null;
+      _rememberQuoteEnter(block['id'] as String, old, edit.value, soft: !newline);
     }
     return edit.value;
   }
@@ -2142,7 +2140,7 @@ class NoteEditorState extends State<NoteEditor> {
         }
 
         // Explicitly consume Shift+Enter within a quote. Ctrl+Enter remains
-        // a soft-break alias. Only two ordinary presses can end the quote.
+        // a soft-break alias. Only three ordinary presses can end the quote.
         final enter = key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter;
         if ((enter || key == LogicalKeyboardKey.space) &&
@@ -3317,20 +3315,30 @@ class NoteEditorState extends State<NoteEditor> {
     return false;
   }
 
-  bool _isEmptyQuoteLine(TextEditingValue value) {
-    final selection = value.selection;
-    if (!selection.isValid || !selection.isCollapsed) return false;
-    final text = value.text;
-    final caret = selection.baseOffset;
-    return caret >= 0 &&
-        caret <= text.length &&
-        (caret == 0 || text[caret - 1] == '\n') &&
-        (caret == text.length || text[caret] == '\n');
+  int _consecutiveQuoteEnters(String id, TextEditingValue value) {
+    final pending = _pendingQuoteEnter;
+    return pending != null && pending.blockId == id && pending.value == value
+        ? pending.count
+        : 0;
+  }
+
+  void _rememberQuoteEnter(
+    String id,
+    TextEditingValue oldValue,
+    TextEditingValue nextValue, {
+    bool soft = false,
+  }) {
+    _pendingQuoteEnter = soft
+        ? null
+        : (
+            blockId: id,
+            value: nextValue,
+            count: _consecutiveQuoteEnters(id, oldValue) + 1,
+          );
   }
 
   bool _shouldEndQuote(String id, TextEditingValue value) =>
-      _pendingQuoteEnter == (blockId: id, value: value) &&
-      _isEmptyQuoteLine(value);
+      _consecutiveQuoteEnters(id, value) == 2;
 
   bool _hasComposition(TextEditingValue value) =>
       value.isComposingRangeValid && !value.composing.isCollapsed;
@@ -3352,9 +3360,7 @@ class NoteEditorState extends State<NoteEditor> {
       text: value.text.replaceRange(a, b, '\n'),
       selection: TextSelection.collapsed(offset: a + 1),
     );
-    _pendingQuoteEnter = !soft && _isEmptyQuoteLine(next)
-        ? (blockId: id, value: next)
-        : null;
+    _rememberQuoteEnter(id, value, next, soft: soft);
     c.value = next;
     _ensureActiveBlockVisible();
     return true;
@@ -3395,21 +3401,29 @@ class NoteEditorState extends State<NoteEditor> {
       });
       return oldValue;
     }
-    _pendingQuoteEnter = _isEmptyQuoteLine(nextValue)
-        ? (blockId: id, value: nextValue)
-        : null;
+    _rememberQuoteEnter(id, oldValue, nextValue);
     return nextValue;
   }
 
   bool _endQuote(Map<String, dynamic> block, MarkController c) {
     final index = note.blocks.indexOf(block);
     final caret = c.selection.baseOffset;
-    if (index < 0 || caret < 1 || !_isEmptyQuoteLine(c.value)) return false;
+    final text = c.text;
+    if (index < 0 ||
+        !c.selection.isCollapsed ||
+        caret < 2 ||
+        caret > text.length ||
+        text.substring(caret - 2, caret) != '\n\n') {
+      return false;
+    }
 
     _pendingQuoteEnter = null;
-    final text = c.text;
-    final beforeEnd = caret - 1;
-    final afterStart = caret < text.length ? caret + 1 : caret;
+    // Remove only the two Enter breaks that armed the exit and the existing
+    // newline at a split, if any. Text to the right moves into the paragraph.
+    final beforeEnd = caret - 2;
+    final afterStart = caret < text.length && text[caret] == '\n'
+        ? caret + 1
+        : caret;
     final before = text.substring(0, beforeEnd);
     final after = text.substring(afterStart);
     final beforeMarks = _sliceMarks(c.marks, 0, beforeEnd);

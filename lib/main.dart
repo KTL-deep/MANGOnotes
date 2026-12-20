@@ -38,7 +38,7 @@ import 'ui/theme.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.7.3',
+  defaultValue: '1.7.4',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1398,6 +1398,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  final _pendingTagReplacements = <String>{};
+
+  String get _tagFilterView => switch (selectedTags.length) {
+    0 => SystemFolders.all,
+    1 => selectedTags.first,
+    _ => 'tags',
+  };
+
+  void _pruneUnusedTagFilters() {
+    if (selectedTags.isEmpty && view != 'tags' && !view.startsWith('#')) {
+      return;
+    }
+    final usedTags = lib.tags().toSet();
+    selectedTags.removeWhere(
+      (tag) => !usedTags.contains(tag) && !_pendingTagReplacements.contains(tag),
+    );
+    // Reconcile the filter without closing the note being edited.
+    view = _tagFilterView;
+  }
+
+  Future<void> _replaceTag(String oldTag, String newTag) async {
+    _pendingTagReplacements.add(oldTag);
+    try {
+      await lib.renameTag(oldTag, newTag);
+      if (mounted && selectedTags.remove(oldTag)) selectedTags.add(newTag);
+    } finally {
+      _pendingTagReplacements.remove(oldTag);
+      if (mounted) setState(_pruneUnusedTagFilters);
+    }
+  }
+
   void toggleTagFilter(String tag) {
     final norm = TagUtils.normalize(tag);
     if (norm.isEmpty) return;
@@ -1408,13 +1439,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       selected = null;
       selectedIds.clear();
       selectMode = false;
-      if (selectedTags.isEmpty) {
-        view = SystemFolders.all;
-      } else if (selectedTags.length == 1) {
-        view = selectedTags.first;
-      } else {
-        view = 'tags';
-      }
+      view = _tagFilterView;
       mobilePage = 1;
     });
   }
@@ -1492,13 +1517,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (raw == null) return;
         final next = TagUtils.normalize(raw);
         if (next.isEmpty || next == tag) return;
-        await lib.renameTag(tag, next);
-        if (mounted) {
-          setState(() {
-            if (selectedTags.remove(tag)) selectedTags.add(next);
-            if (view == tag) view = next;
-          });
-        }
+        await _replaceTag(tag, next);
       case 'merge':
         final otherTags = lib.tags().where((t) => t != tag).toList();
         String? target;
@@ -1532,13 +1551,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           if (raw != null) target = TagUtils.normalize(raw);
         }
         if (target == null || target.isEmpty || target == tag) return;
-        await lib.mergeTags(tag, target);
-        if (mounted) {
-          setState(() {
-            if (selectedTags.remove(tag)) selectedTags.add(target!);
-            if (view == tag) view = target!;
-          });
-        }
+        await _replaceTag(tag, target);
       case 'plain':
         if (await confirm(
           lib.t('Convert tag to plain text?', 'Преобразовать тег в текст?'),
@@ -2282,6 +2295,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    _pruneUnusedTagFilters();
     final cs = Theme.of(context).colorScheme;
     final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
     final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
@@ -2682,13 +2696,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget? _globalTags({bool desktop = false}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final tags =
-        lib.notes
-            .where((n) => !n.purged && n.deleted == null && !n.locked)
-            .expand((n) => n.tagSet)
-            .toSet()
-            .toList()
-          ..sort();
+    final tags = lib.tags();
     if (tags.isEmpty) return null;
     final header = Padding(
       padding: EdgeInsets.fromLTRB(
