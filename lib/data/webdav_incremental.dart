@@ -143,6 +143,10 @@ DavException davFailure(
 
 typedef _Reply = ({int code, List<int> bytes, String? etag});
 
+/// Strong HTTP entity tags are quoted and are not prefixed by W/.
+bool isStrongDavEtag(String? value) =>
+    value != null && RegExp(r'^"[^"]*"$').hasMatch(value.trim());
+
 class DavTransport {
   DavTransport(this.client, this.auth, this.endpoint);
   final HttpClient client;
@@ -292,6 +296,9 @@ class IncrementalWebDav {
     final initial = head.code != 200;
     final remote = <String, String>{}, migrated = <String, DavRecord>{};
     if (!initial) {
+      if (!isStrongDavEtag(head.etag)) {
+        throw const FormatException('WebDAV V2 requires a strong ETag.');
+      }
       final m = _map(jsonDecode(utf8.decode(head.bytes)));
       if (m['format'] != 'mangonotes-dav' || m['version'] != 2) {
         throw const FormatException('Unsupported WebDAV manifest.');
@@ -399,11 +406,6 @@ class IncrementalWebDav {
 
     if (initial || !sameDav(next, remote)) {
       final etag = head.etag;
-      if (!initial && (etag == null || etag.isEmpty || etag.startsWith('W/'))) {
-        throw const FormatException(
-          'WebDAV requires a strong ETag to update the manifest.',
-        );
-      }
       final known = initial ? <String>{} : remote.values.toSet();
       for (final e in next.entries) {
         final n = outgoing[e.key] ?? migrated[e.key];
@@ -436,7 +438,7 @@ class IncrementalWebDav {
         await _put(e.value, _encode(n));
       }
       await _ensureCollection();
-      await dav.request(
+      final saved = await dav.request(
         'PUT',
         dav.endpoint,
         match: etag,
@@ -447,6 +449,14 @@ class IncrementalWebDav {
           'records': next,
         }),
       );
+      if (initial && !isStrongDavEtag(saved.etag)) {
+        // Some servers omit the tag on PUT but supply it on a later read.
+        // Do not enable a new endpoint unless safe conditional sync is possible.
+        final created = await dav.request('GET', dav.endpoint);
+        if (!isStrongDavEtag(created.etag)) {
+          throw const FormatException('WebDAV V2 requires a strong ETag.');
+        }
+      }
     }
     return IncrementalResult(
       next,

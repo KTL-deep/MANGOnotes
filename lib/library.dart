@@ -45,6 +45,9 @@ class WebDavCheckResult {
     required this.supportsEtag,
     required this.message,
   });
+
+  bool canConnect({required bool incremental}) =>
+      ok && (!incremental || !fileExists || supportsEtag);
 }
 
 class AttachmentCatalogItem {
@@ -2263,6 +2266,76 @@ class Library extends ChangeNotifier {
     return uri.replace(pathSegments: [...segs, 'sync.folio']).toString();
   }
 
+  static bool isIncrementalWebDavEndpoint(String endpoint) =>
+      Uri.tryParse(endpoint)?.pathSegments.lastOrNull ==
+      dav.IncrementalWebDav.filename;
+
+  /// A normal Nextcloud folder resolves to the compatibility filename. Build
+  /// a separate V2 draft only for that canonical name; custom legacy files need
+  /// an explicit export/import, not a misleading automatic migration.
+  static String? incrementalWebDavEndpoint(String endpoint) {
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !uri.hasAuthority ||
+        uri.pathSegments.lastOrNull != 'sync.folio') {
+      return null;
+    }
+    return uri.replace(pathSegments: [
+      ...uri.pathSegments.take(uri.pathSegments.length - 1),
+      dav.IncrementalWebDav.filename,
+    ]).toString();
+  }
+
+  /// Explicitly try a draft before enabling background sync on that address.
+  /// A failed attempt leaves the previously saved connection active.
+  Future<void> connectWebDav({
+    required String endpoint,
+    required String user,
+    required String password,
+    required bool syncOnStartup,
+    required bool syncOnEdit,
+  }) async {
+    if (syncing || _connectingWebDav) {
+      throw StateError(t('Sync is already running.', 'Обмен уже идёт.'));
+    }
+    _connectingWebDav = true;
+    final switching =
+        endpoint != webDavUrl || user != webDavUser || password != webDavPassword;
+    final previousError = lastSyncError;
+    final previousSynced = lastSyncedAt;
+    final previousSyncedRevision = _syncedWebDavRevision;
+    final previousAuthPaused = _webDavAuthPaused;
+    final previousRetryAt = _webDavRetryAt;
+    if (switching) {
+      _webDavAuthPaused = false;
+      _webDavRetryAt = null;
+    }
+    try {
+      await sync(endpoint, user, password);
+      await saveWebDavConfig(
+        url: endpoint,
+        user: user,
+        password: password,
+        syncOnStartup: syncOnStartup,
+        syncOnEdit: syncOnEdit,
+      );
+    } catch (_) {
+      if (switching) {
+        lastSyncError = previousError;
+        lastSyncedAt = previousSynced;
+        _syncedWebDavRevision = previousSyncedRevision;
+        _webDavAuthPaused = previousAuthPaused;
+        _webDavRetryAt = previousRetryAt;
+        notifyListeners();
+      }
+      rethrow;
+    } finally {
+      _connectingWebDav = false;
+      _resumePendingWebDavSync();
+    }
+  }
+
   /// Persists WebDAV sync settings securely (encrypting App Password via
   /// Windows DPAPI / AndroidKeyStore).
   Future<void> saveWebDavConfig({
@@ -2272,38 +2345,40 @@ class Library extends ChangeNotifier {
     bool? syncOnStartup,
     bool? syncOnEdit,
   }) async {
-    if ((url != null && url.trim() != webDavUrl) ||
-        (user != null && user.trim() != webDavUser) ||
-        (password != null && password != webDavPassword)) {
+    final nextUrl = url?.trim();
+    final nextUser = user?.trim();
+    final changedCredentials =
+        (nextUrl != null && nextUrl != webDavUrl) ||
+        (nextUser != null && nextUser != webDavUser) ||
+        (password != null && password != webDavPassword);
+    final settings = <String, String>{
+      if (nextUrl != null) 'webDavUrl': nextUrl,
+      if (nextUser != null) 'webDavUser': nextUser,
+      if (syncOnStartup != null)
+        'webDavSyncOnStartup': syncOnStartup.toString(),
+      if (syncOnEdit != null) 'webDavSyncOnEdit': syncOnEdit.toString(),
+    };
+    if (password != null && (password.isEmpty || changedCredentials)) {
+      final cipher = password.isEmpty ? '' : await Native.protectSecret(password);
+      if (password.isNotEmpty && cipher.isEmpty) {
+        throw StateError(t(
+          'Could not store the app password securely.',
+          'Не удалось сохранить пароль приложения безопасно.',
+        ));
+      }
+      settings['webDavPassCipher'] = cipher;
+    }
+    await _writeWebDavSettings(settings);
+    if (changedCredentials) {
       _webDavAuthPaused = false;
       _webDavRetryAt = null;
     }
-    if (url != null) {
-      webDavUrl = url.trim();
-      await db.setting('webDavUrl', webDavUrl);
-    }
-    if (user != null) {
-      webDavUser = user.trim();
-      await db.setting('webDavUser', webDavUser);
-    }
-    if (password != null) {
-      webDavPassword = password;
-      if (password.isEmpty) {
-        await db.setting('webDavPassCipher', '');
-      } else {
-        try {
-          final cipher = await Native.protectSecret(password);
-          await db.setting('webDavPassCipher', cipher);
-        } catch (_) {}
-      }
-    }
-    if (syncOnStartup != null) {
-      webDavSyncOnStartup = syncOnStartup;
-      await db.setting('webDavSyncOnStartup', syncOnStartup.toString());
-    }
+    if (nextUrl != null) webDavUrl = nextUrl;
+    if (nextUser != null) webDavUser = nextUser;
+    if (password != null) webDavPassword = password;
+    if (syncOnStartup != null) webDavSyncOnStartup = syncOnStartup;
     if (syncOnEdit != null) {
       webDavSyncOnEdit = syncOnEdit;
-      await db.setting('webDavSyncOnEdit', syncOnEdit.toString());
       if (!syncOnEdit) {
         _editSyncTimer?.cancel();
         _editSyncTimer = null;
@@ -2313,7 +2388,26 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Persist endpoint, preferences and the sealed password in one database
+  /// statement. A failed write cannot leave a mixed profile on restart.
+  Future<void> _writeWebDavSettings(Map<String, String> settings) {
+    if (settings.isEmpty) return Future<void>.value();
+    final values = settings.entries
+        .map((e) => '(${NoteDatabase.quote(e.key)},${NoteDatabase.quote(e.value)})')
+        .join(',');
+    return _enqueue(
+      () => db.execute('INSERT OR REPLACE INTO settings VALUES $values'),
+      affectSaveState: false,
+    );
+  }
+
   Future<void> clearWebDavConfig() async {
+    await _writeWebDavSettings({
+      'webDavUrl': '',
+      'webDavUser': '',
+      'webDavPassCipher': '',
+      'webDavSyncOnEdit': 'false',
+    });
     _webDavAuthPaused = false;
     _webDavRetryAt = null;
     _editSyncTimer?.cancel();
@@ -2324,10 +2418,7 @@ class Library extends ChangeNotifier {
     webDavPassword = '';
     webDavSyncOnEdit = false;
     lastSyncError = '';
-    await db.setting('webDavUrl', '');
-    await db.setting('webDavUser', '');
-    await db.setting('webDavPassCipher', '');
-    await db.setting('webDavSyncOnEdit', 'false');
+    lastSyncedAt = null;
     notifyListeners();
   }
 
@@ -2380,30 +2471,31 @@ class Library extends ChangeNotifier {
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
+      req.followRedirects = false;
       req.headers.set('Authorization', auth);
       var res = await req.close().timeout(const Duration(seconds: 12));
       await res.drain();
       if (res.statusCode == 405 || res.statusCode == 501) {
-        final opt = await client
-            .openUrl('OPTIONS', uri)
-            .timeout(const Duration(seconds: 12));
-        opt.headers.set('Authorization', auth);
-        res = await opt.close().timeout(const Duration(seconds: 12));
+        final get = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+        get.followRedirects = false;
+        get.headers.set('Authorization', auth);
+        res = await get.close().timeout(const Duration(seconds: 12));
         await res.drain();
       }
       sw.stop();
       final code = res.statusCode;
       final etag = res.headers.value('etag');
+      final strong = dav.isStrongDavEtag(etag);
       if (code >= 200 && code < 300) {
         return WebDavCheckResult(
           ok: true,
           statusCode: code,
           latencyMs: sw.elapsedMilliseconds,
           fileExists: true,
-          supportsEtag: etag != null && etag.isNotEmpty,
+          supportsEtag: strong,
           message: t(
-            'Connected (${sw.elapsedMilliseconds} ms) · Remote backup found${etag == null ? ' (no ETag)' : ''}.',
-            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл найден${etag == null ? ' (без ETag)' : ''}.',
+            'Connected (${sw.elapsedMilliseconds} ms) · Remote backup found${strong ? '' : ' (no strong ETag)'}.',
+            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Файл найден${strong ? '' : ' (без сильного ETag)'}.',
           ),
         );
       }
@@ -2415,8 +2507,8 @@ class Library extends ChangeNotifier {
           fileExists: false,
           supportsEtag: false,
           message: t(
-            'Connected (${sw.elapsedMilliseconds} ms) · Folder & sync file will be created on first sync.',
-            'Подключение успешно (${sw.elapsedMilliseconds} мс) · Папка и файл создадутся при первой синхронизации.',
+            'Address reached (${sw.elapsedMilliseconds} ms) · No readable sync file yet. This does not verify write permission.',
+            'Адрес отвечает (${sw.elapsedMilliseconds} мс) · Читаемого файла пока нет. Право записи не проверено.',
           ),
         );
       }
@@ -2459,7 +2551,17 @@ class Library extends ChangeNotifier {
     }
   }
 
+  int _localWebDavRevision = 0;
+  int _syncedWebDavRevision = 0;
+  bool get hasUnsyncedWebDavChanges =>
+      hasWebDavConfig && _localWebDavRevision != _syncedWebDavRevision;
+
+  int get webDavConflictCount => notes.where((note) =>
+      note.id.startsWith('conflict-') &&
+      !note.purged && !note.locked && note.deleted == null).length;
+
   bool syncing = false;
+  bool _connectingWebDav = false;
   bool _webDavAuthPaused = false;
   DateTime? _webDavRetryAt;
 
@@ -2565,15 +2667,23 @@ class Library extends ChangeNotifier {
     if (uri.scheme != 'https' || !uri.hasAuthority) {
       throw const FormatException('Use a complete HTTPS WebDAV file URL.');
     }
+    final localRevision = _localWebDavRevision;
     syncing = true;
     notifyListeners();
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
       await flush();
+      if (saveFailed) {
+        throw StateError(t(
+          'Retry saving locally before syncing.',
+          'Сначала повторите сохранение на устройстве.',
+        ));
+      }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      if (uri.pathSegments.lastOrNull == dav.IncrementalWebDav.filename) {
+      if (isIncrementalWebDavEndpoint(normalized)) {
         await _syncV2(uri, user, dav.DavTransport(client, auth, uri));
+        _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
         _webDavAuthPaused = false;
@@ -2645,6 +2755,7 @@ class Library extends ChangeNotifier {
               : _webDavStatus(sent, 'write').message,
         );
       }
+      _syncedWebDavRevision = localRevision;
       lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
       lastSyncError = '';
       _webDavAuthPaused = false;
@@ -2659,10 +2770,15 @@ class Library extends ChangeNotifier {
       client.close(force: true);
       syncing = false;
       notifyListeners();
-      if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
-        _pendingEditSync = false;
-        Future.delayed(const Duration(milliseconds: 800), syncSilent);
-      }
+      if (!_connectingWebDav) _resumePendingWebDavSync();
+    }
+  }
+
+  void _resumePendingWebDavSync() {
+    if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
+      _pendingEditSync = false;
+      _editSyncTimer?.cancel();
+      _editSyncTimer = Timer(const Duration(milliseconds: 800), syncSilent);
     }
   }
 
@@ -2673,7 +2789,7 @@ class Library extends ChangeNotifier {
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
     if (!hasWebDavConfig || _webDavAuthPaused || _webDavCoolingDown) return;
-    if (syncing) {
+    if (syncing || _connectingWebDav) {
       _pendingEditSync = true;
       return;
     }
@@ -2686,7 +2802,9 @@ class Library extends ChangeNotifier {
   }
 
   void _scheduleEditSync() {
-    if (_applyingRemoteMerge || !webDavSyncOnEdit || !hasWebDavConfig) return;
+    if (_applyingRemoteMerge || !hasWebDavConfig) return;
+    _localWebDavRevision++;
+    if (!webDavSyncOnEdit) return;
     final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
     _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
