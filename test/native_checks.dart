@@ -1388,8 +1388,11 @@ void main(List<String> args) async {
                   .dx,
       'Sidebar and editor render multi-color oval tags with tag input anchored on the left',
     );
-    await uiController.tap(find.byTooltip('Close formatting'));
-    await uiController.pump(const Duration(milliseconds: 300));
+    check(
+      find.byKey(const ValueKey('format-panel')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('focus-style-heading')).evaluate().isEmpty,
+      'The editor stays in one row and no style menu remains open',
+    );
     // Draw with actual pointer gestures inside the dialog.
     final drawing = n.blocks.firstWhere((b) => b['type'] == 'drawing');
     final draw = editor.draw(drawing);
@@ -1472,7 +1475,7 @@ void main(List<String> args) async {
     // Verify Done / hide_keyboard toolbar button is removed
     check(
       find.byIcon(Icons.keyboard_hide_outlined).evaluate().isEmpty,
-      'Toolbar has no Done (hide_keyboard) button; formatting toggles via Aa',
+      'Desktop toolbar has no redundant Done (hide_keyboard) button',
     );
     // Verify bilingual spellcheck does not flag correct Russian under en-US or correct English under ru-RU
     final ruUnderEn = await Native.spellCheck(
