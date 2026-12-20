@@ -2284,6 +2284,7 @@ void main(List<String> args) async {
           suggestedTags.first == '#work-2026',
       'TagUtils parses hyphens/underscores/Cyrillic and computes autocomplete suggestions',
     );
+    const richTagParagraph = 'Body mentions #alpha-tag inline';
     final tNote1 = lib.create()
       ..title = 'Alpha Beta Note'
       ..tags = '#alpha-tag #beta_1'
@@ -2291,7 +2292,7 @@ void main(List<String> args) async {
         {
           'id': uid(),
           'type': 'text',
-          'text': 'Body mentions #alpha-tag inline',
+          'text': richTagParagraph,
           'marks': <dynamic>[],
         },
         {
@@ -2331,6 +2332,15 @@ void main(List<String> args) async {
           'marks': <dynamic>[],
         },
       ];
+    final inlineStart = richTagParagraph.indexOf('inline');
+    tNote1.blocks.first['marks'] = [
+      {
+        'a': inlineStart,
+        'b': inlineStart + 'inline'.length,
+        's': LinkUtils.encodeNoteLink(tNote2.id),
+      },
+      {'a': inlineStart, 'b': inlineStart + 'inline'.length, 's': 'bold'},
+    ];
     lib.changed(tNote1);
     lib.changed(tNote2);
     lib.changed(tNote3);
@@ -2421,6 +2431,26 @@ void main(List<String> args) async {
           lib.visible(advSmart.id, '').any((x) => x.id == tNote1.id),
       'Renaming a tag updates note tags, inline text, smart folder rules, and hides the old tag',
     );
+    final tagReload = Library();
+    try {
+      await tagReload.open(directory: path);
+      final reloadedTagNote = tagReload.notes.firstWhere(
+        (note) => note.id == tNote1.id,
+      );
+      final block = reloadedTagNote.blocks.first;
+      final actual = block['text'] as String;
+      final link = LinkUtils.extractBlockLinks(block).firstOrNull;
+      final bold = (block['marks'] as List).firstWhere((m) => m['s'] == 'bold');
+      check(
+        actual == 'Body mentions #alpha-v2 inline' &&
+            link?.displayText == 'inline' &&
+            link?.noteId == tNote2.id &&
+            actual.substring(bold['a'] as int, bold['b'] as int) == 'inline',
+        'Global tag rename preserves link targets and formatting after reopening SQLite',
+      );
+    } finally {
+      tagReload.dispose();
+    }
     await lib.mergeTags('#alpha-v2', '#beta_1');
     check(
       !lib.tags().contains('#alpha-v2') &&
