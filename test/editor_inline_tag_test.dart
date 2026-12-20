@@ -161,7 +161,7 @@ void main() {
   );
 
   testWidgets(
-    'Enter after a tag retains quote continuation then exits',
+    'Enter after a tag counts toward the three quote exit presses',
     (tester) async {
       final note = fixture(quote: true);
       await openEditor(tester, note);
@@ -170,6 +170,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(note.tags, '#мысль');
       expect(note.blocks.single['text'], 'Цитата\n');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(note.blocks.single['text'], 'Цитата\n\n');
+      expect(note.blocks.single['quote'], isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(note.blocks.first['text'], 'Цитата');
