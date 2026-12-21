@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../library.dart';
 
@@ -405,6 +406,32 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 ),
             ],
           ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const ValueKey('webdav-diagnostics'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: _lib.webDavDiagnostics.enabled,
+            title: Text(_lib.t('WebDAV timings', 'Замеры WebDAV')),
+            subtitle: Text(_lib.t(
+              'Temporary local report: no address, login, password or note contents.',
+              'Временный отчёт на устройстве: без адреса, логина, пароля и содержимого заметок.',
+            )),
+            onChanged: (value) => setState(() {
+              _lib.webDavDiagnostics.enabled = value;
+            }),
+          ),
+          if (_lib.webDavDiagnostics.enabled && _lib.webDavDiagnostics.report.isNotEmpty)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                key: const ValueKey('webdav-diagnostics-copy'),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: _lib.webDavDiagnostics.report));
+                },
+                child: Text(_lib.t('Copy timings', 'Скопировать замеры')),
+              ),
+            ),
           if (_busy) const LinearProgressIndicator(),
           if (_error != null)
             Text(

@@ -1,0 +1,90 @@
+name: MangoNotes Android diagnostics (APK only)
+
+on:
+  push:
+    branches: ['codex/android-webdav-diagnostics']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mango-android-webdav-diagnostic
+  cancel-in-progress: true
+
+jobs:
+  diagnostic-apk:
+    if: github.repository == 'KTL-deep/MANGOnotes' && github.ref == 'refs/heads/codex/android-webdav-diagnostics'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze lib test
+      - run: flutter test --no-pub --reporter expanded
+        env:
+          MANGO_SAMPLE_PDF: ${{ runner.temp }}/mangonotes-export-sample.pdf
+      - name: Build with the existing Android release certificate
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Missing Android signing keystore}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing Android signing password}"
+          : "${ANDROID_KEY_ALIAS:?Missing Android signing alias}"
+          : "${ANDROID_KEY_PASSWORD:?Missing Android signing key password}"
+          umask 077
+          export ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/mango-signing.XXXXXX")"
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset KEYSTORE_B64
+          umask 022
+          bash .github/scripts/build-android-release.sh 1.8.0
+      - name: Verify package, ARM64 ABI, release certificate and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            sdkmanager --sdk_root="$sdk" 'build-tools;35.0.0'
+          fi
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location('verifier', '.github/scripts/verify-release-apk.py')
+          assert spec and spec.loader
+          verifier = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(verifier)
+          root = Path(os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME'])
+          apk = Path('build/app/outputs/flutter-apk/app-release.apk')
+          code, version = verifier.inspect(apk, root / 'build-tools' / '35.0.0', production=True)
+          if (code, version) != (36, '1.8.0'):
+              raise SystemExit(f'Unexpected version: {code}, {version}')
+          print('Verified production signer, studio.folio.app, ARM64 and version 1.8.0 (36)')
+          PY
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-Android-WebDAV-Diagnostics.apk
+          sha256sum dist/MANGOnotes-Android-WebDAV-Diagnostics.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MANGOnotes-Android-WebDAV-Diagnostics
+          path: dist/MANGOnotes-Android-WebDAV-Diagnostics.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

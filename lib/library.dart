@@ -10,6 +10,7 @@ import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
+import 'data/webdav_diagnostics.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
 import 'models.dart';
@@ -2523,21 +2524,31 @@ class Library extends ChangeNotifier {
       );
     }
     final sw = Stopwatch()..start();
+    final trace = webDavDiagnostics.start(
+      DavFlow.check, isIncrementalWebDavEndpoint(normalized) ? DavMode.v2 : DavMode.legacy,
+    );
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
-      req.followRedirects = false;
-      req.headers.set('Authorization', auth);
-      var res = await req.close().timeout(const Duration(seconds: 12));
-      await res.drain();
+      Future<HttpClientResponse> probe(String method) async {
+        final request = await measureDav(
+          trace, DavStage.open, method,
+          () => client.openUrl(method, uri).timeout(const Duration(seconds: 12)),
+        );
+        request.followRedirects = false;
+        request.headers.set('Authorization', auth);
+        final response = await measureDav(
+          trace, DavStage.headers, method,
+          () => request.close().timeout(const Duration(seconds: 12)),
+          status: (response) => response.statusCode,
+        );
+        await measureDav(trace, DavStage.body, method, () => response.drain<void>());
+        return response;
+      }
+      var res = await probe('HEAD');
       if (res.statusCode == 405 || res.statusCode == 501) {
-        final get = await client.getUrl(uri).timeout(const Duration(seconds: 12));
-        get.followRedirects = false;
-        get.headers.set('Authorization', auth);
-        res = await get.close().timeout(const Duration(seconds: 12));
-        await res.drain();
+        res = await probe('GET');
       }
       sw.stop();
       final code = res.statusCode;
@@ -2608,6 +2619,8 @@ class Library extends ChangeNotifier {
     }
   }
 
+  final webDavDiagnostics = WebDavDiagnostics();
+
   int _localWebDavRevision = 0;
   int _syncedWebDavRevision = 0;
   bool get hasUnsyncedWebDavChanges =>
@@ -2676,12 +2689,15 @@ class Library extends ChangeNotifier {
       },
     );
     if (result.notes.isNotEmpty || result.folders.isNotEmpty) {
-      await merge({
-        'format': 'folio',
-        'version': 1,
-        'notes': result.notes,
-        'folders': result.folders,
-      }, webDavExpected: local);
+      await measureDav(
+        transport.trace, DavStage.localApply, null,
+        () => merge({
+          'format': 'folio',
+          'version': 1,
+          'notes': result.notes,
+          'folders': result.folders,
+        }, webDavExpected: local),
+      );
     }
     // Preserve the old baseline for any record edited while network IO was
     // pending. The next sync can then detect and merge both edits correctly.
@@ -2708,7 +2724,10 @@ class Library extends ChangeNotifier {
       final f = folders.where((f) => f.id == id).firstOrNull;
       if (!dav.sameDav(f?.json(), incoming)) retainPrevious('f:$id');
     }
-    await saveCollaborationState(key, jsonEncode(result.baseline));
+    await measureDav(
+      transport.trace, DavStage.localSave, null,
+      () => saveCollaborationState(key, jsonEncode(result.baseline)),
+    );
   }
 
   Future<void> sync(String endpoint, String user, String password) async {
@@ -2725,12 +2744,14 @@ class Library extends ChangeNotifier {
       throw const FormatException('Use a complete HTTPS WebDAV file URL.');
     }
     final localRevision = _localWebDavRevision;
+    final v2 = isIncrementalWebDavEndpoint(normalized);
+    final trace = webDavDiagnostics.start(DavFlow.sync, v2 ? DavMode.v2 : DavMode.legacy);
     syncing = true;
     notifyListeners();
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
     try {
-      await flush();
+      await measureDav(trace, DavStage.localSave, null, flush);
       if (saveFailed) {
         throw StateError(t(
           'Retry saving locally before syncing.',
@@ -2738,8 +2759,8 @@ class Library extends ChangeNotifier {
         ));
       }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      if (isIncrementalWebDavEndpoint(normalized)) {
-        await _syncV2(uri, user, dav.DavTransport(client, auth, uri));
+      if (v2) {
+        await _syncV2(uri, user, dav.DavTransport(client, auth, uri, trace: trace));
         _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
@@ -2749,18 +2770,25 @@ class Library extends ChangeNotifier {
       for (final n in notes.where((x) => !x.locked && !x.purged)) {
         await _hydrateAttachments(n);
       }
-      final get = await client.getUrl(uri).timeout(const Duration(seconds: 25));
+      final get = await measureDav(
+        trace, DavStage.open, 'GET',
+        () => client.getUrl(uri).timeout(const Duration(seconds: 25)),
+      );
       get.headers.set('Authorization', auth);
-      final response = await get.close().timeout(const Duration(seconds: 25));
+      final response = await measureDav(
+        trace, DavStage.headers, 'GET',
+        () => get.close().timeout(const Duration(seconds: 25)),
+        status: (response) => response.statusCode,
+      );
       String? etag;
       bool remoteExisted = false;
       if (response.statusCode == 200) {
         remoteExisted = true;
         etag = response.headers.value('etag');
-        final text = await utf8.decoder
-            .bind(response)
-            .join()
-            .timeout(const Duration(seconds: 25));
+        final text = await measureDav(
+          trace, DavStage.body, 'GET',
+          () => utf8.decoder.bind(response).join().timeout(const Duration(seconds: 25)),
+        );
         final trimmed = text.trim();
         if (!trimmed.startsWith('{')) {
           throw FormatException(
@@ -2770,16 +2798,19 @@ class Library extends ChangeNotifier {
             ),
           );
         }
-        await merge(Map<String, dynamic>.from(jsonDecode(trimmed)));
+        await measureDav(
+          trace, DavStage.localApply, null,
+          () => merge(Map<String, dynamic>.from(jsonDecode(trimmed))),
+        );
       } else if (response.statusCode == 404 || response.statusCode == 409) {
-        await response.drain();
+        await measureDav(trace, DavStage.body, 'GET', () => response.drain<void>());
       } else {
-        await response.drain();
+        await measureDav(trace, DavStage.body, 'GET', () => response.drain<void>());
         throw _webDavStatus(response, 'read');
       }
       final payload = jsonEncode(bundle());
       Future<HttpClientResponse> sendPut() async {
-        final put = await client.putUrl(uri);
+        final put = await measureDav(trace, DavStage.open, 'PUT', () => client.putUrl(uri));
         put.headers.set('Authorization', auth);
         put.headers.contentType = ContentType.json;
         if (etag != null && etag.isNotEmpty) {
@@ -2790,16 +2821,20 @@ class Library extends ChangeNotifier {
           put.headers.set('If-None-Match', '*');
         }
         put.write(payload);
-        return await put.close().timeout(const Duration(seconds: 25));
+        return await measureDav(
+          trace, DavStage.headers, 'PUT',
+          () => put.close().timeout(const Duration(seconds: 25)),
+          status: (response) => response.statusCode,
+        );
       }
 
       var sent = await sendPut();
-      await sent.drain();
+      await measureDav(trace, DavStage.body, 'PUT', () => sent.drain<void>());
       if (sent.statusCode == 409 || (!remoteExisted && sent.statusCode == 404)) {
         // Parent folder (e.g. MANGOnotes/) doesn't exist yet on Nextcloud — create it via MKCOL and retry!
         await _ensureRemoteParentFolder(client, uri, auth);
         sent = await sendPut();
-        await sent.drain();
+        await measureDav(trace, DavStage.body, 'PUT', () => sent.drain<void>());
       }
       if (sent.statusCode < 200 || sent.statusCode >= 300) {
         if (sent.statusCode != 412) throw _webDavStatus(sent, 'write');

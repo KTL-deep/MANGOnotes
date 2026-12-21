@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'webdav_diagnostics.dart';
+
 typedef DavRecord = Map<String, dynamic>;
 String davDigest(List<int> bytes) => sha256.convert(bytes).toString();
 final _hash = RegExp(r'^[a-f0-9]{64}$');
@@ -148,7 +150,8 @@ bool isStrongDavEtag(String? value) =>
     value != null && RegExp(r'^"[^"]*"$').hasMatch(value.trim());
 
 class DavTransport {
-  DavTransport(this.client, this.auth, this.endpoint);
+  DavTransport(this.client, this.auth, this.endpoint, {this.trace});
+  final DavTrace? trace;
   final HttpClient client;
   final String auth;
   final Uri endpoint;
@@ -164,7 +167,10 @@ class DavTransport {
   }) async {
     if (uri.origin != endpoint.origin)
       throw const FormatException('WebDAV origin changed.');
-    final q = await client.openUrl(method, uri).timeout(timeout);
+    final q = await measureDav(
+      trace, DavStage.open, method,
+      () => client.openUrl(method, uri).timeout(timeout),
+    );
     q.followRedirects = false;
     q.headers.set('Authorization', auth);
     if (match != null) q.headers.set('If-Match', match);
@@ -174,15 +180,19 @@ class DavTransport {
       q.contentLength = body.length;
       q.add(body);
     }
-    final r = await q.close().timeout(timeout);
+    final r = await measureDav(
+      trace, DavStage.headers, method,
+      () => q.close().timeout(timeout),
+      status: (response) => response.statusCode,
+    );
     final code = r.statusCode;
     if ((code < 200 || code >= 300) && !ok.contains(code)) {
       final retry = r.headers.value('Retry-After');
-      await r.drain<void>().timeout(timeout);
+      await measureDav(trace, DavStage.body, method, () => r.drain<void>().timeout(timeout));
       throw davFailure(code, method, retry);
     }
     final bytes = BytesBuilder(copy: false);
-    await r.timeout(timeout).forEach(bytes.add);
+    await measureDav(trace, DavStage.body, method, () => r.timeout(timeout).forEach(bytes.add));
     return (
       code: code,
       bytes: bytes.takeBytes(),
