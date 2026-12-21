@@ -452,6 +452,7 @@ class Library extends ChangeNotifier {
         await _finishAttachmentCleanup();
       }
     }
+    await _restoreShardedPending();
     notifyListeners();
   }
 
@@ -2327,6 +2328,12 @@ class Library extends ChangeNotifier {
       Uri.tryParse(endpoint)?.pathSegments.lastOrNull ==
       dav.IncrementalWebDav.filename;
 
+  static bool isShardedWebDavEndpoint(String endpoint) =>
+      dav.IncrementalWebDav.isShardedMarker(Uri.tryParse(endpoint));
+
+  static String? shardedWebDavEndpoint(String endpoint) =>
+      dav.IncrementalWebDav.prepareShardedMarker(Uri.tryParse(endpoint))?.toString();
+
   /// A normal Nextcloud folder resolves to the compatibility filename. Build
   /// a separate V2 draft only for that canonical name; custom legacy files need
   /// an explicit export/import, not a misleading automatic migration.
@@ -2447,6 +2454,7 @@ class Library extends ChangeNotifier {
         _pendingEditSync = false;
       }
     }
+    _scheduleShardedIdle();
     notifyListeners();
   }
 
@@ -2481,6 +2489,7 @@ class Library extends ChangeNotifier {
     webDavSyncOnEdit = false;
     lastSyncError = '';
     lastSyncedAt = null;
+    _scheduleShardedIdle();
     notifyListeners();
   }
 
@@ -2633,7 +2642,37 @@ class Library extends ChangeNotifier {
   dav.DavException _webDavStatus(HttpClientResponse r, String operation) =>
       dav.davFailure(r.statusCode, operation, r.headers.value('Retry-After'));
 
-  Future<void> _syncV2(Uri uri, String user, dav.DavTransport transport) async {
+  String _davBaselineKey(Uri uri, String user, bool sharded) =>
+      '${sharded ? "webDavSharded" : "webDavV2"}:${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}';
+
+  Future<void> _restoreShardedPending() async {
+    if (!hasWebDavConfig || !isShardedWebDavEndpoint(webDavUrl)) return;
+    try {
+      final uri = Uri.parse(normalizeWebDavEndpoint(webDavUrl, webDavUser));
+      final raw = await db.getSetting(_davBaselineKey(uri, webDavUser, true));
+      if (raw == null) return;
+      final saved = dav.IncrementalWebDav.parseIndex(jsonDecode(raw));
+      var scanned = 0;
+      for (final n in notes) {
+        if (n.locked) continue;
+        final local = dav.IncrementalWebDav.recordDigest(dav.portableNote(n.json()), sharded: true);
+        if (saved['n:${n.id}'] != local) {
+          _localWebDavRevision++;
+          return;
+        }
+        if (++scanned % 64 == 0) await Future<void>.delayed(Duration.zero);
+      }
+      if (folders.any((f) => saved['f:${f.id}'] !=
+          dav.IncrementalWebDav.recordDigest(f.json(), sharded: true))) {
+        _localWebDavRevision++;
+      }
+    } catch (_) {
+      // Do not block opening notes on a damaged sync baseline. Sync reports it.
+    }
+  }
+
+  Future<void> _syncVersioned(Uri uri, String user, dav.DavTransport transport,
+      {required bool sharded}) async {
     final local = <String, Map<String, dynamic>>{};
     final protected = <String>{};
     final readSources = <String, (String?, String?)>{};
@@ -2661,12 +2700,12 @@ class Library extends ChangeNotifier {
     for (final f in folders) {
       local['f:${f.id}'] = f.json();
     }
-    final key = 'webDavV2:${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}';
+    final key = _davBaselineKey(uri, user, sharded);
     final last = await db.getSetting(key);
     final previous = last == null
         ? <String, String>{}
         : dav.IncrementalWebDav.parseIndex(jsonDecode(last));
-    final result = await dav.IncrementalWebDav(transport).sync(
+    final result = await dav.IncrementalWebDav(transport, sharded: sharded).sync(
       local: local,
       protected: protected,
       baseline: previous,
@@ -2743,8 +2782,9 @@ class Library extends ChangeNotifier {
         ));
       }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      if (isIncrementalWebDavEndpoint(normalized)) {
-        await _syncV2(uri, user, dav.DavTransport(client, auth, uri));
+      final sharded = isShardedWebDavEndpoint(normalized);
+      if (sharded || isIncrementalWebDavEndpoint(normalized)) {
+        await _syncVersioned(uri, user, dav.DavTransport(client, auth, uri), sharded: sharded);
         _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
@@ -2833,7 +2873,33 @@ class Library extends ChangeNotifier {
       syncing = false;
       notifyListeners();
       if (!_connectingWebDav) _resumePendingWebDavSync();
+      if (_shardedActive) _scheduleShardedIdle();
     }
+  }
+
+  Timer? _shardedIdle;
+  bool _shardedForeground = false;
+  bool get _shardedActive => hasWebDavConfig && isShardedWebDavEndpoint(webDavUrl);
+
+  void setShardedSyncForeground(bool value) {
+    if (_shardedForeground == value) return;
+    _shardedForeground = value;
+    if (!value && _shardedActive && (_editSyncTimer?.isActive ?? false)) {
+      // Flush the debounce before pausing; no periodic wake while inactive.
+      _editSyncTimer?.cancel();
+      if (webDavSyncOnEdit) unawaited(syncSilent());
+    }
+    _scheduleShardedIdle();
+  }
+
+  void _scheduleShardedIdle() {
+    _shardedIdle?.cancel();
+    _shardedIdle = null;
+    if (!_shardedForeground || !_shardedActive || !webDavSyncOnStartup) return;
+    _shardedIdle = Timer(const Duration(minutes: 1), () async {
+      if (!syncing && !syncPending) await syncSilent();
+      if (_shardedIdle?.isActive != true) _scheduleShardedIdle();
+    });
   }
 
   void _resumePendingWebDavSync() {
@@ -2869,7 +2935,10 @@ class Library extends ChangeNotifier {
     if (!webDavSyncOnEdit) return;
     final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
-    _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
+    _editSyncTimer = Timer(
+      _shardedActive ? const Duration(seconds: 5) : const Duration(milliseconds: 2500),
+      syncSilent,
+    );
     if (!wasPending) notifyListeners();
   }
 
@@ -2887,6 +2956,8 @@ class Library extends ChangeNotifier {
   }
 
   void stopSync() {
+    _shardedIdle?.cancel();
+    _shardedIdle = null;
     _timer?.cancel();
     _timer = null;
     _editSyncTimer?.cancel();
@@ -2895,6 +2966,8 @@ class Library extends ChangeNotifier {
 
   @override
   void dispose() {
+    _shardedForeground = false;
+    _shardedIdle?.cancel();
     _noteSearchIndex.clear();
     _openedTimer?.cancel();
     _pendingOpened.clear();

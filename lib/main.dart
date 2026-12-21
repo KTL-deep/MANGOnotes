@@ -738,6 +738,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.ensureNoteAttachmentsLoaded(last);
       }
     }
+    lib.setShardedSyncForeground(true);
     if (lib.hasWebDavConfig && lib.webDavSyncOnStartup) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) lib.syncSilent();
@@ -1310,6 +1311,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      lib.setShardedSyncForeground(true);
+    } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      lib.setShardedSyncForeground(false);
+    }
     if (state == AppLifecycleState.resumed && lib.dataDirectory.isNotEmpty) {
       _collaboration.poll();
     }
@@ -1323,7 +1330,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.hasWebDavConfig &&
         lib.webDavSyncOnStartup) {
       final now = DateTime.now().millisecondsSinceEpoch;
-      if (lib.lastSyncedAt == null || now - lib.lastSyncedAt! > 15000) {
+      if (Library.isShardedWebDavEndpoint(lib.webDavUrl) ||
+          lib.lastSyncedAt == null || now - lib.lastSyncedAt! > 15000) {
         lib.syncSilent();
       }
     }

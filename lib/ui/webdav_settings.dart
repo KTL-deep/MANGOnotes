@@ -35,6 +35,8 @@ class _WebDavSettingsState extends State<WebDavSettings> {
   String get _resolved =>
       Library.normalizeWebDavEndpoint(_url.text, _user.text);
   bool get _v2 => Library.isIncrementalWebDavEndpoint(_resolved);
+  bool get _sharded => Library.isShardedWebDavEndpoint(_resolved);
+  bool get _needsEtag => _v2 || _sharded;
   bool get _newConnection => _lib.webDavUrl.isEmpty;
   bool get _changesEndpoint => !_newConnection &&
       _resolved != Library.normalizeWebDavEndpoint(_lib.webDavUrl, _lib.webDavUser);
@@ -95,7 +97,9 @@ class _WebDavSettingsState extends State<WebDavSettings> {
     }
   }
 
-  String _mode(bool v2) => v2
+  String _mode(String endpoint) => Library.isShardedWebDavEndpoint(endpoint)
+      ? _lib.t('Separate note files (preview)', 'Отдельные файлы заметок (предпросмотр)')
+      : Library.isIncrementalWebDavEndpoint(endpoint)
       ? _lib.t('Incremental (V2)', 'Обмен изменениями (V2)')
       : _lib.t('Compatibility (legacy)', 'Совместимость (старый формат)');
 
@@ -169,9 +173,28 @@ class _WebDavSettingsState extends State<WebDavSettings> {
     if (_hasDraft) await _test();
   }
 
+  Future<void> _prepareSharded() async {
+    final address = Library.shardedWebDavEndpoint(_resolved);
+    if (address == null || _busy) return;
+    if (_lib.hasWebDavConfig) {
+      final accepted = await _confirmChange(
+        title: _lib.t('Prepare a separate note-file folder?', 'Подготовить отдельную папку синхронизации?'),
+        message: _lib.t(
+          'Back up and finish syncing all devices at the old address first. This makes only a draft in a separate folder. On explicit connection, local unprotected notes will be sent there. No files are imported from or overwritten at your old address.',
+          'Сначала сделайте резервную копию и завершите обмен на всех устройствах по старому адресу. Сейчас будет подготовлен только черновик в отдельной папке. При явном подключении туда отправятся локальные незащищённые заметки. Файлы по старому адресу не будут читаться или перезаписываться.',
+        ),
+        action: _lib.t('Prepare draft', 'Подготовить черновик'),
+      );
+      if (!mounted || !accepted) return;
+    }
+    _url.text = address;
+    _changed();
+    if (_hasDraft) await _test();
+  }
+
   Future<void> _apply() async {
     if (_busy || _lib.syncing || !_hasDraft) return;
-    if (!_matchesSaved && _checked?.canConnect(incremental: _v2) != true) {
+    if (!_matchesSaved && _checked?.canConnect(incremental: _needsEtag) != true) {
       return;
     }
     if (_changesEndpoint) {
@@ -298,7 +321,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       final canConnect =
           enabled &&
           _hasDraft &&
-          (_matchesSaved || checked?.canConnect(incremental: _v2) == true);
+          (_matchesSaved || checked?.canConnect(incremental: _needsEtag) == true);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -310,7 +333,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
           Text(_localStatus(), key: const ValueKey('webdav-local-status')),
           if (_lib.hasWebDavConfig) ...[
             Text(
-              '${_lib.t('Connected mode', 'Подключённый режим')}: ${_mode(Library.isIncrementalWebDavEndpoint(_lib.webDavUrl))}',
+              '${_lib.t('Connected mode', 'Подключённый режим')}: ${_mode(_lib.webDavUrl)}',
               key: const ValueKey('webdav-active-mode'),
             ),
             Text(_remoteStatus(), key: const ValueKey('webdav-remote-status')),
@@ -362,17 +385,17 @@ class _WebDavSettingsState extends State<WebDavSettings> {
           if (_resolved.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              '${_mode(_v2)}: $_resolved',
+              '${_mode(_resolved)}: $_resolved',
               key: const ValueKey('webdav-resolved-url'),
             ),
-            if (!_v2)
+            if (!_needsEtag)
               Text(
                 _lib.t(
                   'Compatibility mode shares a whole library snapshot. Simultaneous edits to one note can replace each other.',
                   'Режим совместимости обменивается целым снимком библиотеки. Одновременные правки одной заметки могут заменить друг друга.',
                 ),
               ),
-            if (!_v2 && Library.incrementalWebDavEndpoint(_resolved) != null)
+            if (!_needsEtag && Library.incrementalWebDavEndpoint(_resolved) != null)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
@@ -392,6 +415,21 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 ),
               ),
           ],
+          if (Library.shardedWebDavEndpoint(_resolved) != null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                key: const ValueKey('webdav-sharded-prepare'),
+                onPressed: enabled ? _prepareSharded : null,
+                child: Text(_lib.t('Prepare separate note files (preview)',
+                    'Подготовить отдельные файлы заметок')),
+              ),
+            ),
+          if (_sharded)
+            Text(_lib.t(
+              'Separate folder; incompatible with older sync addresses. While the app is open, it checks once per minute if startup sync is enabled. Edits are queued after five seconds if sync after editing is enabled.',
+              'Отдельная папка, несовместимая со старыми адресами обмена. При включённой синхронизации при запуске открытое приложение проверяет обновления раз в минуту, а при включённой синхронизации после редактирования правки ставятся в очередь через пять секунд.',
+            )),
           Text(_matchesSaved
               ? _lib.t('Automatic sync preferences are saved here, without syncing.',
                   'Настройки автосинхронизации сохраняются сразу, без запуска обмена.')
@@ -465,14 +503,14 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             )
           else if (checked != null) ...[
             Text(checked.message, key: const ValueKey('webdav-test-result')),
-            if (_v2 &&
+            if (_needsEtag &&
                 checked.ok &&
                 checked.fileExists &&
                 !checked.supportsEtag)
               Text(
                 _lib.t(
-                  'This address lacks a strong ETag. V2 is not available here.',
-                  'У этого адреса нет сильного ETag. V2 здесь недоступен.',
+                  'This address lacks a strong ETag; safe versioned sync is unavailable.',
+                  'У этого адреса нет сильного ETag; версионный обмен здесь недоступен.',
                 ),
               ),
             if (_v2 && _newConnection && checked.ok && !checked.fileExists)

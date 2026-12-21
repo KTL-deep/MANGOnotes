@@ -2,7 +2,7 @@ name: Build & Release (Windows + Android)
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/sharded-webdav-sync]
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -28,7 +28,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: dart analyze lib test
+      - run: dart analyze lib test tool
       - name: Run Flutter regression tests
         env:
           MANGO_SAMPLE_PDF: ${{ runner.temp }}/mangonotes-export-sample.pdf
@@ -56,7 +56,7 @@ jobs:
 
   android-native-qa:
     name: Android native checks
-    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
+    if: github.ref == 'refs/heads/codex/sharded-webdav-sync' || github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -174,7 +174,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64 Release
-    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
+    if: github.ref == 'refs/heads/codex/sharded-webdav-sync' || github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: windows-latest
     timeout-minutes: 35

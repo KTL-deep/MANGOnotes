@@ -92,6 +92,14 @@ class NotesBackup {
     return NotesBackup._(notes, folders);
   }
 
+  /// A validated, detached snapshot for the isolated WebDAV migration tool.
+  /// Its caller excludes protected input before parsing the archive.
+  ({List<Map<String, dynamic>> notes, List<Map<String, dynamic>> folders})
+      webDavMigrationRows() => (
+        notes: [for (final n in _notes) if (!n.locked) n.json()],
+        folders: [for (final f in _folders) f.json()],
+      );
+
   static Map<String, dynamic> _object(Object? value) {
     if (value is! Map<String, dynamic>) {
       throw const FormatException('Backup contains an invalid record.');

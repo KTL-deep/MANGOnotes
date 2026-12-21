@@ -92,6 +92,28 @@ void main() {
     expect(lib.called, isEmpty);
   });
 
+  testWidgets('separate note mode remains a read-only draft until explicit connection', (tester) async {
+    const current = 'https://cloud.example/dav/MANGOnotes/sync-v2.folio';
+    const separated = 'https://cloud.example/dav/MANGOnotes-sharded/stamp.json';
+    final lib = _Library()
+      ..webDavUrl = current
+      ..webDavUser = 'saved'
+      ..webDavPassword = 'saved-pass';
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(panel(lib));
+    await tap(tester, button('webdav-sharded-prepare'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Prepare draft'));
+    expect(lib.webDavUrl, current);
+    expect(lib.verified, 1);
+    expect(lib.called, isEmpty);
+    expect(lib.writes, 0);
+    expect(find.textContaining(separated), findsWidgets);
+    await tap(tester, button('webdav-connect'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Connect and sync').last);
+    expect(lib.webDavUrl, separated);
+    expect(lib.called, [separated]);
+  });
+
   test('mode selection preserves normalized legacy and custom filenames', () {
     const nextcloud = 'https://cloud.example/remote.php/dav/files/me/';
     const legacy = '${nextcloud}MANGOnotes/sync.folio';
