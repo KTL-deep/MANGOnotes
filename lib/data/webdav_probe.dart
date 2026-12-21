@@ -35,11 +35,12 @@ Future<void> probeDavNetwork(
     RawSecureSocket? secured;
     var expired = false;
     try {
-      final socket = raw = await trace.measure(
+      final socket = await trace.measure<RawSocket>(
         isV4 ? DavStage.tcp4 : DavStage.tcp6,
         null,
         () => RawSocket.connect(addr, uri.port, timeout: timeout),
       );
+      raw = socket;
       await trace.measure(isV4 ? DavStage.tls4 : DavStage.tls6, null, () async {
         final handshake = RawSecureSocket.secure(socket, host: uri.host).then((s) {
           if (expired) unawaited(s.close());
