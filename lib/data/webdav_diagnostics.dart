@@ -3,9 +3,11 @@ import 'dart:io';
 
 enum DavMode { legacy, v2 }
 
-enum DavFlow { check, sync }
+enum DavFlow { check, sync, probe }
 
-enum DavStage { open, headers, body, localSave, localApply }
+enum DavProbeFlag { proxySkipped, noAddress }
+
+enum DavStage { open, headers, body, localSave, localApply, dns, tcp4, tcp6, tls4, tls6 }
 
 /// Opt-in, in-memory timings. Never store URI, credentials, exception text,
 /// response data or request headers.
@@ -44,6 +46,12 @@ class DavTrace {
   final int _epoch, _id;
   final DavFlow _flow;
   final DavMode _mode;
+
+  void probeFlag(DavProbeFlag flag) =>
+      _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} ${flag.name}');
+
+  void clientKind(bool reusedClient) =>
+      _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} ${reusedClient ? "pooledClient" : "freshClient"}');
 
   void _record(DavStage stage, String? method, int elapsed, String result) {
     final safeMethod = WebDavDiagnostics._methods.contains(method)

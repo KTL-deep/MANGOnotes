@@ -25,6 +25,10 @@ class _Library extends Library {
     );
   }
 
+  int networkProbes = 0;
+  @override
+  Future<void> probeWebDavNetwork(String endpoint) async { networkProbes++; }
+
   int writes = 0;
   final List<String> called = [];
 
@@ -71,6 +75,21 @@ Widget panel(Library lib) => MaterialApp(
 );
 
 void main() {
+  testWidgets('separate diagnostic probe cannot save settings or sync notes', (tester) async {
+    final lib = _Library()
+      ..webDavUrl = 'https://cloud.example/notes/sync-v2.folio'
+      ..webDavUser = 'me' ..webDavPassword = 'test';
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(panel(lib));
+    expect(button('webdav-network-probe'), findsNothing);
+    await tap(tester, button('webdav-diagnostics'));
+    await tap(tester, button('webdav-network-probe'));
+    expect(lib.networkProbes, 1);
+    expect(lib.verified, 0);
+    expect(lib.writes, 0);
+    expect(lib.called, isEmpty);
+  });
+
   test('mode selection preserves normalized legacy and custom filenames', () {
     const nextcloud = 'https://cloud.example/remote.php/dav/files/me/';
     const legacy = '${nextcloud}MANGOnotes/sync.folio';

@@ -83,6 +83,17 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       ) ??
       false;
 
+  Future<void> _networkProbe() async {
+    if (_busy || !_lib.webDavDiagnostics.enabled) return;
+    final endpoint = _resolved;
+    setState(() => _busy = true);
+    try {
+      await _lib.probeWebDavNetwork(endpoint);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _test() async {
     if (!_hasDraft || _busy) return;
     final endpoint = _resolved;
@@ -421,6 +432,16 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               _lib.webDavDiagnostics.enabled = value;
             }),
           ),
+          if (_lib.webDavDiagnostics.enabled)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                key: const ValueKey('webdav-network-probe'),
+                onPressed: enabled && _resolved.isNotEmpty ? _networkProbe : null,
+                child: Text(_lib.t('Measure DNS / TCP / TLS (separate connection)',
+                    'Замерить DNS / TCP / TLS отдельно')),
+              ),
+            ),
           if (_lib.webDavDiagnostics.enabled && _lib.webDavDiagnostics.report.isNotEmpty)
             Align(
               alignment: AlignmentDirectional.centerStart,

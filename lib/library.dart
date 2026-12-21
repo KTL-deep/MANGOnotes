@@ -11,6 +11,8 @@ import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'data/webdav_diagnostics.dart';
+import 'data/webdav_sessions.dart';
+import 'data/webdav_probe.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
 import 'models.dart';
@@ -2428,6 +2430,7 @@ class Library extends ChangeNotifier {
     }
     await _writeWebDavSettings(settings);
     if (changedCredentials) {
+      _davSessions.clear();
       _webDavAuthPaused = false;
       _webDavRetryAt = null;
     }
@@ -2460,6 +2463,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> clearWebDavConfig() async {
+    _davSessions.clear();
     await _writeWebDavSettings({
       'webDavUrl': '',
       'webDavUser': '',
@@ -2527,8 +2531,10 @@ class Library extends ChangeNotifier {
     final trace = webDavDiagnostics.start(
       DavFlow.check, isIncrementalWebDavEndpoint(normalized) ? DavMode.v2 : DavMode.legacy,
     );
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 12);
+    final lease = _davSession(uri, user, password, const Duration(seconds: 12));
+    final client = lease.client;
+    trace?.clientKind(lease.reusedClient);
+    bool healthy = false;
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       Future<HttpClientResponse> probe(String method) async {
@@ -2554,6 +2560,7 @@ class Library extends ChangeNotifier {
       final code = res.statusCode;
       final etag = res.headers.value('etag');
       final strong = dav.isStrongDavEtag(etag);
+      healthy = code >= 200 && code < 300;
       if (code >= 200 && code < 300) {
         return WebDavCheckResult(
           ok: true,
@@ -2615,11 +2622,29 @@ class Library extends ChangeNotifier {
         message: t('Connection failed: $e', 'Не удалось подключиться: $e'),
       );
     } finally {
-      client.close(force: true);
+      lease.finish(healthy: healthy);
     }
   }
 
   final webDavDiagnostics = WebDavDiagnostics();
+  final _davSessions = DavSessions();
+
+  DavSession _davSession(Uri uri, String user, String password, Duration timeout) =>
+      _davSessions.take(timeout: timeout,
+          eligible: Platform.isAndroid && isIncrementalWebDavEndpoint(uri.toString()) &&
+              uri.toString() == webDavUrl && user == webDavUser &&
+              password == webDavPassword && hasWebDavConfig);
+
+  void forgetIdleDavConnection() => _davSessions.clear();
+
+  Future<void> probeWebDavNetwork(String endpoint) async {
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null) return;
+    final trace = webDavDiagnostics.start(DavFlow.probe,
+        isIncrementalWebDavEndpoint(endpoint) ? DavMode.v2 : DavMode.legacy);
+    if (trace != null) await probeDavNetwork(uri, trace);
+  }
+
 
   int _localWebDavRevision = 0;
   int _syncedWebDavRevision = 0;
@@ -2748,8 +2773,10 @@ class Library extends ChangeNotifier {
     final trace = webDavDiagnostics.start(DavFlow.sync, v2 ? DavMode.v2 : DavMode.legacy);
     syncing = true;
     notifyListeners();
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
+    final lease = _davSession(uri, user, password, const Duration(seconds: 20));
+    final client = lease.client;
+    trace?.clientKind(lease.reusedClient);
+    bool healthy = false;
     try {
       await measureDav(trace, DavStage.localSave, null, flush);
       if (saveFailed) {
@@ -2765,6 +2792,7 @@ class Library extends ChangeNotifier {
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
         _webDavAuthPaused = false;
+        healthy = true;
         return;
       }
       for (final n in notes.where((x) => !x.locked && !x.purged)) {
@@ -2859,7 +2887,7 @@ class Library extends ChangeNotifier {
       lastSyncError = e.toString();
       rethrow;
     } finally {
-      client.close(force: true);
+      lease.finish(healthy: healthy);
       syncing = false;
       notifyListeners();
       if (!_connectingWebDav) _resumePendingWebDavSync();
@@ -2925,6 +2953,7 @@ class Library extends ChangeNotifier {
 
   @override
   void dispose() {
+    _davSessions.dispose();
     _noteSearchIndex.clear();
     _openedTimer?.cancel();
     _pendingOpened.clear();
