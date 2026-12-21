@@ -5,9 +5,11 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'webdav_diagnostics.dart';
+import 'webdav_sessions.dart';
 
 typedef DavRecord = Map<String, dynamic>;
 String davDigest(List<int> bytes) => sha256.convert(bytes).toString();
+String davRecordDigest(DavRecord record) => davDigest(_encode(record));
 final _hash = RegExp(r'^[a-f0-9]{64}$');
 DavRecord _map(Object? o) => Map<String, dynamic>.from(o as Map);
 Object? _sort(Object? o) => switch (o) {
@@ -150,7 +152,8 @@ bool isStrongDavEtag(String? value) =>
     value != null && RegExp(r'^"[^"]*"$').hasMatch(value.trim());
 
 class DavTransport {
-  DavTransport(this.client, this.auth, this.endpoint, {this.trace});
+  DavTransport(this.client, this.auth, this.endpoint, {this.trace, this.openRequest});
+  final DavOpenRequest? openRequest;
   final DavTrace? trace;
   final HttpClient client;
   final String auth;
@@ -167,10 +170,10 @@ class DavTransport {
   }) async {
     if (uri.origin != endpoint.origin)
       throw const FormatException('WebDAV origin changed.');
-    final q = await measureDav(
+    final q = await (openRequest?.call(method, uri, timeout) ?? measureDav(
       trace, DavStage.open, method,
       () => client.openUrl(method, uri).timeout(timeout),
-    );
+    ));
     q.followRedirects = false;
     q.headers.set('Authorization', auth);
     if (match != null) q.headers.set('If-Match', match);

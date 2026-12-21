@@ -50,6 +50,9 @@ class DavTrace {
   void probeFlag(DavProbeFlag flag) =>
       _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} ${flag.name}');
 
+  void readOpenRetry() =>
+      _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} freshClientRetry');
+
   void clientKind(bool reusedClient) =>
       _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} ${reusedClient ? "pooledClient" : "freshClient"}');
 

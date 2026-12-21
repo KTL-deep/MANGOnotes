@@ -77,8 +77,11 @@ class AttachmentCatalogItem {
 }
 
 class Library extends ChangeNotifier {
-  Library({NoteSearchIndex? searchIndex})
-    : _noteSearchIndex = searchIndex ?? NoteSearchIndex();
+  Library({NoteSearchIndex? searchIndex, @visibleForTesting bool? androidDav})
+    : _androidDav = androidDav ?? Platform.isAndroid,
+      _noteSearchIndex = searchIndex ?? NoteSearchIndex();
+
+  final bool _androidDav;
 
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
@@ -455,6 +458,7 @@ class Library extends ChangeNotifier {
         await _finishAttachmentCleanup();
       }
     }
+    await _restoreAndroidDavPending();
     notifyListeners();
   }
 
@@ -2532,16 +2536,13 @@ class Library extends ChangeNotifier {
       DavFlow.check, isIncrementalWebDavEndpoint(normalized) ? DavMode.v2 : DavMode.legacy,
     );
     final lease = _davSession(uri, user, password, const Duration(seconds: 12));
-    final client = lease.client;
     trace?.clientKind(lease.reusedClient);
+    final operation = _davReadOpen(lease, trace, uri, user, password, const Duration(seconds: 12));
     bool healthy = false;
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       Future<HttpClientResponse> probe(String method) async {
-        final request = await measureDav(
-          trace, DavStage.open, method,
-          () => client.openUrl(method, uri).timeout(const Duration(seconds: 12)),
-        );
+        final request = await operation.open(method, uri, const Duration(seconds: 12));
         request.followRedirects = false;
         request.headers.set('Authorization', auth);
         final response = await measureDav(
@@ -2622,20 +2623,38 @@ class Library extends ChangeNotifier {
         message: t('Connection failed: $e', 'Не удалось подключиться: $e'),
       );
     } finally {
-      lease.finish(healthy: healthy);
+      operation.finish(healthy: healthy);
     }
   }
 
   final webDavDiagnostics = WebDavDiagnostics();
   final _davSessions = DavSessions();
 
-  DavSession _davSession(Uri uri, String user, String password, Duration timeout) =>
-      _davSessions.take(timeout: timeout,
-          eligible: Platform.isAndroid && isIncrementalWebDavEndpoint(uri.toString()) &&
-              uri.toString() == webDavUrl && user == webDavUser &&
-              password == webDavPassword && hasWebDavConfig);
+  bool _davPolicyApplies(Uri uri, String user, String password) =>
+      _androidDav && isIncrementalWebDavEndpoint(uri.toString()) &&
+      uri.toString() == webDavUrl && user == webDavUser &&
+      password == webDavPassword && hasWebDavConfig;
 
-  void forgetIdleDavConnection() => _davSessions.clear();
+  DavSession _davSession(Uri uri, String user, String password, Duration timeout) =>
+      _davSessions.take(timeout: timeout, eligible: _foregroundDav && _davPolicyApplies(uri, user, password));
+
+  bool _foregroundDav = true;
+  void davVisibilityChanged(bool foreground) {
+    _foregroundDav = foreground;
+    if (!foreground) _davSessions.clear();
+  }
+
+  DavReadOpen _davReadOpen(
+      DavSession lease, DavTrace? trace, Uri uri, String user, String password,
+      Duration timeout) {
+    bool eligible() => _foregroundDav && _davPolicyApplies(uri, user, password);
+    return DavReadOpen(lease, trace,
+      freshSession: eligible() ? () => _davSessions.take(
+        eligible: true, timeout: timeout, fresh: true,
+      ) : null,
+      retryStillAllowed: eligible,
+    );
+  }
 
   Future<void> probeWebDavNetwork(String endpoint) async {
     final uri = Uri.tryParse(endpoint);
@@ -2648,6 +2667,41 @@ class Library extends ChangeNotifier {
 
   int _localWebDavRevision = 0;
   int _syncedWebDavRevision = 0;
+
+  String _davV2BaselineKey(Uri uri, String user) =>
+      'webDavV2:${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}';
+
+  /// V2 baselines and content are durable, but UI revisions are in memory.
+  /// Compare only committed identity and payloads that the protocol syncs.
+  Future<void> _restoreAndroidDavPending() async {
+    if (!_androidDav || !hasWebDavConfig ||
+        !isIncrementalWebDavEndpoint(webDavUrl)) return;
+    final uri = Uri.tryParse(webDavUrl);
+    if (uri == null) return;
+    try {
+      final saved = await db.getSetting(_davV2BaselineKey(uri, webDavUser));
+      if (saved == null) return; // No acknowledged baseline for this profile.
+      final baseline = dav.IncrementalWebDav.parseIndex(jsonDecode(saved));
+      var scanned = 0;
+      for (final note in notes) {
+        if (note.locked) continue;
+        final local = dav.davRecordDigest(dav.portableNote(note.json()));
+        if (baseline['n:${note.id}'] != local) {
+          _localWebDavRevision++;
+          return;
+        }
+        if (++scanned % 64 == 0) await Future<void>.delayed(Duration.zero);
+      }
+      if (folders.any((f) =>
+          baseline['f:${f.id}'] != dav.davRecordDigest(f.json()))) {
+        _localWebDavRevision++;
+      }
+    } catch (_) {
+      // Unknown is not acknowledged. Do not write/replace a missing baseline.
+      // A regular sync still validates it and reports any malformed state.
+    }
+  }
+
   bool get hasUnsyncedWebDavChanges =>
       hasWebDavConfig && _localWebDavRevision != _syncedWebDavRevision;
 
@@ -2694,7 +2748,7 @@ class Library extends ChangeNotifier {
     for (final f in folders) {
       local['f:${f.id}'] = f.json();
     }
-    final key = 'webDavV2:${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}';
+    final key = _davV2BaselineKey(uri, user);
     final last = await db.getSetting(key);
     final previous = last == null
         ? <String, String>{}
@@ -2776,6 +2830,7 @@ class Library extends ChangeNotifier {
     final lease = _davSession(uri, user, password, const Duration(seconds: 20));
     final client = lease.client;
     trace?.clientKind(lease.reusedClient);
+    final operation = _davReadOpen(lease, trace, uri, user, password, const Duration(seconds: 20));
     bool healthy = false;
     try {
       await measureDav(trace, DavStage.localSave, null, flush);
@@ -2787,7 +2842,9 @@ class Library extends ChangeNotifier {
       }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       if (v2) {
-        await _syncV2(uri, user, dav.DavTransport(client, auth, uri, trace: trace));
+        await _syncV2(uri, user, dav.DavTransport(client, auth, uri, trace: trace,
+          openRequest: operation.open,
+        ));
         _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';
@@ -2887,7 +2944,7 @@ class Library extends ChangeNotifier {
       lastSyncError = e.toString();
       rethrow;
     } finally {
-      lease.finish(healthy: healthy);
+      operation.finish(healthy: healthy);
       syncing = false;
       notifyListeners();
       if (!_connectingWebDav) _resumePendingWebDavSync();

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/data/webdav_diagnostics.dart';
 import 'package:folio/data/webdav_probe.dart';
 import 'package:folio/data/webdav_sessions.dart';
+import 'package:folio/data/webdav_incremental.dart';
 
 void main() {
   test('consecutive HEAD then GET keep one live socket, separated drafts do not', () async {
@@ -54,6 +55,78 @@ void main() {
     final expired = take();
     expect(expired.reusedClient, false);
     expired.finish(healthy: false);
+  });
+
+  test('a stalled GET open uses a fresh client once before sending auth', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final endpoint = Uri.parse('http://127.0.0.1:${server.port}/notes');
+    final received = <String?>[];
+    server.listen((r) async {
+      received.add(r.headers.value('Authorization'));
+      r.response.contentLength = 0;
+      await r.response.close();
+    });
+    final pool = DavSessions();
+    final openedWith = <HttpClient>[];
+    late DavReadOpen operation;
+    addTearDown(() async {
+      operation.finish(healthy: false);
+      pool.dispose();
+      await server.close(force: true);
+    });
+    DavSession take({bool fresh = false}) => pool.take(
+      eligible: true, fresh: fresh, timeout: const Duration(seconds: 2),
+    );
+    final d = WebDavDiagnostics()..enabled = true;
+    final initial = take();
+    operation = DavReadOpen(initial, d.start(DavFlow.sync, DavMode.v2),
+      firstBudget: const Duration(milliseconds: 25),
+      freshSession: () => take(fresh: true),
+      open: (c, method, uri) {
+        openedWith.add(c);
+        if (openedWith.length == 1) return Completer<HttpClientRequest>().future;
+        if (openedWith.length > 2) throw const SocketException('later');
+        return c.openUrl(method, uri);
+      },
+    );
+    final transport = DavTransport(initial.client, 'test-auth',
+        endpoint, openRequest: operation.open);
+    await transport.request('GET', endpoint);
+    expect(received, ['test-auth']);
+    expect(openedWith, hasLength(2));
+    expect(identical(openedWith[0], openedWith[1]), false);
+    await expectLater(Future.sync(() => openedWith[0].getUrl(endpoint)), throwsStateError);
+    expect(d.report, contains('freshClientRetry'));
+    await expectLater(transport.request('HEAD', endpoint), throwsA(isA<SocketException>()));
+    expect(openedWith, hasLength(3)); // No third client or retry loop.
+    expect(received, ['test-auth']);
+  });
+
+  test('never retries a write open, a rejected certificate, or background change', () async {
+    final pool = DavSessions();
+    addTearDown(pool.dispose);
+    final uri = Uri.parse('https://example.test/notes');
+    var issued = 0;
+    for (final (method, error, foreground) in [
+      ('PUT', const SocketException('disconnected'), true),
+      ('HEAD', const HandshakeException('certificate'), true),
+      ('GET', const SocketException('went away'), false),
+    ]) {
+      var opens = 0;
+      DavSession take() => pool.take(eligible: true, timeout: const Duration(seconds: 2));
+      final op = DavReadOpen(take(), null,
+        freshSession: () { issued++; return take(); },
+        retryStillAllowed: () => foreground,
+        open: (_, _, _) async { opens++; throw error; },
+      );
+      try {
+        await expectLater(op.open(method, uri, const Duration(seconds: 12)), throwsA(same(error)));
+      } finally {
+        op.finish(healthy: false);
+      }
+      expect(opens, 1);
+    }
+    expect(issued, 0);
   });
 
   test('probe never bypasses a proxy; failing lookup is recorded without private data', () async {

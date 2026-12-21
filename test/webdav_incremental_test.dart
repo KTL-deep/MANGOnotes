@@ -56,6 +56,7 @@ void main() {
   late int? fakeStatus;
   late bool weakTag;
   late bool interruptManifest;
+  late bool dropManifestAck;
   const manifest = '/dav/sync-v2.folio';
   const legacy = '/dav/sync.folio';
   String tag(List<int> bytes) => '"${davDigest(bytes)}"';
@@ -67,6 +68,7 @@ void main() {
     fakeStatus = null;
     weakTag = false;
     interruptManifest = false;
+    dropManifestAck = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     endpoint = Uri.parse('http://127.0.0.1:${server.port}$manifest');
     client = HttpClient();
@@ -106,6 +108,12 @@ void main() {
               resp.statusCode = 412;
             } else if (create || match != null) {
               files[path] = data;
+              if (dropManifestAck && path == manifest) {
+                dropManifestAck = false;
+                final socket = await resp.detachSocket(writeHeaders: false);
+                socket.destroy();
+                return;
+              }
               resp.headers.set(
                 'ETag',
                 weakTag && path == manifest ? 'W/${tag(data)}' : tag(data),
@@ -151,6 +159,26 @@ void main() {
     requests.clear();
     await sync(initial, first.baseline);
     expect(requests, [('GET', manifest)]);
+  });
+
+  test('applied manifest with lost acknowledgement is read, not replayed', () async {
+    final initial = await sync(note('A', 'B', 1));
+    final changed = note('A / saved locally', 'B', 2);
+    requests.clear();
+    dropManifestAck = true;
+    await expectLater(sync(changed, initial.baseline), throwsA(anyOf(isA<HttpException>(), isA<SocketException>())));
+    expect(requests.where((e) => e == ('PUT', manifest)), hasLength(1));
+
+    // Reopen with the old durable baseline and a genuinely fresh connection.
+    client.close(force: true);
+    client = HttpClient();
+    requests.clear();
+    final recovered = await sync(changed, initial.baseline);
+    expect(requests, [('GET', manifest)]);
+    expect(recovered.notes, isEmpty);
+    expect(recovered.baseline, {'n:demo': davRecordDigest(changed)});
+    final elsewhere = await sync(null);
+    expect(elsewhere.notes, [changed]);
   });
 
   test('does not reupload an unchanged binary on a text edit', () async {
@@ -241,6 +269,7 @@ void main() {
       );
       expect(files[manifest], currentIndex);
       interruptManifest = false;
+    dropManifestAck = false;
       final recovered = await deviceTwo(editedSecond, second.baseline);
       final merged = recovered.notes.single;
       final blocks = merged['blocks'] as List;

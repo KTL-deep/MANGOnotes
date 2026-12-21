@@ -1312,7 +1312,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      lib.forgetIdleDavConnection();
+      lib.davVisibilityChanged(false);
+    } else if (state == AppLifecycleState.resumed) {
+      lib.davVisibilityChanged(true);
     }
     if (state == AppLifecycleState.resumed && lib.dataDirectory.isNotEmpty) {
       _collaboration.poll();
