@@ -2353,6 +2353,11 @@ class Library extends ChangeNotifier {
     ]).toString();
   }
 
+  bool matchesSavedDavProfile(String endpoint, String user, String password) =>
+      hasWebDavConfig && user == webDavUser && password == webDavPassword &&
+      normalizeWebDavEndpoint(endpoint, user) ==
+          normalizeWebDavEndpoint(webDavUrl, webDavUser);
+
   /// Explicitly try a draft before enabling background sync on that address.
   /// A failed attempt leaves the previously saved connection active.
   Future<void> connectWebDav({
@@ -2637,9 +2642,7 @@ class Library extends ChangeNotifier {
 
   bool _davPolicyApplies(Uri uri, String user, String password) =>
       _androidDav && isIncrementalWebDavEndpoint(uri.toString()) &&
-      uri.toString() == normalizeWebDavEndpoint(webDavUrl, webDavUser) &&
-      user == webDavUser &&
-      password == webDavPassword && hasWebDavConfig;
+      matchesSavedDavProfile(uri.toString(), user, password);
 
   DavSession _davSession(Uri uri, String user, String password, Duration timeout) =>
       _davSessions.take(timeout: timeout, eligible: _foregroundDav && _davPolicyApplies(uri, user, password));

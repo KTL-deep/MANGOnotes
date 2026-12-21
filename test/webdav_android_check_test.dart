@@ -93,7 +93,7 @@ void main() {
       await tester.enterText(button('webdav-password-input'), 'draft-secret');
       await tester.pumpAndSettle();
       await tap(tester, button('webdav-diagnostics'));
-      expect(find.text('Android WebDAV R3'), findsOneWidget);
+      expect(find.text('Android WebDAV R4'), findsOneWidget);
       await tap(tester, button('webdav-test-btn'));
       expect(find.textContaining('Connected ('), findsOneWidget);
       expect(lib.hasWebDavConfig, false);
@@ -102,7 +102,7 @@ void main() {
       expect(clients, hasLength(4));
       expect(clients.every((c) => c.closed && c.openings == 1), true);
       expect(sent, List.filled(2, 'Basic ${base64Encode(utf8.encode('draft:draft-secret'))}'));
-      expect(lib.webDavDiagnostics.labeledReport, startsWith('Android WebDAV R3\n'));
+      expect(lib.webDavDiagnostics.labeledReport, startsWith('Android WebDAV R4\n'));
       expect('freshClientRetry'.allMatches(lib.webDavDiagnostics.report), hasLength(2));
       expect(lib.webDavDiagnostics.report, isNot(contains('draft')));
     } finally {

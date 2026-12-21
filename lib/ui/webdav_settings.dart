@@ -21,8 +21,13 @@ class _WebDavSettingsState extends State<WebDavSettings> {
   late final _url = TextEditingController(text: _lib.webDavUrl);
   late final _user = TextEditingController(text: _lib.webDavUser);
   late final _password = TextEditingController(text: _lib.webDavPassword);
-  late bool _startup = _lib.webDavSyncOnStartup;
-  late bool _onEdit = _lib.webDavSyncOnEdit;
+  bool? _draftStartup, _draftOnEdit, _savingStartup, _savingOnEdit;
+  bool get _startup => _matchesSaved
+      ? _savingStartup ?? _lib.webDavSyncOnStartup
+      : _draftStartup ?? _lib.webDavSyncOnStartup;
+  bool get _onEdit => _matchesSaved
+      ? _savingOnEdit ?? _lib.webDavSyncOnEdit
+      : _draftOnEdit ?? _lib.webDavSyncOnEdit;
 
   bool _busy = false;
   WebDavCheckResult? _checked;
@@ -32,16 +37,14 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       Library.normalizeWebDavEndpoint(_url.text, _user.text);
   bool get _v2 => Library.isIncrementalWebDavEndpoint(_resolved);
   bool get _newConnection => _lib.webDavUrl.isEmpty;
-  bool get _changesEndpoint => !_newConnection && _resolved != _lib.webDavUrl;
+  bool get _changesEndpoint => !_newConnection &&
+      _resolved != Library.normalizeWebDavEndpoint(_lib.webDavUrl, _lib.webDavUser);
   bool get _hasDraft =>
       _resolved.isNotEmpty &&
       _user.text.trim().isNotEmpty &&
       _password.text.isNotEmpty;
   bool get _matchesSaved =>
-      _lib.hasWebDavConfig &&
-      _resolved == _lib.webDavUrl &&
-      _user.text.trim() == _lib.webDavUser &&
-      _password.text == _lib.webDavPassword;
+      _lib.matchesSavedDavProfile(_resolved, _user.text.trim(), _password.text);
 
   @override
   void dispose() {
@@ -54,7 +57,44 @@ class _WebDavSettingsState extends State<WebDavSettings> {
   void _changed() => setState(() {
     _checked = null;
     _error = null;
+    if (_matchesSaved) {
+      _draftStartup = null;
+      _draftOnEdit = null;
+    }
   });
+
+  Future<void> _setSyncPreference({bool? startup, bool? onEdit}) async {
+    if (_busy || _lib.syncing) return;
+    if (!_matchesSaved) {
+      setState(() {
+        if (startup != null) _draftStartup = startup;
+        if (onEdit != null) _draftOnEdit = onEdit;
+      });
+      return;
+    }
+    final lib = _lib;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _savingStartup = startup;
+      _savingOnEdit = onEdit;
+    });
+    try {
+      // Only a local settings write. No auth, connection check or note sync.
+      await lib.saveWebDavConfig(syncOnStartup: startup, syncOnEdit: onEdit);
+    } catch (_) {
+      if (mounted) setState(() => _error = lib.t(
+        'Could not save this sync preference on this device. Try again.',
+        'Не удалось сохранить настройку синхронизации на устройстве. Попробуйте ещё раз.',
+      ));
+    } finally {
+      if (mounted) setState(() {
+        _busy = false;
+        _savingStartup = null;
+        _savingOnEdit = null;
+      });
+    }
+  }
 
   String _mode(bool v2) => v2
       ? _lib.t('Incremental (V2)', 'Обмен изменениями (V2)')
@@ -176,7 +216,11 @@ class _WebDavSettingsState extends State<WebDavSettings> {
         syncOnEdit: _onEdit,
       );
       if (mounted) {
-        setState(() => _url.text = address);
+        setState(() {
+          _url.text = address;
+          _draftStartup = null;
+          _draftOnEdit = null;
+        });
         widget.onSynced?.call();
       }
     } catch (e) {
@@ -204,8 +248,8 @@ class _WebDavSettingsState extends State<WebDavSettings> {
         _user.clear();
         _password.clear();
         setState(() {
-          _startup = _lib.webDavSyncOnStartup;
-          _onEdit = _lib.webDavSyncOnEdit;
+          _draftStartup = null;
+          _draftOnEdit = null;
           _checked = null;
           _error = null;
         });
@@ -360,6 +404,11 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 ),
               ),
           ],
+          Text(_matchesSaved
+              ? _lib.t('Automatic sync preferences are saved here, without syncing.',
+                  'Настройки автосинхронизации сохраняются сразу, без запуска обмена.')
+              : _lib.t('Automatic sync preferences apply only after connecting this draft.',
+                  'Настройки автосинхронизации для черновика применятся только после подключения.')),
           SwitchListTile(
             key: const ValueKey('webdav-sync-startup'),
             contentPadding: EdgeInsets.zero,
@@ -369,7 +418,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             ),
             value: _startup,
             onChanged: enabled
-                ? (value) => setState(() => _startup = value)
+                ? (value) => _setSyncPreference(startup: value)
                 : null,
           ),
           SwitchListTile(
@@ -384,7 +433,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             ),
             value: _onEdit,
             onChanged: enabled
-                ? (value) => setState(() => _onEdit = value)
+                ? (value) => _setSyncPreference(onEdit: value)
                 : null,
           ),
           Wrap(

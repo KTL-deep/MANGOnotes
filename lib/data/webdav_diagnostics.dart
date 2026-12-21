@@ -12,7 +12,7 @@ enum DavStage { open, headers, body, localSave, localApply, dns, tcp4, tcp6, tls
 /// Opt-in, in-memory timings. Never store URI, credentials, exception text,
 /// response data or request headers.
 class WebDavDiagnostics {
-  static const buildLabel = 'Android WebDAV R3';
+  static const buildLabel = 'Android WebDAV R4';
   static const _limit = 80;
   static const _methods = {'HEAD', 'GET', 'PUT', 'MKCOL', 'OPTIONS'};
 
