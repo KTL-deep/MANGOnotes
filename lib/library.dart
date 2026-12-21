@@ -77,8 +77,10 @@ class AttachmentCatalogItem {
 }
 
 class Library extends ChangeNotifier {
-  Library({NoteSearchIndex? searchIndex, @visibleForTesting bool? androidDav})
+  Library({NoteSearchIndex? searchIndex, @visibleForTesting bool? androidDav,
+    @visibleForTesting DavSessions? davSessions})
     : _androidDav = androidDav ?? Platform.isAndroid,
+      _davSessions = davSessions ?? DavSessions(),
       _noteSearchIndex = searchIndex ?? NoteSearchIndex();
 
   final bool _androidDav;
@@ -2537,7 +2539,10 @@ class Library extends ChangeNotifier {
     );
     final lease = _davSession(uri, user, password, const Duration(seconds: 12));
     trace?.clientKind(lease.reusedClient);
-    final operation = _davReadOpen(lease, trace, uri, user, password, const Duration(seconds: 12));
+    final operation = _davReadOpen(
+      lease, trace, uri, user, password, const Duration(seconds: 12),
+      readOnlyCheck: true,
+    );
     bool healthy = false;
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
@@ -2628,11 +2633,12 @@ class Library extends ChangeNotifier {
   }
 
   final webDavDiagnostics = WebDavDiagnostics();
-  final _davSessions = DavSessions();
+  final DavSessions _davSessions;
 
   bool _davPolicyApplies(Uri uri, String user, String password) =>
       _androidDav && isIncrementalWebDavEndpoint(uri.toString()) &&
-      uri.toString() == webDavUrl && user == webDavUser &&
+      uri.toString() == normalizeWebDavEndpoint(webDavUrl, webDavUser) &&
+      user == webDavUser &&
       password == webDavPassword && hasWebDavConfig;
 
   DavSession _davSession(Uri uri, String user, String password, Duration timeout) =>
@@ -2646,11 +2652,18 @@ class Library extends ChangeNotifier {
 
   DavReadOpen _davReadOpen(
       DavSession lease, DavTrace? trace, Uri uri, String user, String password,
-      Duration timeout) {
-    bool eligible() => _foregroundDav && _davPolicyApplies(uri, user, password);
+      Duration timeout, {bool readOnlyCheck = false}) {
+    final wasSaved = _davPolicyApplies(uri, user, password);
+    bool eligible() => _foregroundDav && _androidDav &&
+        isIncrementalWebDavEndpoint(uri.toString()) &&
+        (readOnlyCheck || (wasSaved && _davPolicyApplies(uri, user, password)));
+    final ready = eligible();
+    trace?.retryAvailability(ready);
     return DavReadOpen(lease, trace,
-      freshSession: eligible() ? () => _davSessions.take(
-        eligible: true, timeout: timeout, fresh: true,
+      freshSession: ready ? () => _davSessions.take(
+        // A draft's check never enters the saved connection pool.
+        eligible: wasSaved && _davPolicyApplies(uri, user, password),
+        timeout: timeout, fresh: true,
       ) : null,
       retryStillAllowed: eligible,
     );
@@ -2659,9 +2672,30 @@ class Library extends ChangeNotifier {
   Future<void> probeWebDavNetwork(String endpoint) async {
     final uri = Uri.tryParse(endpoint);
     if (uri == null) return;
-    final trace = webDavDiagnostics.start(DavFlow.probe,
-        isIncrementalWebDavEndpoint(endpoint) ? DavMode.v2 : DavMode.legacy);
-    if (trace != null) await probeDavNetwork(uri, trace);
+    if (uri.scheme != 'https' || uri.host.isEmpty) return;
+    final mode = isIncrementalWebDavEndpoint(endpoint) ? DavMode.v2 : DavMode.legacy;
+    final trace = webDavDiagnostics.start(DavFlow.probe, mode);
+    if (trace == null) return;
+    final native = _androidDav ? webDavDiagnostics.start(DavFlow.probe, mode) : null;
+    await Future.wait([
+      probeDavNetwork(uri, trace),
+      if (native != null) _probeNativeDavHttps(uri.origin, native),
+    ]);
+  }
+
+  Future<void> _probeNativeDavHttps(String origin, DavTrace trace) async {
+    final sw = Stopwatch()..start();
+    final reply = await Native.tryCall('probeDavHttps', {'origin': origin})
+        .timeout(const Duration(seconds: 12), onTimeout: () => {'outcome': 'timeout'});
+    if (reply is! Map) {
+      trace.nativeHttps('unavailable', sw.elapsedMilliseconds, null);
+      return;
+    }
+    trace.nativeHttps(
+      reply['outcome'] is String ? reply['outcome'] as String : 'unavailable',
+      reply['elapsedMs'] is int ? reply['elapsedMs'] as int : sw.elapsedMilliseconds,
+      reply['status'] is int ? reply['status'] as int : null,
+    );
   }
 
 
@@ -2676,7 +2710,7 @@ class Library extends ChangeNotifier {
   Future<void> _restoreAndroidDavPending() async {
     if (!_androidDav || !hasWebDavConfig ||
         !isIncrementalWebDavEndpoint(webDavUrl)) return;
-    final uri = Uri.tryParse(webDavUrl);
+    final uri = Uri.tryParse(normalizeWebDavEndpoint(webDavUrl, webDavUser));
     if (uri == null) return;
     try {
       final saved = await db.getSetting(_davV2BaselineKey(uri, webDavUser));

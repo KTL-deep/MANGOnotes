@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/webdav_diagnostics.dart';
 import '../library.dart';
 
 /// Draft credentials and a prepared migration never change the active account.
@@ -433,13 +434,19 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             }),
           ),
           if (_lib.webDavDiagnostics.enabled)
+            Text(
+              WebDavDiagnostics.buildLabel,
+              key: const ValueKey('webdav-diagnostics-build'),
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+          if (_lib.webDavDiagnostics.enabled)
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton(
                 key: const ValueKey('webdav-network-probe'),
                 onPressed: enabled && _resolved.isNotEmpty ? _networkProbe : null,
-                child: Text(_lib.t('Measure DNS / TCP / TLS (separate connection)',
-                    'Замерить DNS / TCP / TLS отдельно')),
+                child: Text(_lib.t('Check DNS / TCP / TLS and Android HTTPS separately',
+                    'Замерить DNS / TCP / TLS и Android HTTPS')),
               ),
             ),
           if (_lib.webDavDiagnostics.enabled && _lib.webDavDiagnostics.report.isNotEmpty)
@@ -448,7 +455,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               child: OutlinedButton(
                 key: const ValueKey('webdav-diagnostics-copy'),
                 onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: _lib.webDavDiagnostics.report));
+                  await Clipboard.setData(ClipboardData(text: _lib.webDavDiagnostics.labeledReport));
                 },
                 child: Text(_lib.t('Copy timings', 'Скопировать замеры')),
               ),

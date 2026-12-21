@@ -6,7 +6,9 @@ import 'webdav_diagnostics.dart';
 /// One idle, exclusive client for the *currently saved* Android V2 profile.
 /// No redirects, security policy, WebDAV writes or retry rules are changed.
 class DavSessions {
-  DavSessions({this.idle = const Duration(seconds: 20)});
+  DavSessions({this.idle = const Duration(seconds: 20), HttpClient Function()? newClient})
+    : _newClient = newClient ?? HttpClient.new;
+  final HttpClient Function() _newClient;
   final Duration idle;
   HttpClient? _cached;
   Timer? _timer;
@@ -21,7 +23,7 @@ class DavSessions {
       _timer?.cancel();
       _cached = null;
     }
-    final client = cached ?? HttpClient();
+    final client = cached ?? _newClient();
     client.connectionTimeout = timeout;
     if (reusable) client.idleTimeout = idle;
     return DavSession._(client, cached != null, (healthy) {

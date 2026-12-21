@@ -33,6 +33,8 @@ public class MainActivity extends FlutterActivity {
   byte[] exportBytes;
   JSONObject pendingHostEvent;
   final Handler handler = new Handler(Looper.getMainLooper());
+  final java.util.concurrent.atomic.AtomicBoolean webDavProbeRunning =
+      new java.util.concurrent.atomic.AtomicBoolean();
 
   final java.util.concurrent.ThreadPoolExecutor pdfPreviews =
       new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
@@ -117,6 +119,22 @@ public class MainActivity extends FlutterActivity {
                 handler.post(() -> fail(reply, e));
               }
             });
+            break;
+          }
+          case "probeDavHttps": {
+            final String origin = a.getString("origin");
+            if (!webDavProbeRunning.compareAndSet(false, true)) {
+              ok(reply, WebDavHttpsProbe.result("busy", 0, 0));
+              break;
+            }
+            new Thread(() -> {
+              try {
+                JSONObject result = WebDavHttpsProbe.check(origin);
+                handler.post(() -> ok(reply, result));
+              } finally {
+                webDavProbeRunning.set(false);
+              }
+            }, "mango-webdav-probe").start();
             break;
           }
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;

@@ -12,6 +12,7 @@ enum DavStage { open, headers, body, localSave, localApply, dns, tcp4, tcp6, tls
 /// Opt-in, in-memory timings. Never store URI, credentials, exception text,
 /// response data or request headers.
 class WebDavDiagnostics {
+  static const buildLabel = 'Android WebDAV R3';
   static const _limit = 80;
   static const _methods = {'HEAD', 'GET', 'PUT', 'MKCOL', 'OPTIONS'};
 
@@ -22,6 +23,7 @@ class WebDavDiagnostics {
 
   bool get enabled => _enabled;
   String get report => _entries.join('\n');
+  String get labeledReport => '$buildLabel\n$report';
 
   set enabled(bool value) {
     if (_enabled == value) return;
@@ -49,6 +51,20 @@ class DavTrace {
 
   void probeFlag(DavProbeFlag flag) =>
       _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} ${flag.name}');
+
+  void retryAvailability(bool available) => _owner._append(
+    _epoch, '$_id ${_flow.name} ${_mode.name} ${available ? "readRetryReady" : "readRetryOff"}',
+  );
+
+  void nativeHttps(String outcome, int elapsed, int? status) {
+    final safeOutcome = switch (outcome) {
+      'ok' when status != null && status >= 100 && status <= 599 => 'HTTP $status',
+      'timeout' || 'tls' || 'socket' || 'busy' => outcome,
+      _ => 'unavailable',
+    };
+    _owner._append(_epoch,
+      '$_id ${_flow.name} ${_mode.name} - nativeHttps ${elapsed.clamp(0, 120000)}ms $safeOutcome');
+  }
 
   void readOpenRetry() =>
       _owner._append(_epoch, '$_id ${_flow.name} ${_mode.name} freshClientRetry');
