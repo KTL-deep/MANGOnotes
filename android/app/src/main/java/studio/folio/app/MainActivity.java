@@ -119,6 +119,8 @@ public class MainActivity extends FlutterActivity {
             });
             break;
           }
+          case "beginShardedDavTransfer": ok(reply, ShardedDavSyncService.begin(this)); break;
+          case "finishShardedDavTransfer": ShardedDavSyncService.finish(); ok(reply, true); break;
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;
           case "consumePendingIntent": {
             JSONObject ev = pendingHostEvent;

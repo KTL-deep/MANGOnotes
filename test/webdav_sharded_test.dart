@@ -14,7 +14,9 @@ void main() {
   late Map<String, List<int>> files;
   late List<(String, String)> requests;
   late Set<String> directories;
-  late bool dropAck, race, weak;
+  late bool dropAck, race, weak, canRange;
+  late int markerReadFailures;
+  late List<String?> rangeRequests;
   var markerWrites = 0;
   String etag(List<int> bytes) => '"${davDigest(bytes)}"';
 
@@ -26,6 +28,9 @@ void main() {
     dropAck = false;
     race = false;
     weak = false;
+    canRange = true;
+    rangeRequests = [];
+    markerReadFailures = 0;
     markerWrites = 0;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     uri = Uri.parse('http://127.0.0.1:${server.port}$marker');
@@ -40,9 +45,29 @@ void main() {
         case 'GET':
         case 'HEAD':
           resp.statusCode = old == null ? 404 : 200;
-          if (old != null) {
+          if (path == marker && markerReadFailures > 0) {
+            markerReadFailures--;
+            resp.statusCode = 502;
+          } else if (old != null) {
             resp.headers.set('ETag', '${weak && path == marker ? "W/" : ""}${etag(old)}');
-            if (req.method == 'GET') resp.add(old);
+            if (req.method == 'GET' && path.startsWith('$root/files/')) {
+              final range = req.headers.value('Range');
+              rangeRequests.add(range);
+              if (range != null && canRange) {
+                final from = int.parse(range.substring(6, range.length - 1));
+                if (from >= old.length) {
+                  resp.statusCode = 416;
+                } else {
+                  resp.statusCode = 206;
+                  resp.headers.set('Content-Range', 'bytes $from-${old.length - 1}/${old.length}');
+                  resp.add(old.sublist(from));
+                }
+              } else {
+                resp.add(old);
+              }
+            } else if (req.method == 'GET') {
+              resp.add(old);
+            }
           }
         case 'MKCOL':
           resp.statusCode = !directories.contains(parent) ? 409 :
@@ -80,10 +105,11 @@ void main() {
     for (final client in clients) { client.close(force: true); }
     await server.close(force: true);
   });
-  DavTransport transport() {
+  DavTransport transport({Directory? partialDirectory}) {
     final client = HttpClient();
     clients.add(client);
-    return DavTransport(client, 'Basic fixture', uri);
+    return DavTransport(client, 'Basic fixture', uri,
+        robustReads: true, partialDirectory: partialDirectory);
   }
 
   final blob = utf8.encode('binary fixture');
@@ -144,6 +170,59 @@ void main() {
     await expectLater(sync(note('Y', 'B', 3), first.baseline),
       throwsA(isA<FormatException>()));
     expect(markerWrites, 2);
+  });
+
+  test('a previously acknowledged missing marker is not recreated', () async {
+    final first = await sync(note('A', 'B', 1));
+    files.remove(marker);
+    requests.clear();
+    await expectLater(sync(note('new', 'B', 2), first.baseline), throwsStateError);
+    expect(requests, [('GET', marker)]);
+    expect(markerWrites, 1);
+  });
+
+  test('transient marker reads retry once, without replaying mutations', () async {
+    final first = await sync(note('A', 'B', 1));
+    requests.clear();
+    markerReadFailures = 1;
+    await sync(note('A', 'B', 1), first.baseline);
+    expect(requests, [('GET', marker), ('GET', marker)]);
+    requests.clear();
+    markerReadFailures = 2;
+    await expectLater(sync(note('A', 'B', 1), first.baseline), throwsA(isA<DavException>()));
+    expect(requests, [('GET', marker), ('GET', marker)]);
+  });
+
+  test('Range after reopening, 200 fallback and corrupt partial recovery use exact bytes', () async {
+    await sync(note('A', 'B', 1));
+    final stage = await Directory.systemTemp.createTemp('folio-shards');
+    addTearDown(() => stage.delete(recursive: true));
+    final digest = davDigest(blob);
+    final part = File('${stage.path}/$digest.part');
+    final object = uri.replace(path: '$root/files/$digest');
+    await part.writeAsBytes(blob.sublist(0, 5));
+    expect(await transport(partialDirectory: stage).readAttachment(object, digest), blob);
+    expect(await part.exists(), false);
+    expect(rangeRequests, ['bytes=5-']);
+
+    rangeRequests.clear();
+    canRange = false;
+    await part.writeAsBytes([255, 0, 0]);
+    expect(await transport(partialDirectory: stage).readAttachment(object, digest), blob);
+    expect(rangeRequests, ['bytes=3-']);
+    expect(await part.exists(), false);
+
+    rangeRequests.clear();
+    canRange = true;
+    await part.writeAsBytes([255, 0, 0]);
+    expect(await transport(partialDirectory: stage).readAttachment(object, digest), blob);
+    expect(rangeRequests, ['bytes=3-', null]);
+    expect(await part.exists(), false);
+
+    rangeRequests.clear();
+    await part.writeAsBytes(blob);
+    expect(await transport(partialDirectory: stage).readAttachment(object, digest), blob);
+    expect(rangeRequests, ['bytes=${blob.length}-', null]);
   });
 
   test('three-way edits converge and competing copies are deterministic', () async {

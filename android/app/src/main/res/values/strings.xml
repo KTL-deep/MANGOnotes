@@ -2,4 +2,6 @@
   <string name="quick_note_label">Quick Note</string>
   <string name="quick_note_short">Quick Note</string>
   <string name="quick_note_widget_label">MANGOnotes Quick Note</string>
+    <string name="dav_sync_channel">WebDAV sync</string>
+    <string name="dav_sync_running">Syncing notes</string>
 </resources>

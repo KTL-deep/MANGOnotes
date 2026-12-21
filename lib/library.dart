@@ -2784,7 +2784,19 @@ class Library extends ChangeNotifier {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
       final sharded = isShardedWebDavEndpoint(normalized);
       if (sharded || isIncrementalWebDavEndpoint(normalized)) {
-        await _syncVersioned(uri, user, dav.DavTransport(client, auth, uri), sharded: sharded);
+        final transport = dav.DavTransport(client, auth, uri,
+          robustReads: sharded,
+          partialDirectory: sharded ? Directory(
+            '$dataDirectory/.webdav-partial/${dav.davDigest(utf8.encode(jsonEncode([uri.toString(), user])))}',
+          ) : null,
+        );
+        final usingAndroidService = sharded && Platform.isAndroid && _shardedForeground &&
+            await Native.tryCall('beginShardedDavTransfer') == true;
+        try {
+          await _syncVersioned(uri, user, transport, sharded: sharded);
+        } finally {
+          if (usingAndroidService) await Native.tryCall('finishShardedDavTransfer');
+        }
         _syncedWebDavRevision = localRevision;
         lastSyncedAt = DateTime.now().millisecondsSinceEpoch;
         lastSyncError = '';

@@ -23,7 +23,9 @@ and the old store, and verify on two devices before resuming edits.
 * Files referenced by the marker are uploaded first. Immutable creation
   uses `If-None-Match: *`, and changing the marker requires a strong
   `If-Match` ETag. A crash or rejected write can leave harmless, unreachable
-  objects; it cannot expose a partial visible update. No bulk deletion or
+  objects; it cannot expose a partial visible update. A marker missing after a
+  previous successful sync is a hard stop, not an instruction to reinitialize.
+  No bulk deletion or
   garbage collection is implemented. A later sync always re-reads the
   marker before deciding whether to write.
 * Without changes, only the marker is fetched. SQLite stores the last
@@ -34,7 +36,16 @@ and the old store, and verify on two devices before resuming edits.
 * The preview shares the same safe Flutter flow on Android and Windows.
   Startup/foreground checks and a minute of idle polling use the startup
   preference. Edits use a five-second debounce under the edit preference.
-  Android process-killed work is not promised.
+  An Android foreground data-sync service keeps an already-started exchange
+  visible while the app moves into the background. It holds no credentials,
+  neither schedules work nor restarts a killed app, and stops when the job
+  ends or when Android imposes its execution limit.
+* Read-only transient requests may retry once. Mutations never replay after
+  an ambiguous transport failure, and server throttling remains in force.
+  Immutable attachment downloads can resume using a private local `.part`
+  and a validated HTTP Range response (maximum 128 MiB per attachment in
+  this preview). A server that sends a full response starts from byte zero;
+  a staged file is never applied until its complete checksum matches.
 
 ## Migration from an existing Mango backup
 

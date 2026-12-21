@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'webdav_blob_resume.dart';
 
 typedef DavRecord = Map<String, dynamic>;
 String davDigest(List<int> bytes) => sha256.convert(bytes).toString();
@@ -148,25 +150,30 @@ bool isStrongDavEtag(String? value) =>
     value != null && RegExp(r'^"[^"]*"$').hasMatch(value.trim());
 
 class DavTransport {
-  DavTransport(this.client, this.auth, this.endpoint);
+  DavTransport(this.client, this.auth, this.endpoint, {
+    this.robustReads = false,
+    this.partialDirectory,
+  });
   final HttpClient client;
   final String auth;
   final Uri endpoint;
+  final bool robustReads;
+  final Directory? partialDirectory;
   static const timeout = Duration(seconds: 25);
 
-  Future<_Reply> request(
-    String method,
-    Uri uri, {
-    List<int>? body,
-    String? match,
-    bool create = false,
-    Set<int> ok = const {},
+  Future<HttpClientResponse> _response(HttpClient hop, String method, Uri uri, {
+    List<int>? body, String? match, bool create = false, Set<int> ok = const {},
+    int? offset,
   }) async {
     if (uri.origin != endpoint.origin)
       throw const FormatException('WebDAV origin changed.');
-    final q = await client.openUrl(method, uri).timeout(timeout);
+    final q = await hop.openUrl(method, uri).timeout(timeout);
     q.followRedirects = false;
     q.headers.set('Authorization', auth);
+    if (offset != null) {
+      q.headers.set('Accept-Encoding', 'identity');
+      if (offset > 0) q.headers.set('Range', 'bytes=$offset-');
+    }
     if (match != null) q.headers.set('If-Match', match);
     if (create) q.headers.set('If-None-Match', '*');
     if (body != null) {
@@ -181,13 +188,64 @@ class DavTransport {
       await r.drain<void>().timeout(timeout);
       throw davFailure(code, method, retry);
     }
-    final bytes = BytesBuilder(copy: false);
-    await r.timeout(timeout).forEach(bytes.add);
-    return (
-      code: code,
-      bytes: bytes.takeBytes(),
-      etag: r.headers.value('ETag'),
-    );
+    return r;
+  }
+
+  static bool _transientRead(Object e) =>
+      e is TimeoutException || e is SocketException || e is HttpException ||
+      (e is DavException && (e.status == 502 || e.status == 504));
+
+  Future<_Reply> request(
+    String method,
+    Uri uri, {
+    List<int>? body,
+    String? match,
+    bool create = false,
+    Set<int> ok = const {},
+  }) async {
+    Future<_Reply> attempt(HttpClient hop) async {
+      final r = await _response(hop, method, uri, body: body, match: match,
+          create: create, ok: ok);
+      final bytes = BytesBuilder(copy: false);
+      await r.timeout(timeout).forEach(bytes.add);
+      return (code: r.statusCode, bytes: bytes.takeBytes(), etag: r.headers.value('ETag'));
+    }
+
+    try {
+      return await attempt(client);
+    } catch (e) {
+      // Only read-only requests can reattempt, under the opt-in policy.
+      // Authentication, certificate rejection, server cooldown and 412 are
+      // not retried. Never replay a mutation with an unknown outcome.
+      if (!robustReads || (method != 'GET' && method != 'HEAD') ||
+          body != null || !_transientRead(e)) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final fresh = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      try {
+        return await attempt(fresh);
+      } finally {
+        fresh.close(force: true);
+      }
+    }
+  }
+
+  Future<List<int>> readAttachment(Uri uri, String digest) async {
+    final cache = partialDirectory;
+    if (cache == null) return (await request('GET', uri)).bytes;
+    return DavBlobResume(cache).read(digest, (offset, consume) async {
+      final fresh = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final response = await _response(fresh, 'GET', uri,
+            offset: offset, ok: {416});
+        if (response.statusCode != 200 && response.statusCode != 206 &&
+            !(response.statusCode == 416 && offset > 0)) {
+          throw const FormatException('Unexpected status when loading immutable bytes.');
+        }
+        await consume(response);
+      } finally {
+        fresh.close(force: true);
+      }
+    });
   }
 }
 
@@ -263,10 +321,12 @@ class IncrementalWebDav {
     _requiredHash(hash);
     final location = object ?? _object(hash);
     if (_cache.containsKey(location)) return _cache[location]!;
-    final r = await dav.request('GET', location);
-    if (davDigest(r.bytes) != hash)
+    final bytes = sharded && object == null
+        ? await dav.readAttachment(location, hash)
+        : (await dav.request('GET', location)).bytes;
+    if (davDigest(bytes) != hash)
       throw const FormatException('WebDAV object hash mismatch.');
-    return _cache[location] = r.bytes;
+    return _cache[location] = bytes;
   }
 
   Future<void> _ensureCollection() async {
@@ -357,8 +417,8 @@ class IncrementalWebDav {
     if (requireEmpty && !initial) {
       throw StateError('The destination already has a sync marker.');
     }
-    if (readOnly && initial) {
-      throw StateError('The destination marker is missing.');
+    if (initial && (readOnly || (sharded && baseline.isNotEmpty))) {
+      throw StateError('The destination marker is missing. Restore or check the server before syncing.');
     }
     final remote = <String, String>{}, migrated = <String, DavRecord>{};
     if (!initial) {
@@ -512,6 +572,9 @@ class IncrementalWebDav {
           final hash = b['sha256'] as String;
           if (!_hash.hasMatch(hash))
             throw const FormatException('Invalid attachment hash.');
+          if (sharded && b['size'] is int && (b['size'] as int) > DavBlobResume.maxBytes) {
+            throw const FormatException('Attachment exceeds separate-sync size limit.');
+          }
           if (_sent.contains(_object(hash))) continue;
           final probe = await dav.request(
             'HEAD',
@@ -529,6 +592,9 @@ class IncrementalWebDav {
             } on FileSystemException {
               bytes = await _load(hash);
             }
+          }
+          if (sharded && bytes.length > DavBlobResume.maxBytes) {
+            throw const FormatException('Attachment exceeds separate-sync size limit.');
           }
           await _put(hash, bytes);
         }

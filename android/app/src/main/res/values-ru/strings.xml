@@ -2,4 +2,6 @@
   <string name="quick_note_label">Быстрая заметка</string>
   <string name="quick_note_short">Быстрая заметка</string>
   <string name="quick_note_widget_label">MANGOnotes · Быстрая заметка</string>
+    <string name="dav_sync_channel">Синхронизация WebDAV</string>
+    <string name="dav_sync_running">Обмен заметками</string>
 </resources>
