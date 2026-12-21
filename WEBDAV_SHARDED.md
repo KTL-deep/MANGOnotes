@@ -72,3 +72,21 @@ and verifies the index, revisions and attachment checksums. If existing
 marker or ambiguous connection outcome prevents confirmation, the tool
 refuses to overwrite. Inspect before doing anything further; the original
 backup remains unchanged.
+
+
+## Disposable Nextcloud acceptance
+
+With Docker and this repository's Flutter SDK, run the following. The
+container uses an empty SQLite database, fresh synthetic credentials and
+a dynamic loopback-only port. It is not your existing Nextcloud.
+
+```sh
+flutter pub get
+bash .github/scripts/test-sharded-nextcloud.sh
+```
+
+The test seeds and reads back a synthetic Mango backup, rejects both a
+stale ETag and a second initialization, requires a true `206` with the
+correct Range, and reconstructs and byte-verifies a staged attachment.
+It does not establish TLS/vpn performance or exercise a user's production
+instance. App and migration HTTPS certificate checks are not weakened.

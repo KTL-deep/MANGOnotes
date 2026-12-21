@@ -54,6 +54,26 @@ jobs:
             exit 1
           fi
 
+  sharded-nextcloud-acceptance:
+    name: Isolated Nextcloud WebDAV acceptance
+    if: github.ref == 'refs/heads/codex/sharded-webdav-sync'
+    needs: analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: bash .github/scripts/test-sharded-nextcloud.sh
+
   android-native-qa:
     name: Android native checks
     if: github.ref == 'refs/heads/codex/sharded-webdav-sync' || github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))

@@ -2523,7 +2523,9 @@ class Library extends ChangeNotifier {
   ) async {
     final normalized = normalizeWebDavEndpoint(endpoint, user);
     final uri = Uri.tryParse(normalized);
-    if (uri == null || uri.scheme != 'https' || !uri.hasAuthority) {
+    final sharded = isShardedWebDavEndpoint(normalized);
+    if (uri == null || uri.scheme != 'https' || !uri.hasAuthority ||
+        (sharded && (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment))) {
       return WebDavCheckResult(
         ok: false,
         statusCode: 0,
@@ -2539,19 +2541,35 @@ class Library extends ChangeNotifier {
     final sw = Stopwatch()..start();
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 12);
+    HttpClient? recovered;
+    Future<HttpClientRequest> openProbe(String method) async {
+      final chosen = recovered ?? client;
+      if (!sharded || recovered != null) {
+        return chosen.openUrl(method, uri).timeout(const Duration(seconds: 12));
+      }
+      try {
+        return await chosen.openUrl(method, uri).timeout(const Duration(seconds: 5));
+      } catch (e) {
+        if (e is! TimeoutException && e is! SocketException) rethrow;
+        chosen.close(force: true);
+        final second = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+        recovered = second;
+        return second.openUrl(method, uri).timeout(const Duration(seconds: 7));
+      }
+    }
     try {
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
+      final req = await openProbe('HEAD');
       req.followRedirects = false;
       req.headers.set('Authorization', auth);
       var res = await req.close().timeout(const Duration(seconds: 12));
-      await res.drain();
+      await (sharded ? res.drain<void>().timeout(const Duration(seconds: 12)) : res.drain<void>());
       if (res.statusCode == 405 || res.statusCode == 501) {
-        final get = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+        final get = await openProbe('GET');
         get.followRedirects = false;
         get.headers.set('Authorization', auth);
         res = await get.close().timeout(const Duration(seconds: 12));
-        await res.drain();
+        await (sharded ? res.drain<void>().timeout(const Duration(seconds: 12)) : res.drain<void>());
       }
       sw.stop();
       final code = res.statusCode;
@@ -2618,6 +2636,7 @@ class Library extends ChangeNotifier {
         message: t('Connection failed: $e', 'Не удалось подключиться: $e'),
       );
     } finally {
+      recovered?.close(force: true);
       client.close(force: true);
     }
   }
@@ -2765,14 +2784,16 @@ class Library extends ChangeNotifier {
     }
     final normalized = normalizeWebDavEndpoint(endpoint, user);
     final uri = Uri.parse(normalized);
-    if (uri.scheme != 'https' || !uri.hasAuthority) {
+    final sharded = isShardedWebDavEndpoint(normalized);
+    if (uri.scheme != 'https' || !uri.hasAuthority ||
+        (sharded && (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment))) {
       throw const FormatException('Use a complete HTTPS WebDAV file URL.');
     }
     final localRevision = _localWebDavRevision;
     syncing = true;
     notifyListeners();
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
+      ..connectionTimeout = Duration(seconds: sharded ? 8 : 20);
     try {
       await flush();
       if (saveFailed) {
@@ -2782,7 +2803,6 @@ class Library extends ChangeNotifier {
         ));
       }
       final auth = 'Basic ${base64Encode(utf8.encode('$user:$password'))}';
-      final sharded = isShardedWebDavEndpoint(normalized);
       if (sharded || isIncrementalWebDavEndpoint(normalized)) {
         final transport = dav.DavTransport(client, auth, uri,
           robustReads: sharded,
@@ -2930,7 +2950,7 @@ class Library extends ChangeNotifier {
   Future<void> syncSilent() async {
     if (!hasWebDavConfig || _webDavAuthPaused || _webDavCoolingDown) return;
     if (syncing || _connectingWebDav) {
-      _pendingEditSync = true;
+      if (!_shardedActive || webDavSyncOnEdit) _pendingEditSync = true;
       return;
     }
     try {
@@ -2968,6 +2988,7 @@ class Library extends ChangeNotifier {
   }
 
   void stopSync() {
+    _shardedForeground = false;
     _shardedIdle?.cancel();
     _shardedIdle = null;
     _timer?.cancel();

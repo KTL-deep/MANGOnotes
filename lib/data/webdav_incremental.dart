@@ -167,7 +167,9 @@ class DavTransport {
   }) async {
     if (uri.origin != endpoint.origin)
       throw const FormatException('WebDAV origin changed.');
-    final q = await hop.openUrl(method, uri).timeout(timeout);
+    final q = await hop.openUrl(method, uri).timeout(
+      robustReads ? const Duration(seconds: 8) : timeout,
+    );
     q.followRedirects = false;
     q.headers.set('Authorization', auth);
     if (offset != null) {
@@ -406,7 +408,8 @@ class IncrementalWebDav {
     bool requireEmpty = false,
     bool readOnly = false,
   }) async {
-    if (sharded && !isShardedMarker(dav.endpoint)) {
+    if (sharded && (!isShardedMarker(dav.endpoint) || dav.endpoint.userInfo.isNotEmpty ||
+        dav.endpoint.hasFragment || dav.endpoint.hasQuery)) {
       throw const FormatException('Sharded WebDAV requires an isolated marker.');
     }
     if (sharded && local.values.any((r) => r['locked'] == true)) {

@@ -1313,8 +1313,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       lib.setShardedSyncForeground(true);
-    } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    } else if (state == AppLifecycleState.detached || (Platform.isAndroid &&
+        (state == AppLifecycleState.hidden || state == AppLifecycleState.paused))) {
       lib.setShardedSyncForeground(false);
     }
     if (state == AppLifecycleState.resumed && lib.dataDirectory.isNotEmpty) {

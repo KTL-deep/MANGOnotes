@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'notes_backup.dart';
+import 'webdav_blob_resume.dart';
 import 'webdav_incremental.dart';
 
 /// File-only preview. Protected rows are counted, but never passed to a note
@@ -62,6 +63,9 @@ class ShardedDavSeed {
           final b = Map<String, dynamic>.from(obj as Map);
           if (b['type'] == 'file') {
             final bytes = base64Decode(b['data'] as String);
+            if (bytes.length > DavBlobResume.maxBytes) {
+              throw const FormatException('Archive contains an attachment over the preview limit.');
+            }
             final hash = davDigest(bytes);
             b['sha256'] = hash;
             blobs[hash] = bytes;

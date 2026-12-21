@@ -114,6 +114,34 @@ void main() {
     expect(lib.called, [separated]);
   });
 
+  testWidgets('separate mode checks at idle and respects foreground and preferences', (tester) async {
+    const marker = 'https://cloud.example/dav/MANGOnotes-sharded/stamp.json';
+    final lib = _Library()..webDavUrl = marker
+      ..webDavUser = 'saved' ..webDavPassword = 'saved-pass';
+    try {
+      lib.setShardedSyncForeground(true);
+      await tester.pump(const Duration(seconds: 59));
+      expect(lib.called, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      expect(lib.called, [marker]);
+
+      lib.syncing = true;
+      await lib.syncSilent();
+      expect(lib.syncPending, false); // A poll is not a pending local edit.
+      lib.syncing = false;
+      lib.setShardedSyncForeground(false);
+      await tester.pump(const Duration(minutes: 2));
+      expect(lib.called, [marker]);
+
+      lib.webDavSyncOnStartup = false;
+      lib.setShardedSyncForeground(true);
+      await tester.pump(const Duration(minutes: 2));
+      expect(lib.called, [marker]);
+    } finally {
+      lib.dispose();
+    }
+  });
+
   test('mode selection preserves normalized legacy and custom filenames', () {
     const nextcloud = 'https://cloud.example/remote.php/dav/files/me/';
     const legacy = '${nextcloud}MANGOnotes/sync.folio';
