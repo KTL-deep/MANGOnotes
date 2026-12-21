@@ -30,7 +30,9 @@ void main() {
   testWidgets('saved switches survive close/reopen without a WebDAV request', (tester) async {
     late Directory dir;
     late NoteDatabase sqlite;
-    late _Library lib;
+    // Construct the save queue in the widget test's clock zone. Only SQLite
+    // startup and the isolate that loads notes need the real asynchronous zone.
+    var lib = _Library();
     final dbWrites = <String>[];
     Completer<void>? blockPreferenceWrite;
     bool rejectPreferenceWrite = false;
@@ -81,7 +83,6 @@ void main() {
           await sqlite.setting(key, value);
         }
       }
-      lib = _Library();
       await lib.open(directory: dir.path);
     }
 
@@ -118,11 +119,10 @@ void main() {
         "INSERT OR REPLACE INTO settings VALUES ('webDavSyncOnEdit','true')",
         "INSERT OR REPLACE INTO settings VALUES ('webDavSyncOnStartup','false')",
       ]);
-      await tester.runAsync(() async {
-        lib.dispose();
-        sqlite.close();
-        await open();
-      });
+      lib.dispose();
+      sqlite.close();
+      lib = _Library();
+      await tester.runAsync(() => open());
       await tester.pumpWidget(panel(lib));
       expect(checked(startup), false);
       expect(checked(edit), true);
@@ -153,11 +153,10 @@ void main() {
       expect(lib.syncs, 1);
       await lib.flush();
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(() async {
-        lib.dispose();
-        sqlite.close();
-        await open();
-      });
+      lib.dispose();
+      sqlite.close();
+      lib = _Library();
+      await tester.runAsync(() => open());
       await tester.pumpWidget(panel(lib));
       expect(checked(edit), false);
       expect(checked(startup), false);
