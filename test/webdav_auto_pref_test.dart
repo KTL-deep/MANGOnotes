@@ -110,7 +110,7 @@ void main() {
       expect(checked(startup), false);
       expect(tester.widget<SwitchListTile>(startup).onChanged, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      blockPreferenceWrite!.complete();
+      blockPreferenceWrite.complete();
       blockPreferenceWrite = null;
       await lib.flush();
       expect(lib.checks + lib.syncs, 0);
