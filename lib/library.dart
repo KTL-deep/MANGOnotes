@@ -2344,6 +2344,11 @@ class Library extends ChangeNotifier {
     ]).toString();
   }
 
+  bool matchesSavedDavProfile(String endpoint, String user, String password) =>
+      hasWebDavConfig && user == webDavUser && password == webDavPassword &&
+      normalizeWebDavEndpoint(endpoint, user) ==
+          normalizeWebDavEndpoint(webDavUrl, webDavUser);
+
   /// Explicitly try a draft before enabling background sync on that address.
   /// A failed attempt leaves the previously saved connection active.
   Future<void> connectWebDav({

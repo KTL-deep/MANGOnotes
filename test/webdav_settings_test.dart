@@ -71,6 +71,27 @@ Widget panel(Library lib) => MaterialApp(
 );
 
 void main() {
+  testWidgets('a changed credential keeps automatic sync choices draft-only', (tester) async {
+    final lib = _Library()..webDavUrl = 'https://cloud.example/notes/sync-v2.folio'
+      ..webDavUser = 'saved' ..webDavPassword = 'saved-pass';
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(panel(lib));
+    final edit = button('webdav-sync-edit');
+    await tester.enterText(button('webdav-password-input'), 'draft-pass');
+    await tester.pumpAndSettle();
+    await tap(tester, edit);
+    expect(tester.widget<SwitchListTile>(edit).value, true);
+    expect(lib.webDavSyncOnEdit, false);
+    expect(lib.writes, 0);
+    await tester.enterText(button('webdav-password-input'), 'saved-pass');
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(edit).value, false);
+    expect(lib.webDavPassword, 'saved-pass');
+    expect(lib.writes, 0);
+    expect(lib.verified, 0);
+    expect(lib.called, isEmpty);
+  });
+
   test('mode selection preserves normalized legacy and custom filenames', () {
     const nextcloud = 'https://cloud.example/remote.php/dav/files/me/';
     const legacy = '${nextcloud}MANGOnotes/sync.folio';
