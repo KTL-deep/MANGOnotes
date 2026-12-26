@@ -6254,7 +6254,7 @@ class NoteEditorState extends State<NoteEditor> {
                                         isDivider || nextIsDivider
                                         ? 3.0
                                         : isListOrCheck
-                                        ? (nextIsListOrCheck ? 5.0 : 13.0)
+                                        ? (nextIsListOrCheck ? 3.0 : 13.0)
                                         : (isPlainPara && nextIsPlainPara)
                                         ? (compactMobile ? 7.0 : 10.0)
                                         : (compactMobile ? 10.0 : 14.0);
