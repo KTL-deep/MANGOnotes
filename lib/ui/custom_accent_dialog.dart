@@ -51,6 +51,9 @@ class _CustomAccentDialogState extends State<CustomAccentDialog> {
       ),
     );
     return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       key: const ValueKey('custom-accent-dialog'),
       title: Text(t('Custom color', 'Свой цвет')),
       scrollable: true,
@@ -74,7 +77,7 @@ class _CustomAccentDialogState extends State<CustomAccentDialog> {
               Flexible(child: Text(hex ?? t('Invalid HEX', 'Неверный HEX'))),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: PanelSpacing.section),
           TextField(
             key: const ValueKey('custom-accent-input'),
             controller: _controller,
@@ -97,7 +100,7 @@ class _CustomAccentDialogState extends State<CustomAccentDialog> {
             onSubmitted: (_) => _apply(),
           ),
           if (accent != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: PanelSpacing.field),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -114,7 +117,7 @@ class _CustomAccentDialogState extends State<CustomAccentDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
             Text(
               t(
                 'The shade adapts for readability in each theme.',

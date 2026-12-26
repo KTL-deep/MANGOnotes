@@ -61,6 +61,9 @@ void main() {
       final more = find.byKey(const ValueKey('inspector-backlink-more-source'));
       final scroll = find.byType(Scrollable).first;
       await tester.scrollUntilVisible(more, 120, scrollable: scroll);
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      expect(more.hitTestable(), findsOneWidget);
       await tester.tap(more);
       await tester.pumpAndSettle();
       final last = find.byKey(const ValueKey('inspector-backlink-source-4'));

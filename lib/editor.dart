@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton;
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton, kSecondaryButton;
 import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
@@ -46,6 +46,65 @@ class MarkController extends TextEditingController {
   TextSelection lastValidSelection = const TextSelection.collapsed(offset: 0);
   bool _preservingPending = false;
   List<({int start, int end})> misspelled = const [];
+  String? _spellingSnapshot;
+  Map<(int, int), List<String>> _spellingSuggestions = const {};
+
+  /// Keep exact spans and suggestions from the same native spelling result.
+  void setSpellingIssues(String snapshot, List<Map<String, dynamic>> issues) {
+    if (text != snapshot) return;
+    final cursor = selection.isValid && selection.isCollapsed
+        ? selection.baseOffset : -1;
+    final spans = <({int start, int end})>[];
+    final suggestions = <(int, int), List<String>>{};
+    for (final issue in issues) {
+      final start = issue['start'];
+      final length = issue['length'];
+      if (start is! int || length is! int || start < 0 ||
+          length <= 0 || start + length > snapshot.length) continue;
+      final end = start + length;
+      if (cursor >= start && cursor <= end) continue;
+      spans.add((start: start, end: end));
+      final raw = issue['suggestions'];
+      suggestions[(start, end)] = raw is List
+          ? raw.whereType<String>().where((s) => s.trim().isNotEmpty &&
+              s != snapshot.substring(start, end) && !s.contains(RegExp(r'[\r\n]')))
+              .toSet().take(6).toList()
+          : const [];
+    }
+    _spellingSnapshot = snapshot;
+    misspelled = spans;
+    _spellingSuggestions = suggestions;
+  }
+
+  /// Replace exactly the checked occurrence, never an equal word elsewhere.
+  /// Prepare the full mark map before notifying listeners so undo sees one edit.
+  bool replaceSpelling(int start, int end, String snapshot, String replacement) {
+    if (text != snapshot || _spellingSnapshot != snapshot ||
+        !_spellingSuggestions.containsKey((start, end)) ||
+        !_spellingSuggestions[(start, end)]!.contains(replacement)) return false;
+    final delta = replacement.length - (end - start);
+    int mapOffset(int offset) {
+      if (offset <= start) return offset;
+      if (offset >= end) return offset + delta;
+      return start + ((offset - start) * replacement.length / (end - start)).round();
+    }
+    marks = [
+      for (final mark in marks)
+        {...mark, 'a': mapOffset(mark['a'] as int), 'b': mapOffset(mark['b'] as int)},
+    ]..removeWhere((m) => (m['a'] as int) >= (m['b'] as int));
+    _mergeAdjacentMarks();
+    final next = text.replaceRange(start, end, replacement);
+    previous = next;
+    misspelled = const [];
+    _spellingSnapshot = null;
+    _spellingSuggestions = const {};
+    pendingStyles.clear();
+    typingOverride = false;
+    value = TextEditingValue(text: next,
+        selection: TextSelection.collapsed(offset: start + replacement.length));
+    return true;
+  }
+
   bool _suppressTransform = false;
   List<({int start, int end})> findHighlights = const [];
   // A document selection is independent of the platform selection owned by a
@@ -131,6 +190,9 @@ class MarkController extends TextEditingController {
       if (selection.isValid) _previousSelection = selection;
       return;
     }
+    misspelled = const [];
+    _spellingSnapshot = null;
+    _spellingSuggestions = const {};
     int start = 0;
     while (start < text.length &&
         start < previous.length &&
@@ -770,6 +832,8 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _history = [];
   final List<String> _future = [];
   Timer? _spellTimer;
+  ({String id, Offset position})? _spellMenuPointer;
+
   String? _softBreakBlockId;
   ({String blockId, TextEditingValue value, int count})? _pendingQuoteEnter;
 
@@ -1333,20 +1397,8 @@ class NoteEditorState extends State<NoteEditor> {
         lang: lib.ru ? 'ru-RU' : 'en-US',
         dictionary: lib.customDictionary,
       );
-      if (!mounted || c.text != text) return;
-      final cursor = c.selection.isValid && c.selection.isCollapsed
-          ? c.selection.baseOffset
-          : -1;
-      c.misspelled = [
-        for (final i in issues)
-          if (cursor < (i['start'] as num).toInt() ||
-              cursor >
-                  (i['start'] as num).toInt() + (i['length'] as num).toInt())
-            (
-              start: (i['start'] as num).toInt(),
-              end: (i['start'] as num).toInt() + (i['length'] as num).toInt(),
-            ),
-      ];
+      if (!mounted || !identical(controllers[block['id']], c) || c.text != text) return;
+      c.setSpellingIssues(text, issues);
       setState(() {});
     });
   }
@@ -2098,6 +2150,7 @@ class NoteEditorState extends State<NoteEditor> {
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
+        _spellMenuPointer = null;
         final b = note.blocks.where((x) => x['id'] == id).firstOrNull;
         if (b == null) return KeyEventResult.ignored;
         final shift = HardwareKeyboard.instance.isShiftPressed;
@@ -6926,7 +6979,11 @@ class NoteEditorState extends State<NoteEditor> {
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           contextMenuBuilder: (ctx, editableTextState) {
+            // A linked paragraph may rebuild its toolbar during selection.
+            // Keep the mouse anchor until the next input, not just first build.
+            final pointer = _spellMenuPointer;
             if (_rangeAnchor != null) {
+              _spellMenuPointer = null;
               return AdaptiveTextSelectionToolbar.buttonItems(
                 anchors: editableTextState.contextMenuAnchors,
                 buttonItems: [
@@ -7020,6 +7077,38 @@ class NoteEditorState extends State<NoteEditor> {
                 ));
               }
             }
+            if (Theme.of(ctx).platform == TargetPlatform.windows &&
+                _canFind && !note.locked && pointer?.id == b['id'] &&
+                c._spellingSnapshot == c.text) {
+              final render = editableTextState.renderEditable;
+              final local = render.globalToLocal(pointer!.position);
+              for (final span in c.misspelled) {
+                final boxes = render.getBoxesForSelection(TextSelection(
+                  baseOffset: span.start, extentOffset: span.end));
+                if (!boxes.any((box) => box.toRect().contains(local))) continue;
+                final snapshot = c.text;
+                final word = snapshot.substring(span.start, span.end).toLowerCase();
+                if (lib.customDictionary.any((w) => w.toLowerCase() == word)) break;
+                final target = note;
+                final suggestions = c._spellingSuggestions[(span.start, span.end)] ?? const <String>[];
+                items.insertAll(0, [
+                  for (final suggestion in suggestions)
+                    ContextMenuButtonItem(
+                      label: suggestion,
+                      onPressed: () {
+                        _spellMenuPointer = null;
+                        editableTextState.hideToolbar();
+                        if (!mounted || !identical(note, target) || !_canFind ||
+                            note.locked || _rangeAnchor != null ||
+                            lib.customDictionary.any((w) => w.toLowerCase() == word) ||
+                            !identical(controllers[b['id']], c)) return;
+                        c.replaceSpelling(span.start, span.end, snapshot, suggestion);
+                      },
+                    ),
+                ]);
+                break;
+              }
+            }
             return AdaptiveTextSelectionToolbar.buttonItems(
               anchors: editableTextState.contextMenuAnchors,
               buttonItems: items,
@@ -7062,6 +7151,16 @@ class NoteEditorState extends State<NoteEditor> {
             ),
           ),
         );
+
+        if (Theme.of(context).platform == TargetPlatform.windows) {
+          field = Listener(
+            onPointerDown: (event) {
+              _spellMenuPointer = event.buttons == kSecondaryButton
+                  ? (id: b['id'] as String, position: event.position) : null;
+            },
+            child: field,
+          );
+        }
 
         Widget marker(Widget child) => range?.wholeItem == true
             ? ColoredBox(

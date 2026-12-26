@@ -4061,6 +4061,75 @@ tags: [работа, #план]
     dropNote.locked = false;
     lib.notifyListeners();
     await uiController.pump(const Duration(milliseconds: 120));
+    // Windows COM spelling results through the actual editor secondary-click
+    // route. No user library data is used; this Note is not added to lib.notes.
+    final spellFixture = Note(id: 'native-spelling-menu', blocks: [
+      {'id':'spell-body','type':'text','text':'speling speling превет ашибка',
+       'marks':[{'a':8,'b':15,'s':'bold'}]},
+    ]);
+    runApp(MaterialApp(theme: ThemeData(platform: TargetPlatform.windows),
+      home: Scaffold(body: NoteEditor(note: spellFixture, lib: lib, changed: () {}))));
+    await uiController.pump(const Duration(milliseconds: 300));
+    final spellEditor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final spellCtrl=spellEditor.controller(spellFixture.blocks.single);
+    final nativeSuggestions=await Native.spellCheck(spellCtrl.text,lang:'en-US',dictionary:lib.customDictionary);
+    final enIssue=nativeSuggestions.where((i)=>i['start']==8 &&
+      (i['suggestions'] as List? ?? []).isNotEmpty).firstOrNull;
+    if (enIssue != null) {
+      final enReplacement=(enIssue['suggestions'] as List).first as String;
+      spellCtrl.setSpellingIssues(spellCtrl.text,nativeSuggestions);
+      await uiController.pump();
+      final field=find.byWidgetPredicate((w)=>w is TextField&&w.controller==spellCtrl);
+      final render=uiController.state<EditableTextState>(find.descendant(of:field,
+        matching:find.byType(EditableText))).renderEditable;
+      final box=render.getBoxesForSelection(const TextSelection(baseOffset:8,extentOffset:15)).first;
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse,buttons:kSecondaryMouseButton);
+      await mouse.down(render.localToGlobal(box.toRect().center));
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds: 180));
+      final menu=uiController.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar));
+      final item=menu.buttonItems!.where((i)=>i.label==enReplacement).firstOrNull;
+      check(item!=null,'Actual Windows English COM suggestion appears on secondary click');
+      item?.onPressed?.call();
+      await uiController.pump(const Duration(milliseconds: 160));
+      check(spellCtrl.text=='speling $enReplacement превет ашибка' &&
+        spellCtrl.marks.any((m)=>m['s']=='bold'&&m['a']==8&&m['b']==8+enReplacement.length),
+        'Windows secondary click replaces only its checked occurrence and preserves formatting');
+      spellEditor.undo();
+      await uiController.pump(const Duration(milliseconds: 160));
+      check(spellFixture.blocks.single['text']=='speling speling превет ашибка',
+        'One undo restores native spelling correction');
+    } else {
+      stdout.writeln('Native spelling menu EN: no OS suggestions returned for fixture; Flutter gesture regression covers the menu.');
+    }
+    final ruIssue=nativeSuggestions.where((i)=>(i['word'] as String? ?? '').contains(RegExp(r'[А-Яа-яЁё]')) &&
+      (i['suggestions'] as List? ?? []).isNotEmpty).firstOrNull;
+    if (ruIssue != null) {
+      final current=spellEditor.controller(spellFixture.blocks.single);
+      current.setSpellingIssues(current.text,nativeSuggestions);
+      await uiController.pump();
+      final start=(ruIssue['start'] as num).toInt();
+      final end=start+(ruIssue['length'] as num).toInt();
+      final replacement=(ruIssue['suggestions'] as List).first as String;
+      final render=uiController.state<EditableTextState>(find.descendant(of:
+        find.byWidgetPredicate((w)=>w is TextField&&w.controller==current),
+        matching:find.byType(EditableText))).renderEditable;
+      final box=render.getBoxesForSelection(TextSelection(baseOffset:start,extentOffset:end)).first;
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse,buttons:kSecondaryMouseButton);
+      await mouse.down(render.localToGlobal(box.toRect().center));
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds:180));
+      final menu=uiController.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar));
+      final item=menu.buttonItems!.where((i)=>i.label==replacement).firstOrNull;
+      check(item!=null,'Actual Windows Russian COM suggestion appears on secondary click');
+      final old=current.text;
+      item?.onPressed?.call();
+      await uiController.pump(const Duration(milliseconds:160));
+      check(current.text==old.replaceRange(start,end,replacement),
+        'Actual Windows Russian correction replaces only selected occurrence');
+    } else {
+      stdout.writeln('Native spelling menu RU: no OS suggestions returned for fixture; Flutter gesture regression covers Russian menu.');
+    }
     check(errors.isEmpty, 'No Flutter rendering or layout exceptions');
   } catch (e, stack) {
     failures.add('$e\n$stack');

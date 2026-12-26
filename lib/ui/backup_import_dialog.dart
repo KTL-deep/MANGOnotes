@@ -1,3 +1,4 @@
+import 'theme.dart';
 import 'package:flutter/material.dart';
 
 import '../data/notes_backup.dart';
@@ -41,6 +42,9 @@ class _BackupImportDialogState extends State<_BackupImportDialog> {
       BackupRelation.newer => t('Newer than local', 'Новее текущей'),
     };
     return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       title: Text(t('Preview backup', 'Содержимое резервной копии')),
       content: SizedBox(
         width: 520,
@@ -60,7 +64,7 @@ class _BackupImportDialogState extends State<_BackupImportDialog> {
                 ),
                 key: const ValueKey('backup-summary'),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: PanelSpacing.item),
               Text(
                 t(
                   'New notes are added. To restore a different revision of an existing '
@@ -70,7 +74,7 @@ class _BackupImportDialogState extends State<_BackupImportDialog> {
                 ),
               ),
               if (entries.any((entry) => entry.title == null)) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: PanelSpacing.tight),
                 Text(
                   t(
                     'Protected notes cannot be copied and open only in the original '
@@ -81,7 +85,7 @@ class _BackupImportDialogState extends State<_BackupImportDialog> {
                 ),
               ],
               if (entries.isNotEmpty) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: PanelSpacing.item),
                 SizedBox(
                   height: (MediaQuery.sizeOf(context).height * .38)
                       .clamp(110, 340)

@@ -15,10 +15,8 @@ Future<({String name, bool makeSmart})?> showMobileNewFolderSheet({
   return AppMotion.showStackedSheet<({String name, bool makeSmart})>(
     context: context,
     maxHeightFactor: 0.72,
-    builder: (ctx) => _MobileNewFolderSheetBody(
-      lib: lib,
-      allowSmart: allowSmart,
-    ),
+    builder: (ctx) =>
+        _MobileNewFolderSheetBody(lib: lib, allowSmart: allowSmart),
   );
 }
 
@@ -119,7 +117,7 @@ class _MobileNewFolderSheetBodyState extends State<_MobileNewFolderSheetBody> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: PanelSpacing.section),
           Container(
             decoration: BoxDecoration(
               color: cs.surface,
@@ -177,13 +175,13 @@ class _MobileNewFolderSheetBodyState extends State<_MobileNewFolderSheetBody> {
             ),
           ),
           if (widget.allowSmart) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: PanelSpacing.section),
             AnimatedPressScale(
               haptic: true,
-              onTap: () => Navigator.pop(
-                context,
-                (name: _ctrl.text.trim(), makeSmart: true),
-              ),
+              onTap: () => Navigator.pop(context, (
+                name: _ctrl.text.trim(),
+                makeSmart: true,
+              )),
               child: Container(
                 key: const ValueKey('new-folder-make-smart'),
                 decoration: BoxDecoration(

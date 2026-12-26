@@ -119,16 +119,20 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
     final cs = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final q = _noteSearchCtrl.text.trim().toLowerCase();
-    final existingNotes = lib.notes
-        .where((n) => !n.purged && n.deleted == null && !n.locked)
-        .where(
-          (n) =>
-              q.isEmpty ||
-              n.effectiveTitle.toLowerCase().contains(q) ||
-              n.plain.toLowerCase().contains(q),
-        )
-        .toList()
-      ..sort((a, b) => (b.openedAt ?? b.updated).compareTo(a.openedAt ?? a.updated));
+    final existingNotes =
+        lib.notes
+            .where((n) => !n.purged && n.deleted == null && !n.locked)
+            .where(
+              (n) =>
+                  q.isEmpty ||
+                  n.effectiveTitle.toLowerCase().contains(q) ||
+                  n.plain.toLowerCase().contains(q),
+            )
+            .toList()
+          ..sort(
+            (a, b) =>
+                (b.openedAt ?? b.updated).compareTo(a.openedAt ?? a.updated),
+          );
 
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
@@ -146,7 +150,7 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: PanelSpacing.section),
           Row(
             children: [
               Icon(AppIcons.link, size: 20, color: cs.primary),
@@ -172,7 +176,7 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
             ],
           ),
           if (_extractedUrl.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
@@ -187,7 +191,7 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: PanelSpacing.field),
           TextField(
             key: const ValueKey('share-title-input'),
             controller: _titleCtrl,
@@ -195,16 +199,19 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
               labelText: lib.t('Title (Auto Link Title)', 'Заголовок'),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: PanelSpacing.field),
           TextField(
             key: const ValueKey('share-desc-input'),
             controller: _descCtrl,
             maxLines: 2,
             decoration: InputDecoration(
-              labelText: lib.t('Description (optional)', 'Описание (необязательно)'),
+              labelText: lib.t(
+                'Description (optional)',
+                'Описание (необязательно)',
+              ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: PanelSpacing.section),
           if (!_pickingExisting) ...[
             FilledButton.icon(
               key: const ValueKey('share-create-new'),
@@ -218,11 +225,9 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
                 ),
               ),
               icon: const Icon(AppIcons.compose, size: 19),
-              label: Text(
-                lib.t('Create new note', 'Создать новую заметку'),
-              ),
+              label: Text(lib.t('Create new note', 'Создать новую заметку')),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
             OutlinedButton.icon(
               key: const ValueKey('share-insert-existing'),
               onPressed: existingNotes.isEmpty
@@ -256,7 +261,7 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 240),
               child: ListView.builder(

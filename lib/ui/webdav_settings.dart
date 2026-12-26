@@ -1,3 +1,4 @@
+import 'theme.dart';
 import 'package:flutter/material.dart';
 
 import '../library.dart';
@@ -35,8 +36,10 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       Library.normalizeWebDavEndpoint(_url.text, _user.text);
   bool get _v2 => Library.isIncrementalWebDavEndpoint(_resolved);
   bool get _newConnection => _lib.webDavUrl.isEmpty;
-  bool get _changesEndpoint => !_newConnection &&
-      _resolved != Library.normalizeWebDavEndpoint(_lib.webDavUrl, _lib.webDavUser);
+  bool get _changesEndpoint =>
+      !_newConnection &&
+      _resolved !=
+          Library.normalizeWebDavEndpoint(_lib.webDavUrl, _lib.webDavUser);
   bool get _hasDraft =>
       _resolved.isNotEmpty &&
       _user.text.trim().isNotEmpty &&
@@ -81,16 +84,20 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       // Only a local settings write. No auth, connection check or note sync.
       await lib.saveWebDavConfig(syncOnStartup: startup, syncOnEdit: onEdit);
     } catch (_) {
-      if (mounted) setState(() => _error = lib.t(
-        'Could not save this sync preference on this device. Try again.',
-        'Не удалось сохранить настройку синхронизации на устройстве. Попробуйте ещё раз.',
-      ));
+      if (mounted)
+        setState(
+          () => _error = lib.t(
+            'Could not save this sync preference on this device. Try again.',
+            'Не удалось сохранить настройку синхронизации на устройстве. Попробуйте ещё раз.',
+          ),
+        );
     } finally {
-      if (mounted) setState(() {
-        _busy = false;
-        _savingStartup = null;
-        _savingOnEdit = null;
-      });
+      if (mounted)
+        setState(() {
+          _busy = false;
+          _savingStartup = null;
+          _savingOnEdit = null;
+        });
     }
   }
 
@@ -296,7 +303,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       final checked = _checked;
       // Outlined inputs float their labels over their top borders. Keep
       // clearance above each field, including at larger accessibility sizes.
-      final fieldGap = 8.0 + MediaQuery.textScalerOf(context).scale(8.0);
+      final fieldGap = PanelSpacing.floatingFieldGap(context);
       final canConnect =
           enabled &&
           _hasDraft &&
@@ -308,7 +315,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             _lib.t('Nextcloud / WebDAV', 'Nextcloud / WebDAV'),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: PanelSpacing.item),
           Text(_localStatus(), key: const ValueKey('webdav-local-status')),
           if (_lib.hasWebDavConfig) ...[
             Text(
@@ -396,14 +403,24 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                   ),
                 ),
               ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
           ],
-          Text(_matchesSaved
-              ? _lib.t('Automatic sync preferences are saved here, without syncing.',
-                  'Настройки автосинхронизации сохраняются сразу, без запуска обмена.')
-              : _lib.t('Automatic sync preferences apply only after connecting this draft.',
-                  'Настройки автосинхронизации для черновика применятся только после подключения.')),
+          Text(
+            _matchesSaved
+                ? _lib.t(
+                    'Automatic sync preferences are saved here, without syncing.',
+                    'Настройки автосинхронизации сохраняются сразу, без запуска обмена.',
+                  )
+                : _lib.t(
+                    'Automatic sync preferences apply only after connecting this draft.',
+                    'Настройки автосинхронизации для черновика применятся только после подключения.',
+                  ),
+          ),
           SwitchListTile(
+            minTileHeight: PanelSpacing.target(context),
+            visualDensity: PanelSpacing.touch(context)
+                ? VisualDensity.standard
+                : VisualDensity.compact,
             key: const ValueKey('webdav-sync-startup'),
             contentPadding: EdgeInsets.zero,
             dense: true,
@@ -416,6 +433,10 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 : null,
           ),
           SwitchListTile(
+            minTileHeight: PanelSpacing.target(context),
+            visualDensity: PanelSpacing.touch(context)
+                ? VisualDensity.standard
+                : VisualDensity.compact,
             key: const ValueKey('webdav-sync-edit'),
             contentPadding: EdgeInsets.zero,
             dense: true,
@@ -431,8 +452,8 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 : null,
           ),
           Wrap(
-            spacing: 10,
-            runSpacing: 6,
+            spacing: PanelSpacing.field,
+            runSpacing: PanelSpacing.item,
             children: [
               OutlinedButton(
                 key: const ValueKey('webdav-test-btn'),
@@ -461,7 +482,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: PanelSpacing.item),
           if (_busy) const LinearProgressIndicator(),
           if (_error != null)
             Text(
