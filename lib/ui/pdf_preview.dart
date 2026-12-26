@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../platform.dart';
+import '../data/search_query.dart';
+import 'search_highlight.dart';
 
 enum PdfDisplaySize { compact, medium, large }
 
@@ -14,8 +16,10 @@ class PdfAttachmentPreview extends StatefulWidget {
     required this.name,
     required this.loadData,
     required this.translate,
+    this.globalSearch,
   });
   final String name;
+  final SearchQuery? globalSearch;
   final Future<String> Function() loadData;
   final String Function(String, String) translate;
 
@@ -39,7 +43,7 @@ class _PdfAttachmentPreviewState extends State<PdfAttachmentPreview> {
           ListTile(
             dense: true,
             leading: const Icon(Icons.picture_as_pdf_outlined),
-            title: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: searchHighlightedText(context, widget.name, widget.globalSearch, maxLines: 1, overflow: TextOverflow.ellipsis),
             onTap: () async {
               final source = _load();
               await Navigator.of(context).push(MaterialPageRoute<void>(

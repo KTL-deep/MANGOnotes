@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import '../data/tag_tone.dart';
+import '../data/search_query.dart';
+import 'search_highlight.dart';
 import '../library.dart';
 
 /// A null override uses a stable, automatically assigned tone.
@@ -68,6 +70,7 @@ class TagPill extends StatelessWidget {
   final void Function(TapDownDetails details)? onSecondaryTapDown;
   final void Function(LongPressStartDetails details)? onLongPressStart;
   final double fontSize;
+  final SearchQuery? searchQuery;
 
   const TagPill({
     super.key,
@@ -80,6 +83,7 @@ class TagPill extends StatelessWidget {
     this.onSecondaryTapDown,
     this.onLongPressStart,
     this.fontSize = 13,
+    this.searchQuery,
   });
 
   @override
@@ -121,8 +125,8 @@ class TagPill extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Flexible(
-            child: Text(
-              labelText,
+            child: searchHighlightedText(context,
+              labelText, searchQuery,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

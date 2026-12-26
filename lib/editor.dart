@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'editor/note_find.dart';
+import 'data/search_query.dart';
+import 'ui/search_highlight.dart';
 import 'editor/note_find_bar.dart';
 import 'editor/focus_toolbar.dart';
 import 'editor/file_drop_target.dart';
@@ -37,7 +39,7 @@ import 'ui/theme.dart';
 
 /// A native editable text field with persisted formatting ranges,
 /// multi-color highlights, fonts/sizes/colors, rich paste, and spellcheck underlines.
-class MarkController extends TextEditingController {
+class MarkController extends SearchHighlightController {
   List<Map<String, dynamic>> marks;
   String previous;
   final pendingStyles = <String>{};
@@ -547,7 +549,10 @@ class MarkController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    final cuts = <int>{0, text.length};
+    final searchHits = searchQuery?.ranges(text) ?? const <SearchRange>[];
+    final cuts = <int>{0, text.length,
+      for (final hit in searchHits) ...[hit.start, hit.end],
+    };
     final highlight = _documentHighlight;
     if (highlight != null) {
       cuts
@@ -593,6 +598,8 @@ class MarkController extends TextEditingController {
                           highlight.range.start <= sorted[i] &&
                           sorted[i] < highlight.range.end
                       ? TextStyle(backgroundColor: highlight.color)
+                      : searchHits.any((m) => m.start <= sorted[i] && sorted[i] < m.end)
+                      ? searchHighlightStyle(context)
                       : findHighlights.any(
                           (m) => m.start <= sorted[i] && sorted[i] < m.end,
                         )
@@ -727,6 +734,7 @@ class NoteEditor extends StatefulWidget {
 
   /// The desktop inspector may host tag controls outside the document.
   final bool showInlineTags;
+  final String globalSearchQuery;
   const NoteEditor({
     super.key,
     required this.note,
@@ -737,6 +745,7 @@ class NoteEditor extends StatefulWidget {
     this.canReceiveFileDrop,
     this.highlightSectionBlockId,
     this.showInlineTags = true,
+    this.globalSearchQuery = '',
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -745,6 +754,8 @@ class NoteEditor extends StatefulWidget {
 typedef _ListPoint = ({String id, int offset});
 
 class NoteEditorState extends State<NoteEditor> {
+  SearchQuery? get _globalSearch => !note.locked && !note.purged && note.deleted == null &&
+      widget.globalSearchQuery.trim().isNotEmpty ? SearchQuery(widget.globalSearchQuery) : null;
   bool _findOpen = false;
   String _findQuery = '';
   int _findIndex = 0;
@@ -901,7 +912,8 @@ class NoteEditorState extends State<NoteEditor> {
     restoreSnapshot(_history.last);
   }
 
-  late TextEditingController title, tags;
+  late SearchHighlightController title;
+  late TextEditingController tags;
   final TextEditingController _tagInput = TextEditingController();
   late final FocusNode titleFocus;
   final GlobalKey _titleKey = GlobalKey();
@@ -1037,7 +1049,7 @@ class NoteEditorState extends State<NoteEditor> {
       },
     );
     LinkUtils.syncNoteLinkTitles(note, lib.notes);
-    title = TextEditingController(text: note.title);
+    title = SearchHighlightController(text: note.title);
     tags = TextEditingController(text: note.tags);
     _history.add(document());
     if (widget.highlightSectionBlockId != null) {
@@ -6121,6 +6133,7 @@ class NoteEditorState extends State<NoteEditor> {
           ]
         : const [];
     _scheduleOutlineUpdate();
+    title.searchQuery = _globalSearch;
     final hits = _findHits;
     _renderFindHits = {};
     for (final hit in hits) {
@@ -6129,7 +6142,7 @@ class NoteEditorState extends State<NoteEditor> {
     final findIndex = hits.isEmpty ? 0 : _findIndex.clamp(0, hits.length - 1);
     final findHit = hits.isEmpty ? null : hits[findIndex];
     // Searching can reveal a hidden match without changing stored fold state.
-    final hiddenIds = hits.isEmpty ? sections.hiddenIds : const <String>{};
+    final hiddenIds = hits.isEmpty && _globalSearch == null ? sections.hiddenIds : const <String>{};
     final editor = CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
       child: LayoutBuilder(
@@ -6782,6 +6795,7 @@ class NoteEditorState extends State<NoteEditor> {
                 TagPill(
                   key: ValueKey('editor-tag-$tag'),
                   tag: tag,
+                  searchQuery: _globalSearch,
                   onRemove: () => _removeTag(tag),
                   onSecondaryTapDown: (d) =>
                       _showEditorTagMenu(tag, d.globalPosition),
@@ -6898,6 +6912,7 @@ class NoteEditorState extends State<NoteEditor> {
       case 'text':
       case 'check':
         final c = controller(b);
+        c.searchQuery = _globalSearch;
         final blockIndex = note.blocks.indexOf(b);
         final backlink = _backlinkHighlight;
         final highlightedLink = backlink != null && _outlineAvailable &&
@@ -7379,7 +7394,13 @@ class NoteEditorState extends State<NoteEditor> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: cs.primary, width: 2),
             ) : null,
-            child: _buildLinkPreviewCard(b, cs),
+            child: _globalSearch?.ranges((b['url'] ?? '').toString()).isNotEmpty != true
+                ? _buildLinkPreviewCard(b, cs)
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    _buildLinkPreviewCard(b, cs),
+                    searchHighlightedText(context, (b['url'] ?? '').toString(), _globalSearch,
+                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  ]),
           ),
         );
       case 'table':
@@ -7387,6 +7408,7 @@ class NoteEditorState extends State<NoteEditor> {
         final hits = _renderFindHits[index] ?? const <NoteFindHit>[];
         return TableBlockWidget(
           key: _findTableKeys.putIfAbsent(b['id'] as String, () => GlobalKey<TableBlockWidgetState>()),
+          globalSearch: _globalSearch,
           findCells: {
             for (final m in hits)
               if (m.block == index && m.row != null) (m.row!, m.col!),
@@ -7462,7 +7484,7 @@ class NoteEditorState extends State<NoteEditor> {
 
           final fullWidthImage =
               Platform.isAndroid || MediaQuery.sizeOf(context).width < 600;
-          return Align(
+          final preview = Align(
             alignment: Alignment.centerLeft,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(14),
@@ -7605,6 +7627,12 @@ class NoteEditorState extends State<NoteEditor> {
               ),
             ),
           );
+          if (_globalSearch?.ranges(name).isNotEmpty != true) return preview;
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            searchHighlightedText(context, name, _globalSearch,
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            preview,
+          ]);
         }
         if (!note.locked &&
             !note.purged &&
@@ -7613,6 +7641,7 @@ class NoteEditorState extends State<NoteEditor> {
           return PdfAttachmentPreview(
             key: ValueKey((note.id, b['id'], cacheHint)),
             name: name,
+            globalSearch: _globalSearch,
             translate: lib.t,
             loadData: () async {
               if (rawData.isNotEmpty) return rawData;
@@ -7636,7 +7665,7 @@ class NoteEditorState extends State<NoteEditor> {
                   : Icons.insert_drive_file_outlined,
               color: cs.primary,
             ),
-            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: searchHighlightedText(context, name, _globalSearch, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
               '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
               style: const TextStyle(fontSize: 11),
@@ -7920,8 +7949,8 @@ class NoteEditorState extends State<NoteEditor> {
                   ),
                   const SizedBox(width: 7),
                   Flexible(
-                    child: Text(
-                      cardTitle,
+                    child: searchHighlightedText(context,
+                      cardTitle, cardTitle == b['title'] ? _globalSearch : null,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -8025,8 +8054,8 @@ class NoteEditorState extends State<NoteEditor> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      cardTitle,
+                    searchHighlightedText(context,
+                      cardTitle, cardTitle == b['title'] ? _globalSearch : null,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

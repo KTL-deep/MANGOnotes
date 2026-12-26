@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
 import 'data/image_cache.dart';
+import 'data/search_query.dart';
+import 'ui/search_highlight.dart';
 import 'data/note_collaboration.dart';
 import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
@@ -361,6 +363,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         key: const ValueKey('focus-inspector'),
         note: n,
         lib: lib,
+        globalSearch: !_canInspect(n) || query.trim().isEmpty ? null : SearchQuery(query),
         close: close,
         activeBlockId: identical(section?.$1, n) ? section?.$2 : null,
         jump: (blockId) {
@@ -4683,7 +4686,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final rowBackground = groupBackground ?? (phone ? cs.surface : cs.surfaceContainerLow);
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
-    final preview = n.locked ? '' : n.cardPreview;
+    final resultQuery = n.locked || n.deleted != null || n.purged
+        ? null : SearchQuery(query);
+    final preview = n.locked ? '' : (resultQuery?.snippet(
+        displayTitle, n.cardPreview, () => n.previewText) ?? n.cardPreview);
     final isMultiSelected = selectedIds.contains(n.id);
     final image = n.listImage;
     ImageProvider? thumbnail;
@@ -4769,7 +4775,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               const SizedBox(width: 4),
                             ],
                           Expanded(
-                            child: Text(
+                            child: searchHighlightedText(context,
                               n.locked
                                   ? lib.t(
                                       'Protected note',
@@ -4778,6 +4784,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   : displayTitle.isEmpty
                                   ? lib.t('New Note', 'Новая заметка')
                                   : displayTitle,
+                              displayTitle.isEmpty ? null : resultQuery,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -4789,12 +4796,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ],
                       ),
                        SizedBox(height: gap),
-                      Text(
+                      searchHighlightedText(context,
                         n.locked
                             ? lib.t('Locked', 'Заблокировано')
                             : preview.isEmpty
                             ? lib.t('No additional text', 'Нет дополнительного текста')
                             : preview,
+                        preview.isEmpty ? null : resultQuery,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -5231,6 +5239,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     onNavigateToNote: (id, {sectionBlockId}) =>
                         navigateToNote(id, sectionBlockId: sectionBlockId),
                     highlightSectionBlockId: _highlightSectionId,
+                    globalSearchQuery: !n.locked && n.deleted == null && !n.purged &&
+                        query.trim().isNotEmpty && SearchQuery(query).matches(n.plain)
+                        ? query : '',
                   ),
                 ),
         ),

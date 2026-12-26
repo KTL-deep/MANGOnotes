@@ -6,6 +6,7 @@ import 'data/attachment_store.dart';
 import 'data/accent_color.dart';
 import 'data/migrations.dart';
 import 'data/note_search_index.dart';
+import 'data/search_query.dart';
 import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
@@ -2130,8 +2131,8 @@ class Library extends ChangeNotifier {
               .where((t) => t.isNotEmpty)
               .toSet();
     final matchAllTags = (tagMatch ?? tagMatchMode) != 'any';
-    final q = query.toLowerCase().trim();
-    final words = q.isEmpty ? const <String>[] : q.split(RegExp(r'\s+'));
+    final q = SearchQuery(query);
+    final words = q.words;
     final canSkip = words.isEmpty ? null : _noteSearchIndex.lookup(
       notes, words, notifyListeners,
     );
@@ -2179,13 +2180,8 @@ class Library extends ChangeNotifier {
       return inView &&
           (q.isEmpty ||
               (!n.locked && !(canSkip?.call(n) ?? false) &&
-                  _containsSearchWords(n, words)));
+                  q.matches(n.plain)));
     });
-  }
-
-  bool _containsSearchWords(Note note, List<String> words) {
-    final plain = note.plain.toLowerCase();
-    return words.every(plain.contains);
   }
 
   Map<String, dynamic> bundle({bool includeProtected = false}) => {

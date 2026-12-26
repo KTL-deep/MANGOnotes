@@ -2,6 +2,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../library.dart';
+import '../data/search_query.dart';
+import '../ui/search_highlight.dart';
 import '../platform.dart';
 import 'list_table_utils.dart';
 
@@ -15,6 +17,7 @@ class TableBlockWidget extends StatefulWidget {
   final VoidCallback onChanged;
   final VoidCallback onConvertToText;
   final Set<(int, int)> findCells;
+  final SearchQuery? globalSearch;
 
   const TableBlockWidget({
     super.key,
@@ -24,6 +27,7 @@ class TableBlockWidget extends StatefulWidget {
     required this.onChanged,
     required this.onConvertToText,
     this.findCells = const {},
+    this.globalSearch,
   });
 
   @override
@@ -37,7 +41,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
   int endCol = 0;
   int _structureVersion = 0;
 
-  final Map<String, TextEditingController> _controllers = {};
+  final Map<String, SearchHighlightController> _controllers = {};
   final Map<String, FocusNode> _focuses = {};
 
   Library get lib => widget.lib;
@@ -67,7 +71,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     endCol = endCol.clamp(0, colCount - 1);
   }
 
-  TextEditingController _ctrlFor(int r, int c) {
+  SearchHighlightController _ctrlFor(int r, int c) {
     final k = '$r:$c';
     final text = (rawCells[r] as List)[c]?.toString() ?? '';
     final existing = _controllers[k];
@@ -80,7 +84,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       }
       return existing;
     }
-    final ctrl = TextEditingController(text: text);
+    final ctrl = SearchHighlightController(text: text);
     _controllers[k] = ctrl;
     return ctrl;
   }
@@ -938,7 +942,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       'right' => TextAlign.right,
       _ => TextAlign.start,
     };
-    final ctrl = _ctrlFor(r, c);
+    final ctrl = _ctrlFor(r, c)..searchQuery = widget.globalSearch;
     return GestureDetector(
       key: widget.findCells.contains((r, c))
           ? _findCellKeys.putIfAbsent((r, c), () => GlobalKey())
