@@ -2748,9 +2748,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   final searchFocus = FocusNode();
-  ButtonStyle _sidebarIconStyle(bool phone) => IconButton.styleFrom(
-    fixedSize: Size.square(phone ? 44 : 32),
-    minimumSize: Size.square(phone ? 44 : 32),
+  ButtonStyle _sidebarIconStyle(bool phone, {double phoneSize = 44}) => IconButton.styleFrom(
+    fixedSize: Size.square(phone ? phoneSize : 32),
+    minimumSize: Size.square(phone ? phoneSize : 32),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
   );
@@ -2769,7 +2769,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             key: const ValueKey('tag-colors'),
             tooltip: lib.t('Tag colors', 'Цвета тегов'),
             onPressed: _chooseTagColor,
-            style: _sidebarIconStyle(phone).copyWith(
+            style: _sidebarIconStyle(phone, phoneSize: 48).copyWith(
               foregroundColor: WidgetStatePropertyAll(cs.onSurfaceVariant),
             ),
             icon: const Icon(Icons.palette_outlined, size: 17),
@@ -2806,7 +2806,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               'showGlobalTags',
               (!lib.showGlobalTags).toString(),
             )),
-            style: _sidebarIconStyle(phone),
+            style: _sidebarIconStyle(phone, phoneSize: 48),
             icon: Icon(
               lib.showGlobalTags ? Icons.expand_less_rounded : Icons.expand_more_rounded,
               size: 20,

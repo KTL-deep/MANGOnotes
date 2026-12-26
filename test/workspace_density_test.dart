@@ -447,7 +447,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      for (final dark in [true, false]) {
+      final onlySidebar =
+          Platform.environment['MANGO_CAPTURE_ONLY_SIDEBAR'] == '1';
+      for (final dark in onlySidebar ? <bool>[] : [true, false]) {
         final lib = _Library(dark: dark);
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
         tester.view.physicalSize = const Size(1440, 900);
@@ -467,8 +469,10 @@ void main() {
       await tester.pumpWidget(app.Folio(lib: lib));
       await tester.pumpAndSettle();
       await capture('MANGOnotes-android-sidebar-dark', 2);
-      await tap(tester, key('sidebar-nav-all'));
-      await capture('MANGOnotes-android-groups-dark', 2);
+      if (!onlySidebar) {
+        await tap(tester, key('sidebar-nav-all'));
+        await capture('MANGOnotes-android-groups-dark', 2);
+      }
       await disposeApp(tester);
       lib.dispose();
     },
