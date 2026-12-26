@@ -3131,12 +3131,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           .where((f) => f.id != SystemFolders.notes)
                           .toList();
                       return [
-                        for (int i = 0; i < roots.length; i++) ...[
-                          _folderReorderSlot(null, i, 0),
-                          folderRow(roots[i], 0),
-                        ],
-                        if (roots.isNotEmpty || _draggingFolderId != null)
-                          _folderReorderSlot(null, roots.length, 0),
+                        for (int i = 0; i < roots.length; i++)
+                          folderRow(roots[i], 0,
+                            parentId: null, insertIndex: i,
+                            last: i == roots.length - 1),
                       ];
                     }(),
                   ]),
@@ -3209,64 +3207,149 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Widget _folderReorderSlot(String? parentId, int insertIndex, int depth) {
+  Widget _folderReorderSlot(String? parentId, int insertIndex) {
     final activeDrag = _draggingFolderId != null;
     final cs = Theme.of(context).colorScheme;
-    return DragTarget<_FolderDrag>(
-      key: ValueKey('folder-slot-${parentId ?? 'root'}-$insertIndex'),
-      onWillAcceptWithDetails: (d) {
-        final dragged = lib.folders
-            .where((x) => x.id == d.data.folderId)
-            .firstOrNull;
-        if (dragged == null || dragged.id == 'notes') return false;
-        if (dragged.rule != null && parentId != null) return false;
-        if (parentId != null &&
-            (parentId == dragged.id ||
-                lib.isDescendantFolder(parentId, dragged.id))) {
-          return false;
-        }
-        return true;
-      },
-      onAcceptWithDetails: (d) {
-        final dragged = lib.folders
-            .where((x) => x.id == d.data.folderId)
-            .firstOrNull;
-        if (dragged != null) {
-          AppMotion.hapticSelection();
-          guard(
-            () => lib.moveFolderToPosition(
-              dragged,
-              parentId: parentId,
-              targetIndex: insertIndex,
+    return IgnorePointer(
+      ignoring: !activeDrag,
+      child: DragTarget<_FolderDrag>(
+        hitTestBehavior: HitTestBehavior.opaque,
+        key: ValueKey('folder-slot-${parentId ?? 'root'}-$insertIndex'),
+        onWillAcceptWithDetails: (d) {
+          final dragged = lib.folders
+              .where((x) => x.id == d.data.folderId)
+              .firstOrNull;
+          if (dragged == null || dragged.id == 'notes') return false;
+          if (dragged.rule != null && parentId != null) return false;
+          if (parentId != null &&
+              (parentId == dragged.id ||
+                  lib.isDescendantFolder(parentId, dragged.id))) {
+            return false;
+          }
+          return true;
+        },
+        onAcceptWithDetails: (d) {
+          final dragged = lib.folders
+              .where((x) => x.id == d.data.folderId)
+              .firstOrNull;
+          if (dragged != null) {
+            AppMotion.hapticSelection();
+            guard(
+              () => lib.moveFolderToPosition(
+                dragged,
+                parentId: parentId,
+                targetIndex: insertIndex,
+              ),
+            );
+          }
+        },
+        builder: (context, candidates, _) {
+          final hovering = candidates.isNotEmpty;
+          return SizedBox.expand(
+            child: Align(
+              alignment: Alignment.center,
+              child: hovering
+                  ? Container(
+                      key: const ValueKey('folder-reorder-indicator'),
+                      height: 3.5,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: cs.primary,
+                        borderRadius: AppRadii.brPill,
+                      ),
+                    )
+                  : null,
             ),
           );
-        }
-      },
-      builder: (context, candidates, _) {
-        final hovering = candidates.isNotEmpty;
-        return AnimatedContainer(
-          duration: AppMotion.duration(context, AppMotion.fast),
-          height: activeDrag ? 18 : 0,
-          margin: EdgeInsetsDirectional.only(start: 16.0 + depth.clamp(0, 4) * 10.0, end: 16.0),
-          alignment: Alignment.center,
-          child: hovering
-              ? Container(
-                  height: 3.5,
-                  decoration: BoxDecoration(
-                    color: cs.primary,
-                    borderRadius: AppRadii.brPill,
-                  ),
-                )
-              : null,
-        );
-      },
+        },
+      ),
     );
   }
 
-  Widget folderRow(Folder f, int depth) {
+  Widget folderRow(
+    Folder f,
+    int depth, {
+    required String? parentId,
+    required int insertIndex,
+    required bool last,
+  }) {
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final touchFolders = Platform.isAndroid || phone;
+    final touchFolders = PanelSpacing.touch(context) || phone;
     final children = lib.childFolders(f.id);
+    final cs = Theme.of(context).colorScheme;
+    final isMovable = f.id != 'notes';
+    void dragStarted() => setState(() => _draggingFolderId = f.id);
+    void dragEnded(DraggableDetails _) {
+      if (mounted) setState(() => _draggingFolderId = null);
+    }
+
+    final feedback = Material(
+      elevation: 8,
+      borderRadius: AppRadii.brMd,
+      color: Theme.of(context).colorScheme.surface,
+      surfaceTintColor: Colors.transparent,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: (MediaQuery.sizeOf(context).width - 48).clamp(
+              120.0,
+              320.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                f.rule != null ? AppIcons.smartFolder : AppIcons.folder,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  f.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final handle = touchFolders && isMovable
+        ? Draggable<_FolderDrag>(
+            key: ValueKey('folder-drag-handle-${f.id}'),
+            hitTestBehavior: HitTestBehavior.opaque,
+            data: _FolderDrag(f.id),
+            maxSimultaneousDrags: 1,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            feedback: feedback,
+            onDragStarted: dragStarted,
+            onDragEnd: dragEnded,
+            child: Tooltip(
+              message: lib.t('Drag folder', 'Переместить папку'),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Center(
+                    child: Icon(
+                      Icons.drag_indicator,
+                      size: 18,
+                      color: cs.onSurfaceVariant.withValues(alpha: .75),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null;
+
     Widget row = DragTarget<Object>(
       key: ValueKey('folder-drop-${f.id}'),
       onWillAcceptWithDetails: (d) {
@@ -3277,7 +3360,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               .where((x) => x.id == (d.data as _FolderDrag).folderId)
               .firstOrNull;
           if (dragged == null || dragged.rule != null) return false;
-          return dragged.id != f.id && !lib.isDescendantFolder(f.id, dragged.id);
+          return dragged.id != f.id &&
+              !lib.isDescendantFolder(f.id, dragged.id);
         }
         return false;
       },
@@ -3298,89 +3382,95 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           }
         }
       },
-      builder: (context, candidates, rejected) => Container(
-        decoration: candidates.isNotEmpty
-            ? BoxDecoration(
-                color: Theme.of(context).colorScheme.primary.withValues(alpha: .18),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.primary.withValues(alpha: .65),
-                  width: 1.2,
-                ),
-              )
-            : null,
-        child: nav(
+      builder: (context, candidates, rejected) {
+        final hovering = candidates.isNotEmpty;
+        Widget body = nav(
           f.id,
-          f.rule != null
-              ? Icons.auto_awesome_outlined
-              : Icons.folder_outlined,
+          f.rule != null ? Icons.auto_awesome_outlined : Icons.folder_outlined,
           f.id == 'notes' ? lib.t('Notes', 'Заметки') : f.name,
           depth: depth,
           folder: f,
           hasChildren: children.isNotEmpty,
-        ),
-      ),
+        );
+        if (touchFolders && isMovable) {
+          body = FolderHoldMenu(
+            key: ValueKey('folder-hold-${f.id}'),
+            onHold: () {
+              if (mounted && !f.removed && lib.folders.contains(f)) {
+                _showFolderBottomSheet(f);
+              }
+            },
+            child: body,
+          );
+        }
+        // Paint the nesting highlight without adding border padding; every
+        // folder row keeps the same bounds even while a target is highlighted.
+        return Container(
+          decoration: hovering
+              ? BoxDecoration(
+                  color: cs.primary.withValues(alpha: .18),
+                  borderRadius: BorderRadius.circular(8),
+                )
+              : null,
+          foregroundDecoration: hovering
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: cs.primary.withValues(alpha: .65),
+                    width: 1.2,
+                  ),
+                )
+              : null,
+          child: handle == null
+              ? body
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Opacity(
+                        opacity: _draggingFolderId == f.id ? .45 : 1,
+                        child: body,
+                      ),
+                    ),
+                    handle,
+                  ],
+                ),
+        );
+      },
     );
-    if (f.id != 'notes') {
-      final feedback = Material(
-        elevation: 8,
-        borderRadius: AppRadii.brMd,
-        color: Theme.of(context).colorScheme.surface,
-        surfaceTintColor: Colors.transparent,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: (MediaQuery.sizeOf(context).width - 48).clamp(120.0, 320.0)),
-            child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                f.rule != null ? AppIcons.smartFolder : AppIcons.folder,
-                size: 18,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Flexible(child: Text(
-                f.name, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              )),
-            ],
-          ),
-          ),
-        ),
+    if (!touchFolders && isMovable) {
+      row = Draggable<_FolderDrag>(
+        data: _FolderDrag(f.id),
+        maxSimultaneousDrags: 1,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: feedback,
+        childWhenDragging: Opacity(opacity: .45, child: row),
+        onDragStarted: dragStarted,
+        onDragEnd: dragEnded,
+        child: row,
       );
-      if (touchFolders) {
-        row = HoldMoveDraggable<_FolderDrag>(
-          key: ValueKey('folder-hold-${f.id}'),
-          data: _FolderDrag(f.id),
-          feedback: feedback,
-          childWhenDragging: Opacity(opacity: .4, child: row),
-          onHold: () {
-            if (mounted && !f.removed && lib.folders.contains(f)) {
-              _showFolderBottomSheet(f);
-            }
-          },
-          onDragStarted: () => setState(() => _draggingFolderId = f.id),
-          onDragEnd: (_) {
-            if (mounted) setState(() => _draggingFolderId = null);
-          },
-          child: row,
-        );
-      } else {
-        row = Draggable<_FolderDrag>(
-          data: _FolderDrag(f.id),
-          maxSimultaneousDrags: 1,
-          dragAnchorStrategy: pointerDragAnchorStrategy,
-          feedback: feedback,
-          childWhenDragging: Opacity(opacity: .45, child: row),
-          onDragStarted: () => setState(() => _draggingFolderId = f.id),
-          onDragEnd: (_) {
-            if (mounted) setState(() => _draggingFolderId = null);
-          },
-          child: row,
-        );
-      }
     }
+    // Invisible hit zones lie on top of existing row edges: no new vertical
+    // space, no animated gaps, and the row's center remains a nesting target.
+    row = Stack(
+      children: [
+        row,
+        PositionedDirectional(
+          start: 16.0 + depth.clamp(0, 4) * 10.0,
+          end: 16,
+          top: 0,
+          height: 10,
+          child: _folderReorderSlot(parentId, insertIndex),
+        ),
+        if (last)
+          PositionedDirectional(
+            start: 16.0 + depth.clamp(0, 4) * 10.0,
+            end: 16,
+            bottom: 0,
+            height: 10,
+            child: _folderReorderSlot(parentId, insertIndex + 1),
+          ),
+      ],
+    );
     return Column(
       children: [
         row,
@@ -3392,11 +3482,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (int i = 0; i < children.length; i++) ...[
-                      _folderReorderSlot(f.id, i, depth + 1),
-                      folderRow(children[i], depth + 1),
-                    ],
-                    _folderReorderSlot(f.id, children.length, depth + 1),
+                    for (int i = 0; i < children.length; i++)
+                      folderRow(
+                        children[i],
+                        depth + 1,
+                        parentId: f.id,
+                        insertIndex: i,
+                        last: i == children.length - 1,
+                      ),
                   ],
                 )
               : const SizedBox.shrink(),
@@ -3404,7 +3497,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
     );
   }
-
   Widget nav(
     String id,
     IconData icon,
@@ -3416,7 +3508,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final hideFolderDots = Platform.isAndroid || phone;
+    final hideFolderDots = PanelSpacing.touch(context) || phone;
     final active = view == id;
     final count = lib.countForView(id);
     return Padding(
