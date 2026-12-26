@@ -1776,6 +1776,23 @@ void main(List<String> args) async {
     );
     accentCheck.dispose();
     await screenshot('$path/../accent-cobalt.png');
+    await lib.setCustomAccent(' 0033ff ');
+    final customAccentRead = Library();
+    await customAccentRead.open(directory: path);
+    check(
+      customAccentRead.accent == '#0033FF' && customAccentRead.customAccentHex == '#0033FF' &&
+          FolioTheme.resolveAccent(customAccentRead.accent).seed == const Color(0xff0033ff),
+      'User HEX accent persists and resolves on a fresh native library',
+    );
+    customAccentRead.dispose();
+    await lib.preference('accent', 'blue');
+    final presetAccentRead = Library();
+    await presetAccentRead.open(directory: path);
+    check(
+      presetAccentRead.accent == 'blue' && presetAccentRead.customAccentHex == '#0033FF',
+      'Returning to a preset retains the last custom HEX across native restart',
+    );
+    presetAccentRead.dispose();
     await lib.preference('accent', 'amber');
     await uiController.pump(const Duration(milliseconds: 120));
     await uiController.pump(const Duration(milliseconds: 300));
