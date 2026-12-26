@@ -1068,12 +1068,19 @@ class Library extends ChangeNotifier {
 
   Note? widgetNote(String id) {
     final note = notes.where((n) => n.id == id).firstOrNull;
-    if (_widgetInvalidating.contains(id) || note == null || !_isLinkable(note) || note.cipher.isNotEmpty)
+    if (_widgetInvalidating.contains(id) ||
+        note == null || !_isLinkable(note) || note.cipher.isNotEmpty) {
       return null;
-    final folder = note.folder;
-    if (!SystemFolders.writableSystemFolders.contains(folder) &&
-        !folders.any((f) => f.id == folder && !f.removed && f.rule == null)) {
-      return null;
+    }
+    String? folder = note.folder;
+    final visited = <String>{};
+    while (folder != null && !SystemFolders.writableSystemFolders.contains(folder)) {
+      if (!visited.add(folder)) return null;
+      final current = folders.where(
+        (f) => f.id == folder && !f.removed && f.rule == null,
+      ).firstOrNull;
+      if (current == null) return null;
+      folder = current.parent;
     }
     return note;
   }
@@ -1087,7 +1094,9 @@ class Library extends ChangeNotifier {
     void Function(Map<String, dynamic> block, bool value)? editorToggle,
   }) {
     final note = widgetNote(noteId);
-    if (note == null || blockId.isEmpty || saveFailed || _applyingRemoteMerge) return false;
+    if (note == null || blockId.isEmpty || saveFailed || _applyingRemoteMerge) {
+      return false;
+    }
     final blocks = note.blocks;
     final matches = blocks.where((b) => b['id'] == blockId).toList();
     if (matches.length != 1) return false;
@@ -1154,6 +1163,17 @@ class Library extends ChangeNotifier {
           .compareTo(b.effectiveTitle.toLowerCase());
       return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
     });
+  }
+
+  /// Keep one compact group per source while exposing each genuine reference.
+  /// The ID cache narrows the scan; previews are derived from current bodies.
+  List<({Note source, List<BacklinkOccurrence> occurrences})> backlinkGroupsTo(Note target) {
+    final groups = <({Note source, List<BacklinkOccurrence> occurrences})>[];
+    for (final source in backlinksTo(target)) {
+      final occurrences = LinkUtils.backlinkOccurrences(source, target);
+      if (occurrences.isNotEmpty) groups.add((source: source, occurrences: occurrences));
+    }
+    return groups;
   }
 
   Note _createNote(

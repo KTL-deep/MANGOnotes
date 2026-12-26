@@ -66,6 +66,10 @@ public final class WidgetFlowInstrumentedTest {
           .put("deleted",JSONObject.NULL).put("blocks",new JSONArray().put(new JSONObject()
               .put("id","task").put("type","check").put("text","Check this").put("done",false)
               .put("marks",new JSONArray())));
+      JSONArray blocks=n.getJSONArray("blocks");
+      for(int i=1;i<=4;i++) blocks.put(new JSONObject().put("id","task"+i)
+          .put("type","check").put("text","Synthetic item "+i).put("done",false)
+          .put("marks",new JSONArray()));
       db.execSQL("INSERT INTO records VALUES(?,'note',?)",new Object[]{fixture,n.toString()});
     }
   }
@@ -78,8 +82,42 @@ public final class WidgetFlowInstrumentedTest {
   private boolean stored(boolean done) {
     try(WidgetNotes store=new WidgetNotes(c)) {
       WidgetNotes.Note n=store.find(fixture);
-      return n!=null&&n.items.size()==1&&n.items.get(0).done==done;
+      return n!=null&&n.items.size()==5&&n.items.get(0).done==done;
     }
+  }
+  private void resize(AppWidgetManager manager,int id,AppWidgetHostView view,int w,int h) {
+    android.os.Bundle options=new android.os.Bundle();
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,h);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,h);
+    ins.runOnMainSync(()->{
+      manager.updateAppWidgetOptions(id,options);
+      HomeWidgetProvider.render(c,id);
+    });
+    int expected=new WidgetLayout(w,h,c.getResources().getConfiguration().fontScale).rows;
+    waitUntil("Widget updated for width/height "+w+"×"+h,()->{
+      AtomicReference<Integer> visible=new AtomicReference<>(0);
+      ins.runOnMainSync(()->{
+        int count=0;
+        for(int row:HomeWidgetProvider.ROWS) {
+          View item=view.findViewById(row);
+          if(item!=null&&item.getVisibility()==View.VISIBLE) count++;
+        }
+        visible.set(count);
+      });
+      return visible.get()==expected&&text(view,R.id.widget_row0).contains("Check this");
+    });
+    // AppWidgetHost has its own padding and actual child dimensions.
+    ins.runOnMainSync(()->{
+      float dp=c.getResources().getDisplayMetrics().density;
+      int pxw=Math.round(w*dp)+view.getPaddingLeft()+view.getPaddingRight();
+      int pxh=Math.round(h*dp)+view.getPaddingTop()+view.getPaddingBottom();
+      view.measure(View.MeasureSpec.makeMeasureSpec(pxw,View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(pxh,View.MeasureSpec.EXACTLY));
+      view.layout(0,0,pxw,pxh);
+      if(view.getChildCount()>0) WidgetLayoutInstrumentedTest.assertContained(view.getChildAt(0),"Bound host resized "+w+"×"+h);
+    });
   }
   @Test public void actualHostConfigurationAndColdWarmToggle() throws Exception {
     seed();
@@ -130,6 +168,9 @@ public final class WidgetFlowInstrumentedTest {
       AppWidgetHostView view=ref.get();
       waitUntil("Widget displays selected checklist",()->text(view,R.id.widget_row0).contains("Check this"));
       assertTrue(stored(false));
+      resize(manager,id,view,160,180);
+      resize(manager,id,view,480,360);
+      resize(manager,id,view,220,220);
 
       // Cold repository: tap the actual rendered item, which must open Mango.
       ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
@@ -147,6 +188,21 @@ public final class WidgetFlowInstrumentedTest {
       waitUntil("Warm action persisted via existing Flutter repository",()->stored(false));
       waitUntil("Warm action updated actual widget host",()->text(view,R.id.widget_row0).startsWith("☐"));
       assertSame(engineOwner,MainActivity.widgetHost.get());
+
+      // A host restart reconstructs the view from the persisted selection
+      // and the committed database rather than a cached preview.
+      ins.runOnMainSync(()->{
+        host.stopListening();
+        host.startListening();
+        HomeWidgetProvider.render(c,id);
+      });
+      waitUntil("Host restart shows committed state",()->text(view,R.id.widget_row0).startsWith("☐"));
+      assertEquals(fixture,HomeWidgetProvider.selected(c,id));
+      ins.runOnMainSync(engineOwner::finishAndRemoveTask);
+      waitUntil("Android disposed original Flutter host",()->MainActivity.widgetHost.get()==null);
+      ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
+      waitUntil("Fresh Flutter engine loads persisted selection and saves next cold toggle",()->stored(true));
+      waitUntil("Widget host refreshed after cold restart",()->text(view,R.id.widget_row0).startsWith("☑"));
 
       // Remove the visible text before a protected/deleted state is committed.
       ins.runOnMainSync(()->HomeWidgetProvider.clearNote(c,fixture));

@@ -108,12 +108,17 @@ final class WidgetNotes implements AutoCloseable {
   boolean accessible(JSONObject json) {
     if (!eligible(json) || HomeWidgetProvider.hidden(context,json.optString("id"))) return false;
     String folder=json.optString("folder","notes");
-    if (java.util.Arrays.asList("notes","quick_notes","imported","call_recordings").contains(folder)) return true;
-    try (Cursor c=db.rawQuery("SELECT payload FROM records WHERE kind='folder' AND id=?",new String[]{folder})) {
-      if (!c.moveToFirst()) return false;
-      JSONObject f=new JSONObject(c.getString(0));
-      return !f.optBoolean("removed") && f.isNull("rule");
-    } catch (Exception ignored) { return false; }
+    HashSet<String> visited=new HashSet<>();
+    while(folder!=null&&!java.util.Arrays.asList("notes","quick_notes","imported","call_recordings").contains(folder)) {
+      if(!visited.add(folder)) return false;
+      try (Cursor c=db.rawQuery("SELECT payload FROM records WHERE kind='folder' AND id=?",new String[]{folder})) {
+        if (!c.moveToFirst()) return false;
+        JSONObject f=new JSONObject(c.getString(0));
+        if(f.optBoolean("removed")||!f.isNull("rule")) return false;
+        folder=f.isNull("parent")?null:f.optString("parent");
+      } catch (Exception ignored) { return false; }
+    }
+    return true;
   }
   Note find(String id) {
     if (db==null || id==null || id.isEmpty()) return null;

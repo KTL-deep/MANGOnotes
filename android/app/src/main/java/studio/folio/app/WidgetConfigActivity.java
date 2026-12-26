@@ -20,7 +20,20 @@ public class WidgetConfigActivity extends Activity {
   private boolean checklist;
   private TextView title;
   private ListView list;
+  @Override protected void attachBaseContext(android.content.Context base) {
+    try(WidgetNotes store=new WidgetNotes(base)) {
+      super.attachBaseContext(HomeWidgetProvider.localized(base,store.pref("language","en")));
+    }
+  }
   @Override public void onCreate(Bundle state) {
+    try(WidgetNotes store=new WidgetNotes(this)) {
+      String theme=store.pref("theme","light");
+      if("dark".equals(theme)||("system".equals(theme)&&
+          (getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+              ==android.content.res.Configuration.UI_MODE_NIGHT_YES)) {
+        setTheme(android.R.style.Theme_Material_NoActionBar);
+      }
+    }
     super.onCreate(state);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     id=getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,AppWidgetManager.INVALID_APPWIDGET_ID);

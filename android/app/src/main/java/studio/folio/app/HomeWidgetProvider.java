@@ -11,6 +11,7 @@ import android.view.View;
 import android.widget.RemoteViews;
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.Locale;
 
 /** Widget preferences contain only widget IDs and selected note IDs. */
 public class HomeWidgetProvider extends AppWidgetProvider {
@@ -92,18 +93,30 @@ public class HomeWidgetProvider extends AppWidgetProvider {
         check?R.layout.checklist_home_widget:R.layout.pinned_home_widget);
     try(WidgetNotes store=new WidgetNotes(c)) {
       String theme=store.pref("theme","light");
+      String lang=store.pref("language","en");
+      Context display=localized(c,lang);
       boolean dark="dark".equals(theme)||("system".equals(theme)&&
         (c.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
       int fg=dark?0xfff4f4f5:0xff202124, muted=dark?0xffa1a1aa:0xff60656d;
       int accent=accent(store.pref("accent","amber"),dark);
       v.setInt(R.id.widget_root,"setBackgroundResource",dark?R.drawable.widget_bg_dark:R.drawable.widget_bg);
+      Bundle opts=m.getAppWidgetOptions(id);
+      WidgetLayout metrics=new WidgetLayout(
+          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220),
+          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,quick?48:check?180:120),
+          c.getResources().getConfiguration().fontScale);
+      metrics.apply(v,type);
       if(quick) {
-        int width=m.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220);
-        v.setViewVisibility(R.id.widget_check_action,width<160?View.GONE:View.VISIBLE);
-        v.setViewVisibility(R.id.widget_search_action,width<160?View.GONE:View.VISIBLE);
+        v.setTextViewText(R.id.widget_create,display.getString(R.string.widget_new));
+        v.setTextViewText(R.id.widget_check,display.getString(R.string.widget_checks));
+        v.setTextViewText(R.id.widget_search,display.getString(R.string.widget_search));
+        v.setContentDescription(R.id.widget_create_action,display.getString(R.string.widget_new));
+        v.setContentDescription(R.id.widget_check_action,display.getString(R.string.widget_checks));
+        v.setContentDescription(R.id.widget_search_action,display.getString(R.string.widget_search));
         v.setTextColor(R.id.widget_create,fg); v.setTextColor(R.id.widget_check,fg); v.setTextColor(R.id.widget_search,fg);
-        v.setTextColor(R.id.widget_create_icon,accent); v.setTextColor(R.id.widget_check_icon,accent);
-        v.setTextColor(R.id.widget_search_icon,accent);
+        v.setImageViewIcon(R.id.widget_create_icon,android.graphics.drawable.Icon.createWithResource(c,R.drawable.widget_ic_add).setTint(accent));
+        v.setImageViewIcon(R.id.widget_check_icon,android.graphics.drawable.Icon.createWithResource(c,R.drawable.widget_ic_check).setTint(accent));
+        v.setImageViewIcon(R.id.widget_search_icon,android.graphics.drawable.Icon.createWithResource(c,R.drawable.widget_ic_search).setTint(accent));
         v.setOnClickPendingIntent(R.id.widget_create_action,action(c,id,"new","","",false));
         v.setOnClickPendingIntent(R.id.widget_check_action,action(c,id,"checklists","","",false));
         v.setOnClickPendingIntent(R.id.widget_search_action,action(c,id,"search","","",false));
@@ -115,29 +128,27 @@ public class HomeWidgetProvider extends AppWidgetProvider {
         WidgetNotes.Note n=hide||hidden(c,noteId)?null:store.find(noteId);
         if(check) for(int row:ROWS) { v.setTextViewText(row,""); v.setViewVisibility(row,View.GONE); }
         if(n==null || (check && n.items.isEmpty())) {
-          v.setTextViewText(R.id.widget_title,c.getString(R.string.widget_unavailable));
-          v.setTextViewText(R.id.widget_detail,c.getString(R.string.widget_choose));
+          v.setTextViewText(R.id.widget_title,display.getString(R.string.widget_unavailable));
+          v.setTextViewText(R.id.widget_detail,display.getString(R.string.widget_choose));
           v.setTextViewText(R.id.widget_meta,"");
           v.setOnClickPendingIntent(R.id.widget_root,config(c,id));
         } else {
-          v.setTextViewText(R.id.widget_title,n.title.isEmpty()?c.getString(R.string.widget_untitled):n.title);
+          v.setTextViewText(R.id.widget_title,n.title.isEmpty()?display.getString(R.string.widget_untitled):n.title);
           v.setOnClickPendingIntent(R.id.widget_root,action(c,id,"open",n.id,"",false));
           if(!check) {
-            v.setTextViewText(R.id.widget_detail,n.preview.isEmpty()?c.getString(R.string.widget_empty):n.preview);
-            v.setTextViewText(R.id.widget_meta,DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(n.updated)));
+            v.setTextViewText(R.id.widget_detail,n.preview.isEmpty()?display.getString(R.string.widget_empty):n.preview);
+            v.setTextViewText(R.id.widget_meta,DateFormat.getDateInstance(metrics.shortDate?DateFormat.SHORT:DateFormat.MEDIUM,Locale.forLanguageTag(lang)).format(new Date(n.updated)));
           } else {
             int done=0; for(WidgetNotes.Item item:n.items) if(item.done) done++;
-            v.setTextViewText(R.id.widget_meta,c.getString(R.string.widget_progress,done,n.items.size()));
-            Bundle opts=m.getAppWidgetOptions(id);
-            int height=opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,180);
-            int limit=Math.min(ROWS.length,Math.max(1,(height-70)/30));
-            int show=Math.min(limit,n.items.size());
-            v.setTextViewText(R.id.widget_detail,n.items.size()>show?c.getString(R.string.widget_more,n.items.size()-show):"");
+            v.setTextViewText(R.id.widget_meta,display.getString(R.string.widget_progress,done,n.items.size()));
+            int show=Math.min(metrics.rows,n.items.size());
+            v.setTextViewText(R.id.widget_detail,n.items.size()>show?display.getString(R.string.widget_more,n.items.size()-show):"");
+            v.setViewVisibility(R.id.widget_detail,n.items.size()>show?View.VISIBLE:View.GONE);
             for(int i=0;i<show;i++) {
               WidgetNotes.Item item=n.items.get(i); int row=ROWS[i];
               v.setViewVisibility(row,View.VISIBLE);
               v.setTextColor(row,item.done?muted:fg);
-              v.setTextViewText(row,(item.done?"☑  ":"☐  ")+(item.text.isEmpty()?c.getString(R.string.widget_empty_item):item.text));
+              v.setTextViewText(row,(item.done?"☑  ":"☐  ")+(item.text.isEmpty()?display.getString(R.string.widget_empty_item):item.text));
               v.setOnClickPendingIntent(row,action(c,id,"toggle",n.id,item.id,item.done));
             }
           }
@@ -150,7 +161,38 @@ public class HomeWidgetProvider extends AppWidgetProvider {
           check?R.layout.checklist_home_widget:R.layout.pinned_home_widget));
     }
   }
+  static Context localized(Context context,String language) {
+    Configuration config=new Configuration(context.getResources().getConfiguration());
+    config.setLocale(Locale.forLanguageTag("ru".equals(language)?"ru":"en"));
+    return context.createConfigurationContext(config);
+  }
+  static double luminance(int color) {
+    double[] channel={((color>>16)&255)/255.0,((color>>8)&255)/255.0,(color&255)/255.0};
+    for(int i=0;i<3;i++) channel[i]=channel[i]<=.04045?channel[i]/12.92:Math.pow((channel[i]+.055)/1.055,2.4);
+    return .2126*channel[0]+.7152*channel[1]+.0722*channel[2];
+  }
+  static double contrast(int a,int b) {
+    double x=luminance(a),y=luminance(b);
+    return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
+  }
+  static int accessibleAccent(int raw,int background) {
+    if(contrast(raw,background)>=4.5) return raw;
+    int target=luminance(background)>.5?0:255;
+    for(int step=1;step<=255;step++) {
+      double f=step/255.0;
+      int r=(int)Math.round(((raw>>16)&255)*(1-f)+target*f);
+      int g=(int)Math.round(((raw>>8)&255)*(1-f)+target*f);
+      int b=(int)Math.round((raw&255)*(1-f)+target*f);
+      int color=0xff000000|(r<<16)|(g<<8)|b;
+      if(contrast(color,background)>=4.5) return color;
+    }
+    return target==0?0xff000000:0xffffffff;
+  }
   static int accent(String id,boolean dark) {
+    if(id!=null&&id.matches("#[0-9a-fA-F]{6}")) {
+      int raw=0xff000000|Integer.parseInt(id.substring(1),16);
+      return accessibleAccent(raw,dark?0xff191a1c:0xffffffff);
+    }
     switch(id) {
       case "blue":return dark?0xff60a5fa:0xff1d5fd6;
       case "sage":return dark?0xff52c487:0xff2a7b50;
