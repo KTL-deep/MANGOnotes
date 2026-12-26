@@ -12,6 +12,7 @@ import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'database.dart';
 import 'editor/link_utils.dart';
+import 'editor/list_table_utils.dart';
 import 'models.dart';
 import 'platform.dart';
 
@@ -880,7 +881,7 @@ class Library extends ChangeNotifier {
         rethrow;
       }
       try {
-        await Native.notifyChanged(noteId: target.id);
+        await Native.notifyChanged(noteId: target.id, widgetAllow: _isLinkable(target));
       } catch (_) {}
     });
   }
@@ -1060,6 +1061,49 @@ class Library extends ChangeNotifier {
 
   Note create([String folder = 'notes', String? source]) =>
       _createNote(folder, source: source);
+
+  /// A widget never writes the database itself. Resolve the current live
+  /// object and compare the checkbox state from the rendered revision.
+  Note? widgetNote(String id) {
+    final note = notes.where((n) => n.id == id).firstOrNull;
+    if (note == null || !_isLinkable(note) || note.cipher.isNotEmpty)
+      return null;
+    final folder = note.folder;
+    if (!SystemFolders.writableSystemFolders.contains(folder) &&
+        !folders.any((f) => f.id == folder && !f.removed && f.rule == null)) {
+      return null;
+    }
+    return note;
+  }
+
+  /// Synchronous validation and mutation on the single UI isolate, followed
+  /// by the ordinary coalesced save/sync queue. Never replace a stale note.
+  bool toggleWidgetCheck(
+    String noteId,
+    String blockId,
+    bool expected, {
+    void Function(Map<String, dynamic> block, bool value)? editorToggle,
+  }) {
+    final note = widgetNote(noteId);
+    if (note == null || blockId.isEmpty || saveFailed) return false;
+    final blocks = note.blocks;
+    final matches = blocks.where((b) => b['id'] == blockId).toList();
+    if (matches.length != 1) return false;
+    final block = matches.single;
+    if (block['type'] != 'check' || (block['done'] == true) != expected) {
+      return false;
+    }
+    if (editorToggle != null) {
+      editorToggle(block, !expected);
+    } else {
+      block['done'] = !expected;
+      if (autoSortChecklists) {
+        ChecklistUtils.sortContiguousRun(blocks, blocks.indexOf(block));
+      }
+      changed(note);
+    }
+    return true;
+  }
 
   bool _isLinkable(Note note) =>
       !note.locked && !note.purged && note.deleted == null;
@@ -1629,6 +1673,7 @@ class Library extends ChangeNotifier {
   }
 
   void trash(Note n) {
+    unawaited(Native.hideWidgetNote(n.id));
     n.deleted = DateTime.now().millisecondsSinceEpoch;
     changed(n);
   }
@@ -1641,6 +1686,7 @@ class Library extends ChangeNotifier {
   Future<void> purge(Note n) async {
     _noteSearchIndex.clear();
     final stamp = DateTime.now().millisecondsSinceEpoch;
+    await Native.hideWidgetNote(n.id);
     await _enqueue(() async {
       await _attachmentTransaction((_) async {
         await db.put(n.id, 'note', {
@@ -1689,6 +1735,7 @@ class Library extends ChangeNotifier {
     }
     await _enqueue(() async {
       if (n.locked || n.purged) return;
+      await Native.hideWidgetNote(n.id);
       await _hydrateAttachments(n, requireBytes: true);
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final cipher = await Native.protect(jsonEncode(n.content()));
@@ -2129,6 +2176,9 @@ class Library extends ChangeNotifier {
           for (final n in incoming) {
             final old = notes.where((x) => x.id == n.id).firstOrNull;
             if (acceptNote(old, n)) {
+              if (n.locked || n.purged || n.deleted != null) {
+                await Native.hideWidgetNote(n.id);
+              }
               final prepared = await _prepareRecordForStorage(
                 n,
                 n.json(),
@@ -2168,6 +2218,9 @@ class Library extends ChangeNotifier {
         }
         notifyListeners();
         await _finishAttachmentCleanup();
+        for (final n in incoming) {
+          await Native.notifyChanged(noteId: n.id, widgetAllow: widgetNote(n.id) != null);
+        }
       });
     } finally {
       _applyingRemoteMerge = false;

@@ -2,4 +2,18 @@
   <string name="quick_note_label">Quick Note</string>
   <string name="quick_note_short">Quick Note</string>
   <string name="quick_note_widget_label">MANGOnotes Quick Note</string>
+  <string name="widget_quick_label">MANGOnotes · Quick actions</string>
+  <string name="widget_note_label">MANGOnotes · Pinned note</string>
+  <string name="widget_check_label">MANGOnotes · Checklist</string>
+  <string name="widget_new">New note</string>
+  <string name="widget_checks">Checklist</string>
+  <string name="widget_search">Search</string>
+  <string name="widget_choose">Choose note</string>
+  <string name="widget_unavailable">Note unavailable</string>
+  <string name="widget_untitled">Untitled</string>
+  <string name="widget_empty">Empty note</string>
+  <string name="widget_no_notes">No available notes</string>
+  <string name="widget_empty_item">Empty item</string>
+  <string name="widget_progress">%1$d of %2$d</string>
+  <string name="widget_more">+%1$d more</string>
 </resources>

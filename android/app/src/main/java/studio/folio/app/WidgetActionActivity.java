@@ -1,0 +1,62 @@
+package studio.folio.app;
+
+import android.app.Activity;
+import android.appwidget.AppWidgetManager;
+import android.content.Intent;
+import android.os.Bundle;
+import android.widget.Toast;
+import org.json.JSONObject;
+import java.util.UUID;
+
+/**
+ * Non-exported, immutable PendingIntent route. The public MainActivity accepts
+ * only a one-use capability created here (never arbitrary note/block extras).
+ * Toggle is delivered to the existing Flutter repository while its engine is
+ * ready; if no engine is live, open the real app and apply the same command.
+ */
+public class WidgetActionActivity extends Activity {
+  static final String ACTION="studio.folio.app.WIDGET_EVENT";
+  private static String token;
+  private static JSONObject pending;
+  static JSONObject consume(String supplied) {
+    if(supplied==null||!supplied.equals(token)) return null;
+    JSONObject event=pending; token=null; pending=null; return event;
+  }
+  @Override public void onCreate(Bundle state) {
+    super.onCreate(state);
+    int id=getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,-1);
+    String kind=HomeWidgetProvider.kind(this,id);
+    String action=getIntent().getStringExtra(HomeWidgetProvider.EXTRA_ACTION);
+    if(action==null||kind.isEmpty()) {finish();return;}
+    try {
+      JSONObject event=new JSONObject().put("event","androidWidget").put("action",action);
+      if(HomeWidgetProvider.QUICK.equals(kind)) {
+        if(!java.util.Arrays.asList("new","checklists","search").contains(action)) {finish();return;}
+      } else {
+        String noteId=getIntent().getStringExtra(HomeWidgetProvider.EXTRA_NOTE);
+        if(noteId==null||!noteId.equals(HomeWidgetProvider.selected(this,id))) {finish();return;}
+        try(WidgetNotes store=new WidgetNotes(this)) {
+          WidgetNotes.Note n=store.find(noteId);
+          if(n==null) {HomeWidgetProvider.render(this,id);finish();return;}
+          event.put("noteId",noteId);
+          if("toggle".equals(action)&&HomeWidgetProvider.CHECK.equals(kind)) {
+            String block=getIntent().getStringExtra(HomeWidgetProvider.EXTRA_BLOCK);
+            boolean expected=getIntent().getBooleanExtra(HomeWidgetProvider.EXTRA_EXPECTED,false);
+            WidgetNotes.Item item=n.items.stream().filter(x->x.id.equals(block)).findFirst().orElse(null);
+            if(item==null||item.done!=expected) {HomeWidgetProvider.render(this,id);finish();return;}
+            event.put("blockId",block).put("expected",expected);
+            if(MainActivity.sendWidgetToggle(event)) {finish();return;}
+          } else if(!"open".equals(action)) {finish();return;}
+        }
+      }
+      token=UUID.randomUUID().toString(); pending=event;
+      Intent i=new Intent(this,MainActivity.class).setAction(ACTION)
+          .putExtra("capability",token)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      startActivity(i);
+    } catch(Exception ignored) {
+      Toast.makeText(this,R.string.widget_unavailable,Toast.LENGTH_SHORT).show();
+    }
+    finish();
+  }
+}

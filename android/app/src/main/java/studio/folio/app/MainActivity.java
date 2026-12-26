@@ -31,7 +31,26 @@ public class MainActivity extends FlutterActivity {
   AndroidFileDrop fileDrop;
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
-  JSONObject pendingHostEvent;
+  final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
+  static java.lang.ref.WeakReference<MainActivity> widgetHost = new java.lang.ref.WeakReference<>(null);
+  boolean widgetReady = false;
+  static boolean sendWidgetToggle(JSONObject event) {
+    MainActivity host = widgetHost.get();
+    if (host == null || !host.widgetReady || host.isDestroyed() || host.nativeChannel == null) return false;
+    host.nativeChannel.send(event.toString(), response -> {
+      if (!"widgetApplied".equals(response)) {
+        HomeWidgetProvider.refresh(host);
+        android.widget.Toast.makeText(host, R.string.widget_unavailable,
+            android.widget.Toast.LENGTH_SHORT).show();
+      }
+    });
+    return true;
+  }
+  final Runnable refreshWidgets = () -> HomeWidgetProvider.refresh(this);
+  void scheduleWidgetRefresh() {
+    handler.removeCallbacks(refreshWidgets);
+    handler.postDelayed(refreshWidgets, 100);
+  }
   final Handler handler = new Handler(Looper.getMainLooper());
 
   final java.util.concurrent.ThreadPoolExecutor pdfPreviews =
@@ -41,6 +60,9 @@ public class MainActivity extends FlutterActivity {
 
   @Override
   protected void onDestroy() {
+    widgetReady=false;
+    if (widgetHost.get()==this) widgetHost.clear();
+    handler.removeCallbacks(refreshWidgets);
     if (fileDrop != null) fileDrop.close();
     pdfPreviews.shutdown();
     super.onDestroy();
@@ -50,7 +72,14 @@ public class MainActivity extends FlutterActivity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     if (fileDrop != null) fileDrop.attach(findViewById(android.R.id.content));
+    widgetHost = new java.lang.ref.WeakReference<>(this);
     captureIntentPayload(getIntent(), false);
+  }
+
+  @Override
+  public void onConfigurationChanged(android.content.res.Configuration config) {
+    super.onConfigurationChanged(config);
+    scheduleWidgetRefresh();
   }
 
   @Override
@@ -74,16 +103,18 @@ public class MainActivity extends FlutterActivity {
           event.put("text", sharedText.trim());
           event.put("subject", sharedSubject == null ? "" : sharedSubject.trim());
         }
+      } else if (WidgetActionActivity.ACTION.equals(action)) {
+        event = WidgetActionActivity.consume(intent.getStringExtra("capability"));
       } else if (ACTION_QUICK_NOTE.equals(action)) {
         event = new JSONObject();
         event.put("event", "androidQuickNote");
       }
       if (event != null) {
-        if (dispatchImmediately && nativeChannel != null) {
+        if (dispatchImmediately && nativeChannel != null && widgetReady) {
           final String payload = event.toString();
           handler.post(() -> nativeChannel.send(payload));
         } else {
-          pendingHostEvent = event;
+          pendingHostEvents.addLast(event);
         }
       }
     } catch (Exception ignored) {}
@@ -120,9 +151,11 @@ public class MainActivity extends FlutterActivity {
             break;
           }
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;
+          case "widgetReady": widgetReady = true; scheduleWidgetRefresh(); ok(reply, true); break;
+          case "widgetHide": HomeWidgetProvider.clearNote(this, a.getString("noteId")); ok(reply,true); break;
+          case "notifyChanged": if(a.has("noteId") && a.optBoolean("widgetAllow",false)) HomeWidgetProvider.unhide(this,a.getString("noteId")); HomeWidgetProvider.refresh(this); ok(reply,true); break;
           case "consumePendingIntent": {
-            JSONObject ev = pendingHostEvent;
-            pendingHostEvent = null;
+            JSONObject ev = pendingHostEvents.pollFirst();
             ok(reply, ev == null ? JSONObject.NULL : ev);
             break;
           }
@@ -131,7 +164,7 @@ public class MainActivity extends FlutterActivity {
           case "searchDbExec": { String sql = a.getString("sql"); if (sql.startsWith("PRAGMA")) { try (Cursor c = searchDb.rawQuery(sql, null)) { c.moveToFirst(); } } else searchDb.execSQL(sql); ok(reply, true); break; }
           case "searchDbQuery": { JSONArray rows = new JSONArray(); try (Cursor c = searchDb.rawQuery(a.getString("sql"), null)) { while (c.moveToNext()) rows.put(c.getString(0)); } ok(reply, rows); break; }
           case "dbOpen": db = SQLiteDatabase.openOrCreateDatabase(new File(getFilesDir(), "folio.sqlite"), null); ok(reply, true); break;
-          case "dbExec": { String sql = a.getString("sql"); if (sql.toUpperCase().startsWith("PRAGMA")) { try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); } } else db.execSQL(sql); ok(reply, true); break; }
+          case "dbExec": { String sql = a.getString("sql"); if (sql.toUpperCase().startsWith("PRAGMA")) { try (Cursor c = db.rawQuery(sql, null)) { c.moveToFirst(); } } else { db.execSQL(sql); if (!db.inTransaction()) scheduleWidgetRefresh(); } ok(reply, true); break; }
           case "dbQuery": { JSONArray rows = new JSONArray(); try (Cursor c = db.rawQuery(a.getString("sql"), null)) { while (c.moveToNext()) rows.put(c.isNull(0) ? "" : c.getString(0)); } ok(reply, rows); break; }
           case "pick": if (pending != null) throw new IllegalStateException("A file dialog is already open."); pending = reply; startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 10); break;
           case "export": {

@@ -787,6 +787,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (mounted && text.trim().isNotEmpty) {
                 await _handleAndroidShare(text, subject);
               }
+            case 'androidWidget':
+              if (mounted) return await _handleAndroidWidget(data);
             case 'androidQuickNote':
               if (mounted) {
                 _openAndroidQuickNote();
@@ -798,19 +800,70 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
     if (Platform.isAndroid) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final pending = await Native.consumePendingAndroidIntent();
-        if (!mounted || pending == null) return;
-        final ev = pending['event'] as String?;
-        if (ev == 'androidShare') {
-          await _handleAndroidShare(
-            (pending['text'] as String?) ?? '',
-            (pending['subject'] as String?) ?? '',
-          );
-        } else if (ev == 'androidQuickNote') {
-          _openAndroidQuickNote();
+        await Native.tryCall('widgetReady');
+        while (mounted) {
+          final pending = await Native.consumePendingAndroidIntent();
+          if (!mounted || pending == null) return;
+          final ev = pending['event'] as String?;
+          if (ev == 'androidShare') {
+            await _handleAndroidShare(
+              (pending['text'] as String?) ?? '',
+              (pending['subject'] as String?) ?? '',
+            );
+          } else if (ev == 'androidWidget') {
+            await _handleAndroidWidget(pending, cold: true);
+          } else if (ev == 'androidQuickNote') {
+            _openAndroidQuickNote();
+          }
         }
       });
     }
+  }
+
+  Future<String> _handleAndroidWidget(Map<String, dynamic> data, {bool cold = false}) async {
+    switch (data['action']) {
+      case 'new':
+        final n = lib.create(SystemFolders.notes);
+        navigateToNote(n.id);
+        return 'widgetApplied';
+      case 'checklists':
+        choose(SystemFolders.checklist);
+        return 'widgetApplied';
+      case 'search':
+        _openSearch(all: true);
+        return 'widgetApplied';
+      case 'open':
+        final id = data['noteId'];
+        if (id is String && lib.widgetNote(id) != null) {
+          navigateToNote(id);
+          return 'widgetApplied';
+        }
+      case 'toggle':
+        final id = data['noteId'];
+        final block = data['blockId'];
+        final expected = data['expected'];
+        if (id is! String || block is! String || expected is! bool) break;
+        // A live editor owns undo history and checklist reordering. Use its
+        // regular callback; otherwise mutate the current repository object.
+        final live =
+            selected?.id == id && identical(selected, lib.widgetNote(id))
+            ? editor.currentState
+            : null;
+        final applied = lib.toggleWidgetCheck(
+          id,
+          block,
+          expected,
+          editorToggle: live == null ? null : live.toggleCheckItem,
+        );
+        if (applied) {
+          await lib.flush();
+          if (!lib.saveFailed) {
+            if (cold && mounted && lib.widgetNote(id) != null) navigateToNote(id);
+            return 'widgetApplied';
+          }
+        }
+    }
+    return 'widgetUnavailable';
   }
 
   void _openAndroidQuickNote({bool forceNew = false}) {
