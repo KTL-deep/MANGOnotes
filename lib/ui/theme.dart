@@ -123,6 +123,23 @@ class FolioTheme {
     return la > lb ? (la + .05) / (lb + .05) : (lb + .05) / (la + .05);
   }
 
+  /// Keep dense note previews quiet without lowering normal-text contrast
+  /// below WCAG. Resolve against the actual row, including custom accent tint.
+  static Color notePreviewColor(Color foreground, Color background) {
+    final neutral = contrastRatio(foreground, background) >= 4.5
+        ? foreground : contrastingOnColor(background);
+    var lo=0.0, hi=1.0;
+    for(var step=0;step<8;step++) {
+      final mid=(lo+hi)/2;
+      if(contrastRatio(Color.lerp(neutral,background,mid)!,background)>=4.65) {
+        lo=mid;
+      } else {
+        hi=mid;
+      }
+    }
+    return Color.lerp(neutral,background,lo)!;
+  }
+
   static Color contrastingOnColor(Color color) =>
       contrastRatio(color, Colors.black) >= contrastRatio(color, Colors.white)
       ? Colors.black

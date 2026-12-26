@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
+import 'package:folio/ui/theme.dart';
 import 'package:folio/data/smart_folder_rules.dart';
 
 class _ListFixture extends Library {
@@ -36,7 +37,7 @@ Finder key(String name)=>find.byKey(ValueKey(name));
 Future<double> measure(WidgetTester tester, TargetPlatform platform,
     {required bool compact,required bool grouped,required bool dark}) async {
   debugDefaultTargetPlatformOverride=platform;
-  final lib=_ListFixture(compact,grouped,dark);
+  final lib=_ListFixture(compact,grouped,dark)..accent=dark?'#00FF00':'#FF0000';
   addTearDown(lib.dispose);
   await tester.pumpWidget(app.Folio(key:ValueKey(platform),lib:lib));
   await tester.pumpAndSettle();
@@ -54,6 +55,16 @@ Future<double> measure(WidgetTester tester, TargetPlatform platform,
     expect(rect.top,greaterThanOrEqualTo(bounds.top-.1));
     expect(rect.bottom,lessThanOrEqualTo(bounds.bottom+.1));
   }
+  final previewFinder=find.descendant(of:row,matching:find.text('Second preview'));
+  final previewColor=tester.widget<Text>(previewFinder).style!.color!;
+  final rowPaint=tester.widget<AnimatedContainer>(find.descendant(of:row,
+      matching:find.byWidgetPredicate((w)=>w is AnimatedContainer &&
+          w.decoration is BoxDecoration && (w.decoration as BoxDecoration).color!=null)).first);
+  final bg=(rowPaint.decoration as BoxDecoration).color!;
+  final colors=Theme.of(tester.element(previewFinder)).colorScheme;
+  expect(FolioTheme.contrastRatio(previewColor,bg),greaterThanOrEqualTo(4.5));
+  expect(FolioTheme.contrastRatio(previewColor,bg),
+      lessThan(FolioTheme.contrastRatio(colors.onSurfaceVariant,bg)));
   final date=MaterialLocalizations.of(tester.element(row)).formatMediumDate(
       DateTime.fromMillisecondsSinceEpoch(lib.notes[2].updated));
   final dateFinder=find.descendant(of:row,matching:find.text(date));
@@ -166,7 +177,6 @@ void main() {
     await toList('deleted');
     final trashHeight=await checkRow(trash.id,trash.title);
     expect(trashHeight,closeTo(base,5));
-    await tap(key('list-more-menu'));
     await tap(key('trash-delete-all'));
     expect(find.text('Delete all notes forever?'),findsOneWidget);
     await tap(find.text('Cancel'));

@@ -80,5 +80,70 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+    testWidgets('Empty trash is a visible safe action: $platform', (tester) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 800);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final lib = _Library()..language = 'ru'..theme = 'dark';
+      final active = Note(id:'active',title:'Активная заметка');
+      final first = Note(id:'trash-a',title:'Первая')..deleted=1;
+      final second = Note(id:'trash-b',title:'Вторая')..deleted=2;
+      lib.notes.addAll([active,first,second]);
+      addTearDown(lib.dispose);
+      await tester.pumpWidget(app.Folio(lib:lib));
+      await tester.pumpAndSettle();
+      final trash=find.text('Недавно удалённые').first;
+      await tester.ensureVisible(trash);
+      await tester.tap(trash);
+      await tester.pumpAndSettle();
+      final action=find.byKey(const ValueKey('trash-delete-all'));
+      expect(action.hitTestable(),findsOneWidget);
+      expect(find.descendant(of:action,matching:find.text('Удалить всё')),findsOneWidget);
+      expect(tester.getSize(action).height,
+        greaterThanOrEqualTo(platform==TargetPlatform.android?48:36));
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Удалить все заметки навсегда?'),findsOneWidget);
+      expect(find.textContaining('Заметок: 2.'),findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(lib.purges,0);
+      expect(lib.notes,containsAll([active,first,second]));
+
+      // Simulate external changes while the confirmation remains open.
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      lib.restore(second);
+      final later=Note(id:'newly-deleted',title:'Новая в корзине')..deleted=3;
+      lib.notes.add(later);
+      lib.changed(later);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      expect(lib.purges,1);
+      expect(lib.notes,containsAll([active,second,later]));
+      expect(lib.notes, isNot(contains(first)));
+      expect(active.deleted,isNull);
+      expect(second.deleted,isNull);
+      expect(later.deleted,3);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Заметок: 1.'),findsOneWidget);
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      expect(lib.purges,2);
+      expect(lib.notes, unorderedEquals([active,second]));
+      expect(tester.widget<TextButton>(action).onPressed,isNull);
+      expect(action,findsOneWidget);
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride=null;
+    });
   }
 }
