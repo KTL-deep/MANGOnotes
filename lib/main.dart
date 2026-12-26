@@ -25,6 +25,7 @@ import 'ui/attachments_view.dart';
 import 'ui/backup_import_dialog.dart';
 import 'ui/collaboration_dialog.dart';
 import 'ui/focus_workspace.dart';
+import 'ui/hold_move_draggable.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -45,7 +46,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.1',
+  defaultValue: '1.9.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -722,8 +723,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final TextEditingController _folderHeadingCtrl = TextEditingController();
   late final FocusNode _folderHeadingFocus;
   String? _draggingFolderId;
-  Offset? _folderDragStart;
-  bool _folderDragMoved = false;
   @override
   void initState() {
     super.initState();
@@ -3351,33 +3350,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       );
       if (touchFolders) {
-        row = LongPressDraggable<_FolderDrag>(
+        row = HoldMoveDraggable<_FolderDrag>(
+          key: ValueKey('folder-hold-${f.id}'),
           data: _FolderDrag(f.id),
-          maxSimultaneousDrags: 1,
-          delay: const Duration(milliseconds: 260),
-          hapticFeedbackOnStart: true,
-          dragAnchorStrategy: pointerDragAnchorStrategy,
           feedback: feedback,
           childWhenDragging: Opacity(opacity: .4, child: row),
-          onDragStarted: () {
-            _folderDragStart = null;
-            _folderDragMoved = false;
-            setState(() => _draggingFolderId = f.id);
-          },
-          onDragUpdate: (details) {
-            _folderDragStart ??= details.globalPosition - details.delta;
-            if ((details.globalPosition - _folderDragStart!).distance > 12.0) {
-              _folderDragMoved = true;
-            }
-          },
-          onDragEnd: (details) {
-            final openMenu = !details.wasAccepted && !_folderDragMoved;
-            _folderDragStart = null;
-            _folderDragMoved = false;
-            if (mounted) setState(() => _draggingFolderId = null);
-            if (openMenu && mounted) {
+          onHold: () {
+            if (mounted && !f.removed && lib.folders.contains(f)) {
               _showFolderBottomSheet(f);
             }
+          },
+          onDragStarted: () => setState(() => _draggingFolderId = f.id),
+          onDragEnd: (_) {
+            if (mounted) setState(() => _draggingFolderId = null);
           },
           child: row,
         );
@@ -4680,10 +4665,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final compact = lib.compactNoteList;
     final thumbnailSize = compact ? 40.0 : 54.0;
     final grouped = groupBackground != null;
-    final padY = grouped
-        ? (compact ? (phone ? 6.0 : 4.0) : (phone ? 9.0 : 7.0))
-        : (compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0));
-    final gap = compact ? 1.0 : (grouped ? 2.0 : 3.0);
+    // Android's notes screen is denser while the three lines remain at the
+    // user's original text scale. Keep the 48dp hit target and group spacing.
+    final mobileDense = phone && Theme.of(context).platform == TargetPlatform.android;
+    final padY = mobileDense
+        ? (grouped ? (compact ? 1.5 : 2.0) : (compact ? 2.0 : 3.0))
+        : grouped
+            ? (compact ? (phone ? 6.0 : 4.0) : (phone ? 9.0 : 7.0))
+            : (compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0));
+    final gap = mobileDense ? .5 : (compact ? 1.0 : (grouped ? 2.0 : 3.0));
     final rowBackground = groupBackground ?? (phone ? cs.surface : cs.surfaceContainerLow);
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
