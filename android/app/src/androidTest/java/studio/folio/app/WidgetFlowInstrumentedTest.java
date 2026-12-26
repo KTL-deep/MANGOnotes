@@ -75,7 +75,11 @@ public final class WidgetFlowInstrumentedTest {
   }
   private Activity choose(int widgetId) {
     Intent i=new Intent(c,WidgetConfigActivity.class).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // The real gear PendingIntent is similarly isolated. A reused task
+        // would bring the previous host surface forward instead of creating
+        // a chooser for the new widget ID.
+        .setData(android.net.Uri.parse("mango-widget://config/"+widgetId+"/"+java.util.UUID.randomUUID()))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,widgetId);
     return ins.startActivitySync(i);
   }

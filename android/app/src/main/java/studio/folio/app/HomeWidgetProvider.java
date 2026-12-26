@@ -44,7 +44,8 @@ public class HomeWidgetProvider extends AppWidgetProvider {
     return PendingIntent.getActivity(c,id,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   }
   static PendingIntent config(Context c,int id) {
-    Intent i=new Intent(c,WidgetConfigActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    Intent i=new Intent(c,WidgetConfigActivity.class)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
       .setData(Uri.parse("mango-widget://config/"+id))
       .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,id);
     return PendingIntent.getActivity(c,id,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
