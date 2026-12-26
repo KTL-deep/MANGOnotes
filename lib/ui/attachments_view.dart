@@ -105,8 +105,10 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
         if (!mounted || !_isAvailable(item)) return;
         if (data == null) {
           throw StateError(
-            lib.t('Attachment content is unavailable.',
-                'Содержимое вложения недоступно.'),
+            lib.t(
+              'Attachment content is unavailable.',
+              'Содержимое вложения недоступно.',
+            ),
           );
         }
         await Native.open(item.title, data);
@@ -125,11 +127,14 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
         builder: (_, _) {
           if (!_isAvailable(item)) {
             return AlertDialog(
-              content: Text(lib.t('Attachment is unavailable.',
-                  'Вложение недоступно.')),
+              content: Text(
+                lib.t('Attachment is unavailable.', 'Вложение недоступно.'),
+              ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context),
-                    child: Text(lib.t('Close', 'Закрыть'))),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(lib.t('Close', 'Закрыть')),
+                ),
               ],
             );
           }
@@ -213,9 +218,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
         final ctrl = messenger.showSnackBar(
           SnackBar(
             duration: const Duration(seconds: 2),
-            content: Text(
-              lib.t('Saved to Downloads', 'Сохранено в Загрузки'),
-            ),
+            content: Text(lib.t('Saved to Downloads', 'Сохранено в Загрузки')),
           ),
         );
         Timer(const Duration(seconds: 2), () {
@@ -323,12 +326,15 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: PanelSpacing.field),
           SizedBox(
             height: 36,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              physics: AppMotion.scrollPhysics(context, alwaysScrollable: false),
+              physics: AppMotion.scrollPhysics(
+                context,
+                alwaysScrollable: false,
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 18),
               itemCount: categories.length,
               separatorBuilder: (_, _) => const SizedBox(width: 8),
@@ -351,7 +357,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
               },
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: PanelSpacing.section),
           Expanded(
             child: items.isEmpty
                 ? Center(
@@ -363,7 +369,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                           size: 40,
                           color: cs.onSurfaceVariant.withValues(alpha: .45),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: PanelSpacing.field),
                         Text(
                           lib.t('No attachments', 'Нет вложений'),
                           style: TextStyle(
@@ -377,7 +383,10 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                   )
                 : LayoutBuilder(
                     builder: (context, constraints) {
-                      final cols = (constraints.maxWidth / 250).floor().clamp(1, 4);
+                      final cols = (constraints.maxWidth / 250).floor().clamp(
+                        1,
+                        4,
+                      );
                       return GridView.builder(
                         physics: AppMotion.scrollPhysics(context),
                         padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
@@ -487,7 +496,10 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                     ),
                     if (_isFile(item))
                       IconButton(
-                        tooltip: lib.t('Save to Downloads', 'Скачать в Загрузки'),
+                        tooltip: lib.t(
+                          'Save to Downloads',
+                          'Скачать в Загрузки',
+                        ),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => _downloadAttachment(item),
                         icon: const Icon(Icons.download_rounded, size: 17),
@@ -504,7 +516,7 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                       color: cs.onSurfaceVariant,
                     ),
                   ),
-                const SizedBox(height: 6),
+                const SizedBox(height: PanelSpacing.tight),
                 InkWell(
                   key: ValueKey('att-source-${item.id}'),
                   borderRadius: AppRadii.brPill,

@@ -43,7 +43,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.0',
+  defaultValue: '1.9.1',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1570,24 +1570,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
       items: [
         PopupMenuItem(
+          height: PanelSpacing.target(context),
           value: 'color',
           child: Text(tagColorAction(lib)),
         ),
         PopupMenuItem(
+          height: PanelSpacing.target(context),
           value: 'rename',
           child: Text(lib.t('Rename tag…', 'Переименовать тег…')),
         ),
         PopupMenuItem(
+          height: PanelSpacing.target(context),
           value: 'merge',
           child: Text(lib.t('Merge with tag…', 'Объединить с тегом…')),
         ),
         PopupMenuItem(
+          height: PanelSpacing.target(context),
           value: 'plain',
           child: Text(
             lib.t('Convert to plain text', 'Преобразовать в обычный текст'),
           ),
         ),
         PopupMenuItem(
+          height: PanelSpacing.target(context),
           value: 'delete',
           child: Text(
             lib.t('Delete tag from all notes', 'Удалить тег из всех заметок'),
@@ -2173,6 +2178,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
           key: const ValueKey('shortcuts-dialog'),
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           backgroundColor: Theme.of(ctx).colorScheme.surface,
           surfaceTintColor: Colors.transparent,
           title: Row(
@@ -2214,7 +2222,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ]) ...[
                     Padding(
                       padding: EdgeInsets.only(
-                        top: group.$1 == ShortcutCategory.workspace ? 0 : 14,
+                        top: group.$1 == ShortcutCategory.workspace ? 0 : PanelSpacing.section,
                         bottom: 6,
                       ),
                       child: Text(
@@ -2230,7 +2238,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       if (spec.category == group.$1 &&
                           (!spec.isGlobal || Platform.isWindows))
                         Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3.5),
+                          padding: const EdgeInsets.symmetric(vertical: 2),
                           child: Row(
                             children: [
                               Expanded(
@@ -2632,6 +2640,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             },
                             itemBuilder: (_) => [
                                PopupMenuItem(
+                                 height: PanelSpacing.target(context),
                                  key: const ValueKey('workspace-new-note'),
                                  value: 'new_note',
                                  child: Row(
@@ -2643,6 +2652,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                  ),
                                ),
                                CheckedPopupMenuItem(
+                                 height: PanelSpacing.target(context),
                                  key: const ValueKey('workspace-folders-visibility'),
                                  value: 'folder_section',
                                  checked: !_foldersCollapsed,
@@ -2650,6 +2660,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                ),
                               if (Platform.isWindows)
                                 PopupMenuItem(
+                                  height: PanelSpacing.target(context),
                                   value: 'quick_note',
                                   child: Row(
                                     children: [
@@ -2667,6 +2678,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   ),
                                 ),
                               PopupMenuItem(
+                                height: PanelSpacing.target(context),
                                 value: 'fullscreen',
                                 child: Row(
                                   children: [
@@ -2689,6 +2701,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               ),
                                const PopupMenuDivider(),
                                PopupMenuItem(
+                                 height: PanelSpacing.target(context),
                                  value: 'join_collaboration',
                                  child: Row(
                                    children: [
@@ -2701,6 +2714,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                  ),
                                ),
                                PopupMenuItem(
+                                 height: PanelSpacing.target(context),
                                 value: 'settings',
                                 child: Row(
                                   children: [
@@ -3088,10 +3102,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           onSelected: (v) => guard(() => newFolder(smart: v == 'smart')),
                             itemBuilder: (_) => [
                               PopupMenuItem(
+                                height: PanelSpacing.target(context),
                                 value: 'folder',
                                 child: Text(lib.t('New folder', 'Новая папка')),
                               ),
                               PopupMenuItem(
+                                height: PanelSpacing.target(context),
                                 value: 'smart',
                                 child: Text(
                                   lib.t(
@@ -3429,11 +3445,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                   items: [
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'rename',
                       child: Text(lib.t('Rename (F2)', 'Переименовать (F2)')),
                     ),
                     if (folder.rule != null)
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'edit_smart',
                         child: Text(
                           lib.t('Edit Smart Folder…', 'Настроить критерии…'),
@@ -3441,12 +3459,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     if (folder.rule == null) ...[
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'nested',
                         child: Text(
                           lib.t('Add subfolder', 'Добавить подпапку'),
                         ),
                       ),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'convert_smart',
                         child: Text(
                           lib.t(
@@ -3458,12 +3478,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ],
                     if (folder.parent != null && folder.rule == null)
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'move_root',
                         child: Text(
                           lib.t('Move to top level', 'На верхний уровень'),
                         ),
                       ),
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'delete',
                       child: Text(
                         lib.t('Remove folder', 'Удалить папку'),
@@ -3575,11 +3597,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       onSelected: (v) => guard(() => folderAction(v, folder)),
                       itemBuilder: (_) => [
                         PopupMenuItem(
+                          height: PanelSpacing.target(context),
                           value: 'rename',
                           child: Text(lib.t('Rename', 'Переименовать')),
                         ),
                         if (folder.rule != null)
                           PopupMenuItem(
+                            height: PanelSpacing.target(context),
                             value: 'edit_smart',
                             child: Text(
                               lib.t('Edit Smart Folder…', 'Настроить критерии…'),
@@ -3587,12 +3611,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           ),
                         if (folder.rule == null) ...[
                           PopupMenuItem(
+                            height: PanelSpacing.target(context),
                             value: 'nested',
                             child: Text(
                               lib.t('Add subfolder', 'Добавить подпапку'),
                             ),
                           ),
                           PopupMenuItem(
+                            height: PanelSpacing.target(context),
                             value: 'convert_smart',
                             child: Text(
                               lib.t(
@@ -3604,12 +3630,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ],
                         if (folder.parent != null && folder.rule == null)
                           PopupMenuItem(
+                            height: PanelSpacing.target(context),
                             value: 'move_root',
                             child: Text(
                               lib.t('Move to top level', 'На верхний уровень'),
                             ),
                           ),
                         PopupMenuItem(
+                          height: PanelSpacing.target(context),
                           value: 'delete',
                           child: Text(lib.t('Remove folder', 'Удалить папку')),
                         ),
@@ -3992,12 +4020,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   },
                   itemBuilder: (_) => [
                      CheckedPopupMenuItem(
+                       height: PanelSpacing.target(context),
                        key: const ValueKey('list-density-standard'),
                        value: 'density_standard',
                        checked: !lib.compactNoteList,
                        child: Text(lib.t('Standard list', 'Обычный список')),
                      ),
                      CheckedPopupMenuItem(
+                       height: PanelSpacing.target(context),
                        key: const ValueKey('list-density-compact'),
                        value: 'density_compact',
                        checked: lib.compactNoteList,
@@ -4007,6 +4037,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     if (view == SystemFolders.deleted &&
                         lib.visible(SystemFolders.deleted, '').isNotEmpty) ...[
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         key: const ValueKey('trash-delete-all'),
                         value: 'trash_delete_all',
                         child: Row(
@@ -4030,18 +4061,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       const PopupMenuDivider(),
                     ],
                     CheckedPopupMenuItem(
+                      height: PanelSpacing.target(context),
                       key: const ValueKey('menu-group-date'),
                       value: 'group_date',
                       checked: groupMode == 'date',
                       child: Text(lib.t('Group by date', 'Группировка по дате')),
                     ),
                     CheckedPopupMenuItem(
+                      height: PanelSpacing.target(context),
                       key: const ValueKey('menu-group-tags'),
                       value: 'group_tags',
                       checked: groupMode == 'tags',
                       child: Text(lib.t('Group by tags', 'Группировка по тегам')),
                     ),
                     CheckedPopupMenuItem(
+                      height: PanelSpacing.target(context),
                       key: const ValueKey('menu-group-none'),
                       value: 'group_none',
                       checked: groupMode == 'none',
@@ -4054,12 +4088,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ('title', lib.t('Title', 'Название')),
                     ])
                       CheckedPopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: pair.$1,
                         checked: sortCfg.by == pair.$1,
                         child: Text(pair.$2),
                       ),
                     const PopupMenuDivider(),
                     CheckedPopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'desc',
                       checked: !sortCfg.asc,
                       child: Text(
@@ -4069,6 +4105,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ),
                     CheckedPopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'asc',
                       checked: sortCfg.asc,
                       child: Text(
@@ -4080,12 +4117,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     if (sortCfg.isCustom) ...[
                       const PopupMenuDivider(),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'reset_sort',
                         child: Text(
                           lib.t('Use default sort', 'Сортировка по умолчанию'),
                         ),
                       ),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'make_default',
                         child: Text(
                           lib.t(
@@ -4946,6 +4985,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   }),
                   itemBuilder: (_) => [
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'pin',
                       child: Row(
                         children: [
@@ -4965,6 +5005,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ),
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'move',
                       child: Row(
                         children: [
@@ -4976,6 +5017,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                     if (Platform.isWindows)
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'new_window',
                         child: Row(
                           children: [
@@ -4991,6 +5033,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'protect',
                       child: Row(
                         children: [
@@ -5010,6 +5053,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                     if (n.locked)
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'unprotect',
                         child: Row(
                           children: [
@@ -5021,6 +5065,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     if (!n.locked) ...[
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'structure',
                         child: Row(children: [
                           const Icon(Icons.toc_rounded, size: 20), const SizedBox(width: 10),
@@ -5029,6 +5074,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                       const PopupMenuDivider(),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         key: const ValueKey('note-share-action'),
                         value: 'share',
                         child: Row(
@@ -5040,6 +5086,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'collaborate',
                         child: Row(
                           children: [
@@ -5058,6 +5105,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'duplicate',
                         child: Row(
                           children: [
@@ -5068,6 +5116,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                       ),
                       PopupMenuItem(
+                        height: PanelSpacing.target(context),
                         value: 'copy',
                         child: Row(
                           children: [
@@ -5082,6 +5131,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ],
                     const PopupMenuDivider(),
                     PopupMenuItem(
+                      height: PanelSpacing.target(context),
                       value: 'delete',
                       child: Row(
                         children: [
@@ -5379,6 +5429,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         String title,
         String subtitle,
       ) => ListTile(
+        minTileHeight: PanelSpacing.target(ctx),
+        visualDensity: PanelSpacing.touch(ctx) ? VisualDensity.standard : VisualDensity.compact,
         key: ValueKey('export-fmt-${fmt.name}'),
         shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
         leading: Container(
@@ -5449,7 +5501,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               return SingleChildScrollView(
                 key: const ValueKey('export-note-dialog'),
                 physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, PanelSpacing.bottom),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5489,7 +5541,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         const SizedBox(width: 38),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: PanelSpacing.field),
                     Material(
                       color: cs.surface,
                       borderRadius: AppRadii.brLg,
@@ -5507,6 +5559,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             context: context,
             builder: (ctx) => AlertDialog(
               key: const ValueKey('export-note-dialog'),
+              titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+              contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               title: Row(
                 children: [
                   Icon(share ? AppIcons.share : AppIcons.export, size: 20),
@@ -5773,499 +5828,523 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final scroll = SingleChildScrollView(
         physics: AppMotion.scrollPhysics(context),
         padding: mobileSheet
-            ? const EdgeInsets.fromLTRB(20, 4, 20, 24)
+            ? const EdgeInsets.fromLTRB(16, 4, 16, PanelSpacing.bottom)
             : EdgeInsets.zero,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(AppIcons.link),
-                    title: Text(lib.t('Open shared note…', 'Открыть общую заметку…')),
-                    onTap: () => Navigator.pop(context, true),
-                  ),
-                  Text(
-                    lib.t('Appearance', 'Оформление'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: [
-                      ButtonSegment(
-                        value: 'light',
-                        icon: const Icon(Icons.light_mode_outlined, size: 16),
-                        label: Text(lib.t('Light', 'Светлая')),
-                      ),
-                      ButtonSegment(
-                        value: 'dark',
-                        icon: const Icon(Icons.dark_mode_outlined, size: 16),
-                        label: Text(lib.t('Dark', 'Тёмная')),
-                      ),
-                      ButtonSegment(
-                        value: 'system',
-                        label: Text(lib.t('System', 'Системная')),
-                      ),
-                    ],
-                    selected: {lib.theme},
-                    onSelectionChanged: (v) async {
-                      await lib.preference('theme', v.first);
-                      update(() {});
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  Text(
-                    lib.t('Accent color', 'Акцентный цвет'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      for (final option in FolioTheme.accents)
-                        Tooltip(
-                          message: lib.t(option.en, option.ru),
-                          child: InkWell(
-                            key: ValueKey('accent-${option.id}'),
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () async {
-                              await lib.preference('accent', option.id);
-                              update(() {});
-                            },
-                            child: Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: option.lightPrimary,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: lib.accent == option.id
-                                      ? Theme.of(context).colorScheme.onSurface
-                                      : Colors.transparent,
-                                  width: 2.5,
-                                ),
-                              ),
-                              child: lib.accent == option.id
-                                  ? const Icon(
-                                      Icons.check,
-                                      size: 18,
-                                      color: Colors.white,
-                                    )
-                                  : null,
-                            ),
-                          ),
-                        ),
-                      Tooltip(
-                        message: lib.t('Custom color', 'Свой цвет'),
-                        child: Semantics(
-                          button: true,
-                          selected: AccentHex.normalize(lib.accent) != null,
-                          label: '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
-                          child: InkWell(
-                            key: const ValueKey('accent-custom'),
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () async {
-                              final initial = lib.customAccentHex ?? AccentHex.fromArgb(FolioTheme.resolveAccent(lib.accent).seed.toARGB32());
-                              final chosen = await showDialog<String>(
-                                context: context,
-                                builder: (_) => CustomAccentDialog(initialHex: initial, russian: lib.language == 'ru'),
-                              );
-                              if (chosen == null || !context.mounted) return;
-                              await guard(() => lib.setCustomAccent(chosen));
-                              if (context.mounted) update(() {});
-                            },
-                            child: Container(
-                              key: const ValueKey('accent-custom-swatch'),
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: lib.customAccentHex == null
-                                    ? Theme.of(context).colorScheme.surfaceContainerHighest
-                                    : FolioTheme.resolveAccent(lib.customAccentHex!).seed,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: AccentHex.normalize(lib.accent) != null
-                                      ? Theme.of(context).colorScheme.onSurface
-                                      : Theme.of(context).colorScheme.outlineVariant,
-                                  width: AccentHex.normalize(lib.accent) != null ? 2.5 : 1,
-                                ),
-                              ),
-                              child: Icon(
-                                AccentHex.normalize(lib.accent) != null ? Icons.check
-                                    : lib.customAccentHex == null ? Icons.add : Icons.edit_outlined,
-                                size: 18,
-                                color: lib.customAccentHex == null ? Theme.of(context).colorScheme.onSurface
-                                    : FolioTheme.contrastingOnColor(FolioTheme.resolveAccent(lib.customAccentHex!).seed),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (Platform.isWindows) ...[
-                    const SizedBox(height: 18),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          await lib.resetLayout();
-                          if (mounted) setState(() => _libraryCollapsed = false);
-                          update(() {});
-                        },
-                        icon: const Icon(Icons.view_column_outlined, size: 17),
-                        label: Text(
-                          lib.t('Reset panel widths', 'Сбросить ширину панелей'),
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      lib.t(
-                        'Open last note on startup',
-                        'Открывать последнюю заметку при запуске',
-                      ),
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    value: lib.openLastNoteOnStartup,
-                    onChanged: (v) async {
-                      await lib.preference(
-                        'openLastNoteOnStartup',
-                        v.toString(),
-                      );
-                      update(() {});
-                    },
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      lib.t(
-                        'Automatically sort completed checklist items',
-                        'Автоматически перемещать выполненные задачи вниз',
-                      ),
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    value: lib.autoSortChecklists,
-                    onChanged: (v) async {
-                      await lib.preference('autoSortChecklists', v.toString());
-                      update(() {});
-                    },
-                  ),
-                  if (Platform.isWindows) ...[
-                    const SizedBox(height: 12),
-                    const Divider(),
-                    const SizedBox(height: 10),
-                    Text(
-                      lib.t(
-                        'Quick Note & Browser Integration',
-                        'Быстрая заметка и браузеры',
-                      ),
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        lib.t(
-                          'Keep Quick Note always on top',
-                          'Окно быстрой заметки поверх других окон',
-                        ),
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                      value: lib.quickNoteAlwaysOnTop,
-                      onChanged: (v) async {
-                        await lib.preference(
-                          'quickNoteAlwaysOnTop',
-                          v.toString(),
-                        );
-                        await lib.syncQuickNoteHostSettings();
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(AppIcons.link),
+              title: Text(lib.t('Open shared note…', 'Открыть общую заметку…')),
+              onTap: () => Navigator.pop(context, true),
+            ),
+            Text(
+              lib.t('Appearance', 'Оформление'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: PanelSpacing.field),
+            SegmentedButton<String>(
+              segments: [
+                ButtonSegment(
+                  value: 'light',
+                  icon: const Icon(Icons.light_mode_outlined, size: 16),
+                  label: Text(lib.t('Light', 'Светлая')),
+                ),
+                ButtonSegment(
+                  value: 'dark',
+                  icon: const Icon(Icons.dark_mode_outlined, size: 16),
+                  label: Text(lib.t('Dark', 'Тёмная')),
+                ),
+                ButtonSegment(
+                  value: 'system',
+                  label: Text(lib.t('System', 'Системная')),
+                ),
+              ],
+              selected: {lib.theme},
+              onSelectionChanged: (v) async {
+                await lib.preference('theme', v.first);
+                update(() {});
+              },
+            ),
+            const SizedBox(height: PanelSpacing.section),
+            Text(
+              lib.t('Accent color', 'Акцентный цвет'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: PanelSpacing.field),
+            Wrap(
+              spacing: PanelSpacing.tight,
+              runSpacing: PanelSpacing.tight,
+              children: [
+                for (final option in FolioTheme.accents)
+                  Tooltip(
+                    message: lib.t(option.en, option.ru),
+                    child: InkWell(
+                      key: ValueKey('accent-${option.id}'),
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () async {
+                        await lib.preference('accent', option.id);
                         update(() {});
                       },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        lib.t(
-                          'Continue last Quick Note',
-                          'Продолжать последнюю быструю заметку',
-                        ),
-                        style: const TextStyle(fontSize: 13),
-                      ),
-                      value: lib.quickNoteResumeLast,
-                      onChanged: (v) async {
-                        await lib.preference(
-                          'quickNoteResumeLast',
-                          v.toString(),
-                        );
-                        update(() {});
-                      },
-                    ),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
-                      initialValue: const [
-                        'off',
-                        'bottomRight',
-                        'bottomLeft',
-                        'topRight',
-                        'topLeft',
-                      ].contains(lib.quickNoteHotCorner)
-                          ? lib.quickNoteHotCorner
-                          : 'off',
-                      decoration: InputDecoration(
-                        labelText: lib.t('Hot corner', 'Активный угол'),
-                        isDense: true,
-                      ),
-                      items: [
-                        DropdownMenuItem(
-                          value: 'off',
-                          child: Text(lib.t('Off', 'Выкл')),
-                        ),
-                        DropdownMenuItem(
-                          value: 'bottomRight',
-                          child: Text(
-                            lib.t('Bottom right', 'Правый нижний'),
-                          ),
-                        ),
-                        DropdownMenuItem(
-                          value: 'bottomLeft',
-                          child: Text(
-                            lib.t('Bottom left', 'Левый нижний'),
-                          ),
-                        ),
-                        DropdownMenuItem(
-                          value: 'topRight',
-                          child: Text(
-                            lib.t('Top right', 'Правый верхний'),
-                          ),
-                        ),
-                        DropdownMenuItem(
-                          value: 'topLeft',
-                          child: Text(
-                            lib.t('Top left', 'Левый верхний'),
-                          ),
-                        ),
-                      ],
-                      onChanged: (v) async {
-                        if (v != null) {
-                          await lib.preference('quickNoteHotCorner', v);
-                          await lib.syncQuickNoteHostSettings();
-                          update(() {});
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            await Native.registerUriProtocol(true);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    lib.t(
-                                      'Registered note links for this Windows user',
-                                      'Ссылки на заметки зарегистрированы для текущего пользователя',
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.link, size: 16),
-                          label: Text(
-                            lib.t(
-                              'Enable note links',
-                              'Включить ссылки на заметки',
-                            ),
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(
-                                text: LinkUtils.browserBookmarklet(),
+                      child: SizedBox(
+                        width: PanelSpacing.touch(context) ? 48 : 34,
+                        height: PanelSpacing.touch(context) ? 48 : 34,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: option.lightPrimary,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: lib.accent == option.id
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : Colors.transparent,
+                                width: 2.5,
                               ),
+                            ),
+                            child: lib.accent == option.id
+                                ? const Icon(
+                                    Icons.check,
+                                    size: 18,
+                                    color: Colors.white,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                Tooltip(
+                  message: lib.t('Custom color', 'Свой цвет'),
+                  child: Semantics(
+                    button: true,
+                    selected: AccentHex.normalize(lib.accent) != null,
+                    label:
+                        '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
+                    child: InkWell(
+                      key: const ValueKey('accent-custom'),
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () async {
+                        final initial =
+                            lib.customAccentHex ??
+                            AccentHex.fromArgb(
+                              FolioTheme.resolveAccent(
+                                lib.accent,
+                              ).seed.toARGB32(),
                             );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    lib.t(
-                                      'Browser bookmarklet copied — add it to your bookmarks bar to save web links & selections to Quick Note.',
-                                      'Букмарклет скопирован — добавьте его в закладки браузера для сохранения ссылок и выделенного текста в Quick Note.',
+                        final chosen = await showDialog<String>(
+                          context: context,
+                          builder: (_) => CustomAccentDialog(
+                            initialHex: initial,
+                            russian: lib.language == 'ru',
+                          ),
+                        );
+                        if (chosen == null || !context.mounted) return;
+                        await guard(() => lib.setCustomAccent(chosen));
+                        if (context.mounted) update(() {});
+                      },
+                      child: SizedBox(
+                        width: PanelSpacing.touch(context) ? 48 : 34,
+                        height: PanelSpacing.touch(context) ? 48 : 34,
+                        child: Center(
+                          child: Container(
+                            key: const ValueKey('accent-custom-swatch'),
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: lib.customAccentHex == null
+                                  ? Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest
+                                  : FolioTheme.resolveAccent(
+                                      lib.customAccentHex!,
+                                    ).seed,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: AccentHex.normalize(lib.accent) != null
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : Theme.of(
+                                        context,
+                                      ).colorScheme.outlineVariant,
+                                width: AccentHex.normalize(lib.accent) != null
+                                    ? 2.5
+                                    : 1,
+                              ),
+                            ),
+                            child: Icon(
+                              AccentHex.normalize(lib.accent) != null
+                                  ? Icons.check
+                                  : lib.customAccentHex == null
+                                  ? Icons.add
+                                  : Icons.edit_outlined,
+                              size: 18,
+                              color: lib.customAccentHex == null
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : FolioTheme.contrastingOnColor(
+                                      FolioTheme.resolveAccent(
+                                        lib.customAccentHex!,
+                                      ).seed,
                                     ),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.bookmark_add_outlined, size: 16),
-                          label: Text(
-                            lib.t(
-                              'Copy browser bookmarklet',
-                              'Скопировать букмарклет браузера',
                             ),
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ],
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: lib.language,
-                    decoration: InputDecoration(
-                      labelText: lib.t('Language', 'Язык'),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'en', child: Text('English')),
-                      DropdownMenuItem(value: 'ru', child: Text('Русский')),
-                    ],
-                    onChanged: (v) async {
-                      if (v != null) {
-                        await lib.preference('language', v);
-                        update(() {});
+                  ),
+                ),
+              ],
+            ),
+            if (Platform.isWindows) ...[
+              const SizedBox(height: PanelSpacing.section),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    await lib.resetLayout();
+                    if (mounted) setState(() => _libraryCollapsed = false);
+                    update(() {});
+                  },
+                  icon: const Icon(Icons.view_column_outlined, size: 17),
+                  label: Text(
+                    lib.t('Reset panel widths', 'Сбросить ширину панелей'),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: PanelSpacing.field),
+            SwitchListTile(
+              minTileHeight: PanelSpacing.target(context),
+              dense: true,
+              visualDensity: PanelSpacing.touch(context)
+                  ? VisualDensity.standard
+                  : VisualDensity.compact,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                lib.t(
+                  'Open last note on startup',
+                  'Открывать последнюю заметку при запуске',
+                ),
+                style: const TextStyle(fontSize: 13),
+              ),
+              value: lib.openLastNoteOnStartup,
+              onChanged: (v) async {
+                await lib.preference('openLastNoteOnStartup', v.toString());
+                update(() {});
+              },
+            ),
+            SwitchListTile(
+              minTileHeight: PanelSpacing.target(context),
+              dense: true,
+              visualDensity: PanelSpacing.touch(context)
+                  ? VisualDensity.standard
+                  : VisualDensity.compact,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                lib.t(
+                  'Automatically sort completed checklist items',
+                  'Автоматически перемещать выполненные задачи вниз',
+                ),
+                style: const TextStyle(fontSize: 13),
+              ),
+              value: lib.autoSortChecklists,
+              onChanged: (v) async {
+                await lib.preference('autoSortChecklists', v.toString());
+                update(() {});
+              },
+            ),
+            if (Platform.isWindows) ...[
+              const SizedBox(height: PanelSpacing.field),
+              const Divider(height: 1),
+              const SizedBox(height: PanelSpacing.field),
+              Text(
+                lib.t(
+                  'Quick Note & Browser Integration',
+                  'Быстрая заметка и браузеры',
+                ),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: PanelSpacing.tight),
+              SwitchListTile(
+              minTileHeight: PanelSpacing.target(context),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                visualDensity: PanelSpacing.touch(context)
+                    ? VisualDensity.standard
+                    : VisualDensity.compact,
+                title: Text(
+                  lib.t(
+                    'Keep Quick Note always on top',
+                    'Окно быстрой заметки поверх других окон',
+                  ),
+                  style: const TextStyle(fontSize: 13),
+                ),
+                value: lib.quickNoteAlwaysOnTop,
+                onChanged: (v) async {
+                  await lib.preference('quickNoteAlwaysOnTop', v.toString());
+                  await lib.syncQuickNoteHostSettings();
+                  update(() {});
+                },
+              ),
+              SwitchListTile(
+              minTileHeight: PanelSpacing.target(context),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                visualDensity: PanelSpacing.touch(context)
+                    ? VisualDensity.standard
+                    : VisualDensity.compact,
+                title: Text(
+                  lib.t(
+                    'Continue last Quick Note',
+                    'Продолжать последнюю быструю заметку',
+                  ),
+                  style: const TextStyle(fontSize: 13),
+                ),
+                value: lib.quickNoteResumeLast,
+                onChanged: (v) async {
+                  await lib.preference('quickNoteResumeLast', v.toString());
+                  update(() {});
+                },
+              ),
+              const SizedBox(height: PanelSpacing.tight),
+              DropdownButtonFormField<String>(
+                initialValue:
+                    const [
+                      'off',
+                      'bottomRight',
+                      'bottomLeft',
+                      'topRight',
+                      'topLeft',
+                    ].contains(lib.quickNoteHotCorner)
+                    ? lib.quickNoteHotCorner
+                    : 'off',
+                decoration: InputDecoration(
+                  labelText: lib.t('Hot corner', 'Активный угол'),
+                  isDense: true,
+                ),
+                items: [
+                  DropdownMenuItem(
+                    value: 'off',
+                    child: Text(lib.t('Off', 'Выкл')),
+                  ),
+                  DropdownMenuItem(
+                    value: 'bottomRight',
+                    child: Text(lib.t('Bottom right', 'Правый нижний')),
+                  ),
+                  DropdownMenuItem(
+                    value: 'bottomLeft',
+                    child: Text(lib.t('Bottom left', 'Левый нижний')),
+                  ),
+                  DropdownMenuItem(
+                    value: 'topRight',
+                    child: Text(lib.t('Top right', 'Правый верхний')),
+                  ),
+                  DropdownMenuItem(
+                    value: 'topLeft',
+                    child: Text(lib.t('Top left', 'Левый верхний')),
+                  ),
+                ],
+                onChanged: (v) async {
+                  if (v != null) {
+                    await lib.preference('quickNoteHotCorner', v);
+                    await lib.syncQuickNoteHostSettings();
+                    update(() {});
+                  }
+                },
+              ),
+              const SizedBox(height: PanelSpacing.field),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Native.registerUriProtocol(true);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              lib.t(
+                                'Registered note links for this Windows user',
+                                'Ссылки на заметки зарегистрированы для текущего пользователя',
+                              ),
+                            ),
+                          ),
+                        );
                       }
                     },
-                  ),
-                  if (!Platform.isAndroid) ...[
-                    const SizedBox(height: 17),
-                    const Divider(),
-                    const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
-                        key: const ValueKey('open-shortcuts-dialog'),
-                        onPressed: () => _showShortcutsDialog(),
-                        icon: const Icon(Icons.keyboard_rounded, size: 18),
-                        label: Text(
-                          lib.t(
-                            'Keyboard shortcuts…',
-                            'Настройка горячих клавиш…',
-                          ),
-                        ),
-                      ),
+                    icon: const Icon(Icons.link, size: 16),
+                    label: Text(
+                      lib.t('Enable note links', 'Включить ссылки на заметки'),
                     ),
-                  ],
-                  const SizedBox(height: 17),
-                  const Divider(),
-                  const SizedBox(height: 12),
-                  Text(
-                    lib.t('Keep a copy', 'Резервная копия'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    lib.t(
-                      'Backups include notes and attachments. Protected notes can only be opened by this Windows account or Android installation.',
-                      'Резервные копии включают заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
-                    ),
-                    style: const TextStyle(fontSize: 12, height: 1.6),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 10,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: () => guard(() => lib.backup()),
-                        icon: const Icon(Icons.save_alt, size: 17),
-                        label: Text(lib.t('Export backup', 'Экспорт копии')),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.pop(context);
-                          import();
-                        },
-                        icon: const Icon(Icons.file_upload_outlined, size: 17),
-                        label: Text(lib.t('Import', 'Импорт')),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 17),
-                  const Divider(),
-                  const SizedBox(height: 12),
-                  WebDavSettings(
-                    library: lib,
-                    onSynced: () {
-                      if (mounted) setState(() => selected = null);
-                    },
-                  ),
-                  const SizedBox(height: 22),
-                  Container(
-                    key: const ValueKey('settings-version-card'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerLow,
-                      borderRadius: AppRadii.brMd,
-                      border: Border.all(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .outlineVariant
-                            .withValues(alpha: .45),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            const FocusBrand(),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withValues(alpha: .14),
-                                borderRadius: AppRadii.brPill,
-                              ),
-                              child: Text(
-                                '${lib.t('Version', 'Версия')} $kAppVersion',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: LinkUtils.browserBookmarklet()),
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              lib.t(
+                                'Browser bookmarklet copied — add it to your bookmarks bar to save web links & selections to Quick Note.',
+                                'Букмарклет скопирован — добавьте его в закладки браузера для сохранения ссылок и выделенного текста в Quick Note.',
                               ),
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${lib.t('Native Flutter · Offline first', 'Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
                           ),
-                        ),
-                      ],
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                    label: Text(
+                      lib.t(
+                        'Copy browser bookmarklet',
+                        'Скопировать букмарклет браузера',
+                      ),
                     ),
                   ),
                 ],
               ),
+            ],
+            const SizedBox(height: PanelSpacing.field),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: lib.language,
+              decoration: InputDecoration(labelText: lib.t('Language', 'Язык')),
+              items: const [
+                DropdownMenuItem(value: 'en', child: Text('English')),
+                DropdownMenuItem(value: 'ru', child: Text('Русский')),
+              ],
+              onChanged: (v) async {
+                if (v != null) {
+                  await lib.preference('language', v);
+                  update(() {});
+                }
+              },
+            ),
+            if (!Platform.isAndroid) ...[
+              const SizedBox(height: PanelSpacing.section),
+              const Divider(height: 1),
+              const SizedBox(height: PanelSpacing.field),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('open-shortcuts-dialog'),
+                  onPressed: () => _showShortcutsDialog(),
+                  icon: const Icon(Icons.keyboard_rounded, size: 18),
+                  label: Text(
+                    lib.t('Keyboard shortcuts…', 'Настройка горячих клавиш…'),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: PanelSpacing.section),
+            const Divider(height: 1),
+            const SizedBox(height: PanelSpacing.field),
+            Text(
+              lib.t('Keep a copy', 'Резервная копия'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: PanelSpacing.item),
+            Text(
+              lib.t(
+                'Backups include notes and attachments. Protected notes can only be opened by this Windows account or Android installation.',
+                'Резервные копии включают заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
+              ),
+              style: const TextStyle(fontSize: 12, height: 1.6),
+            ),
+            const SizedBox(height: PanelSpacing.item),
+            Wrap(
+              spacing: 10,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => guard(() => lib.backup()),
+                  icon: const Icon(Icons.save_alt, size: 17),
+                  label: Text(lib.t('Export backup', 'Экспорт копии')),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    import();
+                  },
+                  icon: const Icon(Icons.file_upload_outlined, size: 17),
+                  label: Text(lib.t('Import', 'Импорт')),
+                ),
+              ],
+            ),
+            const SizedBox(height: PanelSpacing.section),
+            const Divider(height: 1),
+            const SizedBox(height: PanelSpacing.field),
+            WebDavSettings(
+              library: lib,
+              onSynced: () {
+                if (mounted) setState(() => selected = null);
+              },
+            ),
+            const SizedBox(height: PanelSpacing.bottom),
+            Container(
+              key: const ValueKey('settings-version-card'),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: PanelSpacing.field,
+              ),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                borderRadius: AppRadii.brMd,
+                border: Border.all(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.outlineVariant.withValues(alpha: .45),
+                ),
+              ),
+              child: Column(
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      const FocusBrand(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.primary.withValues(alpha: .14),
+                          borderRadius: AppRadii.brPill,
+                        ),
+                        child: Text(
+                          '${lib.t('Version', 'Версия')} $kAppVersion',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: PanelSpacing.tight),
+                  Text(
+                    '${lib.t('Native Flutter · Offline first', 'Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       );
       if (mobileSheet) {
         final cs = Theme.of(context).colorScheme;
@@ -6275,10 +6354,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, PanelSpacing.item),
               child: Row(
                 children: [
-                  const SizedBox(width: 38),
+                  const SizedBox(width: 48),
                   Expanded(
                     child: Text(
                       lib.t('Your workspace', 'Ваше пространство'),
@@ -6293,8 +6372,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     haptic: true,
                     onTap: () => Navigator.pop(context),
                     child: Container(
-                      width: 38,
-                      height: 38,
+                      width: 48,
+                      height: 48,
                       decoration: BoxDecoration(
                         color: cs.primary,
                         shape: BoxShape.circle,
@@ -6317,11 +6396,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         key: const ValueKey('settings-dialog'),
         backgroundColor: Theme.of(context).colorScheme.surface,
         surfaceTintColor: Colors.transparent,
+        titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         title: Row(
           children: [
             const Icon(AppIcons.settings, size: 20),
             const SizedBox(width: 12),
-            Text(lib.t('Your workspace', 'Ваше пространство')),
+            Expanded(child: Text(lib.t('Your workspace', 'Ваше пространство'))),
           ],
         ),
         content: SizedBox(width: 530, child: scroll),

@@ -16,6 +16,9 @@ Future<(String, String)?> promptForCollaboration(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+        contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         backgroundColor: Theme.of(context).colorScheme.surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: AppRadii.brXl),
@@ -42,7 +45,7 @@ Future<(String, String)?> promptForCollaboration(
                           'Любой, у кого есть ссылка, сможет редактировать заметку, пока вы не отключите доступ. Поддерживаются текст, списки и чек-листы.',
                         ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: PanelSpacing.section),
                 TextFormField(
                   initialValue: initial,
                   onChanged: (value) => update(() => primary = value.trim()),
@@ -60,7 +63,7 @@ Future<(String, String)?> promptForCollaboration(
                   ),
                 ),
                 if (!joining) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PanelSpacing.field),
                   TextFormField(
                     onChanged: (value) => update(() => key = value.trim()),
                     obscureText: true,

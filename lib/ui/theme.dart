@@ -3,6 +3,25 @@ import 'package:flutter/material.dart';
 import '../data/accent_color.dart';
 
 /// Unified corner radius scale following `.agents/skills/mango-rounded-ui/SKILL.md`.
+/// Shared vertical rhythm for settings, option sheets and inspectors.
+abstract final class PanelSpacing {
+  static const double tight = 4;
+  static const double item = 6;
+  static const double field = 8;
+  static const double section = 12;
+  static const double bottom = 16;
+
+  static bool touch(BuildContext context) =>
+      switch (Theme.of(context).platform) {
+        TargetPlatform.android || TargetPlatform.iOS => true,
+        _ => false,
+      };
+
+  static double target(BuildContext context) => touch(context) ? 48 : 36;
+  static double floatingFieldGap(BuildContext context) =>
+      4 + MediaQuery.textScalerOf(context).scale(8);
+}
+
 class AppRadii {
   static const double xs = 10.0;
   static const double sm = 12.0;
@@ -106,7 +125,8 @@ class FolioTheme {
 
   static Color contrastingOnColor(Color color) =>
       contrastRatio(color, Colors.black) >= contrastRatio(color, Colors.white)
-          ? Colors.black : Colors.white;
+      ? Colors.black
+      : Colors.white;
 
   // Keep the chosen hue whenever possible; adapt a raw swatch only as much
   // as necessary for readable text, links and controls on all neutral surfaces.
@@ -125,9 +145,15 @@ class FolioTheme {
     if (hex != null) {
       final seed = Color(AccentHex.argb(hex)!);
       final darkPrimary = _customPrimary(seed, dark: true);
-      return AccentOption(id: hex, en: 'Custom color', ru: 'Свой цвет',
-        seed: seed, lightPrimary: _customPrimary(seed, dark: false),
-        darkPrimary: darkPrimary, darkOnPrimary: contrastingOnColor(darkPrimary));
+      return AccentOption(
+        id: hex,
+        en: 'Custom color',
+        ru: 'Свой цвет',
+        seed: seed,
+        lightPrimary: _customPrimary(seed, dark: false),
+        darkPrimary: darkPrimary,
+        darkOnPrimary: contrastingOnColor(darkPrimary),
+      );
     }
     return accents.where((a) => a.id == id).firstOrNull ?? accents.first;
   }
@@ -270,6 +296,7 @@ class FolioTheme {
         border: OutlineInputBorder(borderRadius: AppRadii.brMd),
       ),
       popupMenuTheme: PopupMenuThemeData(
+        menuPadding: const EdgeInsets.symmetric(vertical: PanelSpacing.tight),
         color: cs.surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(

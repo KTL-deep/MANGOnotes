@@ -1,3 +1,4 @@
+import 'theme.dart';
 import 'package:flutter/material.dart';
 import '../editor/link_utils.dart';
 import '../library.dart';
@@ -265,6 +266,9 @@ class _LinkDialogState extends State<_LinkDialog> {
         : const <({String blockId, String title, int level})>[];
 
     return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       key: const ValueKey('link-dialog'),
       title: Text(
         widget.editing
@@ -294,7 +298,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                 selected: {_internal},
                 onSelectionChanged: (s) => setState(() => _internal = s.first),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: PanelSpacing.section),
               if (!_internal) ...[
                 TextField(
                   key: const ValueKey('link-url-input'),
@@ -311,7 +315,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                   onChanged: (_) => setState(() {}),
                   onSubmitted: (_) => _submit(),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: PanelSpacing.field),
                 TextField(
                   key: const ValueKey('link-text-input'),
                   controller: _text,
@@ -350,7 +354,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                   onChanged: (_) => _onNoteSearchChanged(),
                   onSubmitted: (_) => _submit(),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: PanelSpacing.item),
                 Container(
                   height: 174,
                   decoration: BoxDecoration(
@@ -424,7 +428,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                     ),
                   ),
                 if (sections.isNotEmpty) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: PanelSpacing.field),
                   DropdownButtonFormField<String?>(
                     key: const ValueKey('link-section-dropdown'),
                     initialValue:
@@ -455,7 +459,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                 ],
               ],
               if (widget.editing) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: PanelSpacing.section),
                 Text(
                   lib.t('Display style', 'Режим отображения'),
                   style: TextStyle(
@@ -464,7 +468,7 @@ class _LinkDialogState extends State<_LinkDialog> {
                     color: cs.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: PanelSpacing.tight),
                 SegmentedButton<LinkDisplayMode>(
                   key: const ValueKey('link-display-mode'),
                   segments: [

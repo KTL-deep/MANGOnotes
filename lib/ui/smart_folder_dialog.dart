@@ -138,12 +138,21 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
     SmartConditionType.created => lib.t('Date created', 'Дата создания'),
     SmartConditionType.updated => lib.t('Date edited', 'Дата изменения'),
     SmartConditionType.folder => lib.t('Source folder', 'Исходная папка'),
-    SmartConditionType.hasAttachments => lib.t('Attachments', 'Наличие вложений'),
-    SmartConditionType.attachmentType => lib.t('Attachment type', 'Тип вложений'),
+    SmartConditionType.hasAttachments => lib.t(
+      'Attachments',
+      'Наличие вложений',
+    ),
+    SmartConditionType.attachmentType => lib.t(
+      'Attachment type',
+      'Тип вложений',
+    ),
     SmartConditionType.hasLinks => lib.t('Links', 'Ссылки'),
     SmartConditionType.hasTable => lib.t('Tables', 'Таблицы'),
     SmartConditionType.hasDrawing => lib.t('Drawings', 'Рисунки'),
-    SmartConditionType.hasChecklist => lib.t('Checklists', 'Наличие чек-листов'),
+    SmartConditionType.hasChecklist => lib.t(
+      'Checklists',
+      'Наличие чек-листов',
+    ),
     SmartConditionType.checklistCompleted => lib.t(
       'Completed tasks',
       'Выполненные задачи',
@@ -163,10 +172,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
       value: lib.tags().isNotEmpty ? lib.tags().first : '*',
     ),
     SmartConditionType.keyword ||
-    SmartConditionType.titleContains => SmartCondition(
-      type: t,
-      value: '',
-    ),
+    SmartConditionType.titleContains => SmartCondition(type: t, value: ''),
     SmartConditionType.created || SmartConditionType.updated => SmartCondition(
       type: t,
       date: const SmartDateFilter(mode: 'last7days'),
@@ -214,10 +220,19 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
 
   List<({String id, String name})> _folderChoices() {
     final result = <({String id, String name})>[
-      (id: SystemFolders.all, name: lib.t('All Notes (any folder)', 'Все заметки (любая папка)')),
+      (
+        id: SystemFolders.all,
+        name: lib.t('All Notes (any folder)', 'Все заметки (любая папка)'),
+      ),
       (id: SystemFolders.notes, name: lib.t('Unfiled Notes', 'Без папки')),
-      (id: SystemFolders.quickNotes, name: lib.t('Quick Notes', 'Быстрые заметки')),
-      (id: SystemFolders.imported, name: lib.t('Imported Notes', 'Импортированные заметки')),
+      (
+        id: SystemFolders.quickNotes,
+        name: lib.t('Quick Notes', 'Быстрые заметки'),
+      ),
+      (
+        id: SystemFolders.imported,
+        name: lib.t('Imported Notes', 'Импортированные заметки'),
+      ),
     ];
     for (final f in lib.folders) {
       if (!f.removed && f.rule == null && f.id != SystemFolders.notes) {
@@ -379,9 +394,9 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                         days: v == 'lastNDays' ? (df.days ?? 14) : null,
                         fromMs: v == 'range'
                             ? (df.fromMs ??
-                                DateTime.now()
-                                    .subtract(const Duration(days: 7))
-                                    .millisecondsSinceEpoch)
+                                  DateTime.now()
+                                      .subtract(const Duration(days: 7))
+                                      .millisecondsSinceEpoch)
                             : null,
                         toMs: v == 'range'
                             ? (df.toMs ?? DateTime.now().millisecondsSinceEpoch)
@@ -412,7 +427,10 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                     if (parsed != null && parsed > 0) {
                       setState(() {
                         _conditions[index] = c.copyWith(
-                          date: SmartDateFilter(mode: 'lastNDays', days: parsed),
+                          date: SmartDateFilter(
+                            mode: 'lastNDays',
+                            days: parsed,
+                          ),
                         );
                       });
                     }
@@ -582,7 +600,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
               style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
             ),
           ),
-        const SizedBox(height: 14),
+        const SizedBox(height: PanelSpacing.section),
         Wrap(
           spacing: 10,
           runSpacing: 8,
@@ -608,7 +626,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: PanelSpacing.field),
         for (int i = 0; i < _conditions.length; i++)
           AnimatedSize(
             duration: AppMotion.duration(context, AppMotion.fast),
@@ -616,10 +634,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
             child: Container(
               key: ValueKey('sf-cond-$i'),
               margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 8,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: widget.asSheet ? cs.surface : cs.surfaceContainerLow,
                 borderRadius: AppRadii.brMd,
@@ -637,10 +652,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                     isDense: true,
                     items: [
                       for (final t in SmartConditionType.values)
-                        DropdownMenuItem(
-                          value: t,
-                          child: Text(_typeLabel(t)),
-                        ),
+                        DropdownMenuItem(value: t, child: Text(_typeLabel(t))),
                     ],
                     onChanged: (t) {
                       if (t != null) {
@@ -670,9 +682,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                     onChanged: (neg) {
                       if (neg != null) {
                         setState(() {
-                          _conditions[i] = _conditions[i].copyWith(
-                            negate: neg,
-                          );
+                          _conditions[i] = _conditions[i].copyWith(negate: neg);
                         });
                       }
                     },
@@ -716,7 +726,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
             label: Text(lib.t('Add filter', 'Добавить критерий')),
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: PanelSpacing.tight),
         Text(
           lib.t(
             'Currently matches ${lib.noteCount(matchCount)}',
@@ -805,7 +815,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: PanelSpacing.section),
             Flexible(
               child: SingleChildScrollView(
                 physics: AppMotion.scrollPhysics(context),
@@ -818,6 +828,9 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
     }
 
     return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       key: const ValueKey('smart-folder-dialog'),
       title: Text(titleText),
       content: SizedBox(

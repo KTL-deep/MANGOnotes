@@ -146,7 +146,9 @@ class _FocusInspectorState extends State<FocusInspector> {
               .where((t) => t.isNotEmpty)
               .toSet();
     final inlineTags = hidden ? <String>{} : n.tagSet.difference(tags);
-    final backlinks = hidden ? const <({Note source, List<BacklinkOccurrence> occurrences})>[] : lib.backlinkGroupsTo(n);
+    final backlinks = hidden
+        ? const <({Note source, List<BacklinkOccurrence> occurrences})>[]
+        : lib.backlinkGroupsTo(n);
     final matches = _adding && !hidden
         ? TagUtils.suggestions(
             lib.tags(),
@@ -183,7 +185,12 @@ class _FocusInspectorState extends State<FocusInspector> {
       color: cs.surfaceContainerLow,
       child: ListView(
         primary: false,
-        padding: EdgeInsets.fromLTRB(14, widget.close == null ? 36 : 8, 14, 24),
+        padding: EdgeInsets.fromLTRB(
+          14,
+          widget.close == null ? 24 : 6,
+          14,
+          PanelSpacing.bottom,
+        ),
         children: [
           if (widget.close != null)
             Align(
@@ -196,9 +203,10 @@ class _FocusInspectorState extends State<FocusInspector> {
               ),
             ),
           if (!hidden) ...[
-            if (widget.close != null) const SizedBox(height: 16),
+            if (widget.close != null)
+              const SizedBox(height: PanelSpacing.section),
             heading(Icons.toc_rounded, lib.t('Outline', 'Структура')),
-            const SizedBox(height: 12),
+            const SizedBox(height: PanelSpacing.field),
             if (sections.isEmpty)
               Text(
                 lib.t(
@@ -223,10 +231,14 @@ class _FocusInspectorState extends State<FocusInspector> {
                       key: ValueKey('inspector-heading-${section.blockId}'),
                       borderRadius: AppRadii.brXs,
                       onTap: () => widget.jump(section.blockId),
-                      child: Padding(
+                      child: Container(
+                        constraints: BoxConstraints(
+                          minHeight: PanelSpacing.target(context),
+                        ),
+                        alignment: AlignmentDirectional.centerStart,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
-                          vertical: 9,
+                          vertical: PanelSpacing.item,
                         ),
                         child: Row(
                           children: [
@@ -261,9 +273,9 @@ class _FocusInspectorState extends State<FocusInspector> {
                     ),
                   ),
                 ),
-            const SizedBox(height: 24),
+            const SizedBox(height: PanelSpacing.bottom),
             heading(Icons.sell_outlined, lib.t('Tags', 'Теги')),
-            const SizedBox(height: 12),
+            const SizedBox(height: PanelSpacing.field),
             Wrap(
               spacing: 6,
               runSpacing: 7,
@@ -280,7 +292,7 @@ class _FocusInspectorState extends State<FocusInspector> {
               ],
             ),
             if (_adding) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: PanelSpacing.item),
               TextField(
                 key: const ValueKey('inspector-tag-input'),
                 controller: _tag,
@@ -313,12 +325,15 @@ class _FocusInspectorState extends State<FocusInspector> {
                   ),
                 ),
             ],
-            const SizedBox(height: 24),
+            const SizedBox(height: PanelSpacing.bottom),
             heading(Icons.link, lib.t('Backlinks', 'Обратные ссылки')),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.item),
             if (backlinks.isEmpty)
               Text(
-                lib.t('No notes link here yet.', 'На эту заметку пока нет ссылок.'),
+                lib.t(
+                  'No notes link here yet.',
+                  'На эту заметку пока нет ссылок.',
+                ),
                 style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
               )
             else
@@ -329,52 +344,93 @@ class _FocusInspectorState extends State<FocusInspector> {
                     '${group.source.effectiveTitle.isEmpty ? lib.t('Untitled note', 'Заметка без названия') : group.source.effectiveTitle}${group.occurrences.length > 1 ? ' · ${group.occurrences.length}' : ''}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
                 for (final (index, occurrence) in group.occurrences.indexed)
                   if (index < 3 || _expandedBacklinks.contains(group.source.id))
                     InkWell(
-                      key: ValueKey(index == 0
-                          ? 'inspector-backlink-${group.source.id}'
-                          : 'inspector-backlink-${group.source.id}-$index'),
+                      key: ValueKey(
+                        index == 0
+                            ? 'inspector-backlink-${group.source.id}'
+                            : 'inspector-backlink-${group.source.id}-$index',
+                      ),
                       borderRadius: AppRadii.brXs,
                       onTap: () => widget.openBacklink(occurrence.location),
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 40),
-                        child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(occurrence.isCard ? Icons.link : Icons.subdirectory_arrow_right,
-                                size: 15, color: cs.onSurfaceVariant),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: LayoutBuilder(builder: (context, constraints) {
-                                final maxPrefix = (constraints.maxWidth /
-                                    (MediaQuery.textScalerOf(context).scale(12) * .65)).floor().clamp(4, 25);
-                                final prefix = occurrence.before.runes.toList();
-                                final before = prefix.length > maxPrefix
-                                    ? '…${String.fromCharCodes(prefix.skip(prefix.length - maxPrefix))}'
-                                    : occurrence.before;
-                                return Text.rich(
-                                TextSpan(children: [
-                                  TextSpan(text: before),
-                                  TextSpan(text: occurrence.isCard && occurrence.match.isEmpty
-                                      ? lib.t('Link to note', 'Ссылка на заметку') : occurrence.match,
-                                      style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-                                  TextSpan(text: occurrence.after),
-                                ]),
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant, height: 1.3),
-                              );
-                              }),
-                            ),
-                          ],
+                        constraints: BoxConstraints(
+                          minHeight: PanelSpacing.target(context),
                         ),
-                      ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: PanelSpacing.item,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                occurrence.isCard
+                                    ? Icons.link
+                                    : Icons.subdirectory_arrow_right,
+                                size: 15,
+                                color: cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final maxPrefix =
+                                        (constraints.maxWidth /
+                                                (MediaQuery.textScalerOf(
+                                                      context,
+                                                    ).scale(12) *
+                                                    .65))
+                                            .floor()
+                                            .clamp(4, 25);
+                                    final prefix = occurrence.before.runes
+                                        .toList();
+                                    final before = prefix.length > maxPrefix
+                                        ? '…${String.fromCharCodes(prefix.skip(prefix.length - maxPrefix))}'
+                                        : occurrence.before;
+                                    return Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(text: before),
+                                          TextSpan(
+                                            text:
+                                                occurrence.isCard &&
+                                                    occurrence.match.isEmpty
+                                                ? lib.t(
+                                                    'Link to note',
+                                                    'Ссылка на заметку',
+                                                  )
+                                                : occurrence.match,
+                                            style: TextStyle(
+                                              color: cs.primary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          TextSpan(text: occurrence.after),
+                                        ],
+                                      ),
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: cs.onSurfaceVariant,
+                                        height: 1.3,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                 if (group.occurrences.length > 3)
@@ -385,10 +441,17 @@ class _FocusInspectorState extends State<FocusInspector> {
                         _expandedBacklinks.add(group.source.id);
                       }
                     }),
-                    style: TextButton.styleFrom(alignment: Alignment.centerLeft),
-                    child: Text(_expandedBacklinks.contains(group.source.id)
-                        ? lib.t('Show fewer', 'Свернуть')
-                        : lib.t('Show ${group.occurrences.length - 3} more', 'Ещё ${group.occurrences.length - 3}')),
+                    style: TextButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                    ),
+                    child: Text(
+                      _expandedBacklinks.contains(group.source.id)
+                          ? lib.t('Show fewer', 'Свернуть')
+                          : lib.t(
+                              'Show ${group.occurrences.length - 3} more',
+                              'Ещё ${group.occurrences.length - 3}',
+                            ),
+                    ),
                   ),
               ],
           ],
