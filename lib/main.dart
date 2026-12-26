@@ -41,7 +41,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.8.1',
+  defaultValue: '1.8.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();

@@ -295,6 +295,9 @@ class _WebDavSettingsState extends State<WebDavSettings> {
     builder: (context, _) {
       final enabled = !_busy && !_lib.syncing;
       final checked = _checked;
+      // Outlined inputs float their labels over their top borders. Keep
+      // clearance above each field, including at larger accessibility sizes.
+      final fieldGap = 8.0 + MediaQuery.textScalerOf(context).scale(8.0);
       final canConnect =
           enabled &&
           _hasDraft &&
@@ -330,6 +333,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               'Укажите HTTPS-адрес папки или файла и пароль приложения. Проверка и закрытие настроек не меняют действующее подключение. Защищённые заметки остаются на устройстве.',
             ),
           ),
+          SizedBox(height: fieldGap),
           TextField(
             key: const ValueKey('webdav-url-input'),
             controller: _url,
@@ -340,6 +344,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               hintText: 'https://cloud.example/remote.php/dav/files/login/',
             ),
           ),
+          SizedBox(height: fieldGap),
           TextField(
             key: const ValueKey('webdav-user-input'),
             controller: _user,
@@ -349,6 +354,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               labelText: _lib.t('Username', 'Имя пользователя'),
             ),
           ),
+          SizedBox(height: fieldGap),
           TextField(
             key: const ValueKey('webdav-password-input'),
             controller: _password,
@@ -359,8 +365,8 @@ class _WebDavSettingsState extends State<WebDavSettings> {
               labelText: _lib.t('App password', 'Пароль приложения'),
             ),
           ),
+          const SizedBox(height: 12),
           if (_resolved.isNotEmpty) ...[
-            const SizedBox(height: 8),
             Text(
               '${_mode(_v2)}: $_resolved',
               key: const ValueKey('webdav-resolved-url'),
@@ -391,6 +397,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                   ),
                 ),
               ),
+            const SizedBox(height: 8),
           ],
           Text(_matchesSaved
               ? _lib.t('Automatic sync preferences are saved here, without syncing.',
