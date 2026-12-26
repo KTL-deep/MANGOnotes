@@ -53,7 +53,7 @@
     <!-- Home Screen Widget for instant Quick Note capture -->
     <receiver
         android:name=".QuickNoteWidgetProvider"
-        android:label="@string/quick_note_widget_label"
+        android:label="@string/widget_quick_label"
         android:exported="true">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -63,6 +63,21 @@
           android:resource="@xml/quick_note_widget_info" />
     </receiver>
 
+    <activity android:name=".WidgetActionActivity" android:exported="false"
+        android:excludeFromRecents="true" android:noHistory="true"
+        android:taskAffinity="" android:theme="@android:style/Theme.NoDisplay" />
+    <activity android:name=".WidgetConfigActivity" android:exported="true"
+        android:excludeFromRecents="true" android:taskAffinity="">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>
+    </activity>
+    <receiver android:name=".PinnedNoteWidgetProvider" android:label="@string/widget_note_label" android:exported="false">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/pinned_note_widget_info"/>
+    </receiver>
+    <receiver android:name=".ChecklistWidgetProvider" android:label="@string/widget_check_label" android:exported="false">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/checklist_widget_info"/>
+    </receiver>
     <provider
         android:name=".PreviewProvider"
         android:authorities="studio.folio.app.preview"

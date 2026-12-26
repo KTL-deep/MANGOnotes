@@ -242,10 +242,17 @@ class Native {
     return await tryCall('registerUriProtocol', {'enabled': enabled}) == true;
   }
 
-  static Future<void> notifyChanged({String? noteId}) async {
-    if (Platform.isWindows) {
-      await tryCall('notifyChanged', {if (noteId != null) 'noteId': noteId});
+  static Future<void> notifyChanged({String? noteId, bool? widgetAllow}) async {
+    if (Platform.isWindows || Platform.isAndroid) {
+      await tryCall('notifyChanged', {
+        if (noteId != null) 'noteId': noteId,
+        if (Platform.isAndroid && widgetAllow != null) 'widgetAllow': widgetAllow,
+      });
     }
+  }
+
+  static Future<void> hideWidgetNote(String noteId) async {
+    if (Platform.isAndroid) await tryCall('widgetHide', {'noteId': noteId});
   }
 
   static Future<void> saveWindowState() async {

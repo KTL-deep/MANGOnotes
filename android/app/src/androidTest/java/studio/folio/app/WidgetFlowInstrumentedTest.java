@@ -1,0 +1,231 @@
+package studio.folio.app;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.appwidget.AppWidgetHost;
+import android.appwidget.AppWidgetHostView;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Build;
+import android.os.SystemClock;
+import android.view.View;
+import android.widget.ListView;
+import android.widget.TextView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.io.File;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import static org.junit.Assert.*;
+
+/**
+ * Disposable CI emulator only. Real AppWidgetHost binds the actual provider,
+ * invokes the configuration Activity, then sends row PendingIntents through
+ * RemoteViews. No test-only production routes or direct checkbox DB writes.
+ */
+@RunWith(AndroidJUnit4.class)
+public final class WidgetFlowInstrumentedTest {
+  private final Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+  private final Context c=ins.getTargetContext();
+  private final String fixture="widget-ci-"+java.util.UUID.randomUUID();
+  private void waitUntil(String reason,BooleanSupplier condition) {
+    long limit=SystemClock.elapsedRealtime()+30000;
+    while(SystemClock.elapsedRealtime()<limit) {
+      if(condition.getAsBoolean()) return;
+      SystemClock.sleep(200);
+    }
+    fail(reason);
+  }
+  private String text(AppWidgetHostView view,int id) {
+    AtomicReference<String> result=new AtomicReference<>("");
+    ins.runOnMainSync(()->{
+      TextView field=view.findViewById(id);
+      if(field!=null) result.set(field.getText().toString());
+    });
+    return result.get();
+  }
+  private void seed() throws Exception {
+    assertTrue("Widget flow must run only on a disposable emulator",
+      Build.FINGERPRINT.contains("generic")||Build.FINGERPRINT.contains("sdk_gphone")
+          ||Build.MODEL.contains("sdk_gphone"));
+    assertNull("No already-running repository may receive synthetic fixture writes",MainActivity.widgetHost.get());
+    try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(new File(c.getFilesDir(),"folio.sqlite"),null)) {
+      db.execSQL("CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,payload TEXT NOT NULL)");
+      db.execSQL("CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY,value TEXT NOT NULL)");
+      JSONObject n=new JSONObject().put("id",fixture).put("folder","notes")
+          .put("title","Mango widget synthetic test").put("tags","").put("cipher","")
+          .put("locked",false).put("purged",false).put("pinned",false)
+          .put("created",System.currentTimeMillis()).put("updated",System.currentTimeMillis())
+          .put("deleted",JSONObject.NULL).put("blocks",new JSONArray().put(new JSONObject()
+              .put("id","task").put("type","check").put("text","Check this").put("done",false)
+              .put("marks",new JSONArray())));
+      JSONArray blocks=n.getJSONArray("blocks");
+      for(int i=1;i<=4;i++) blocks.put(new JSONObject().put("id","task"+i)
+          .put("type","check").put("text","Synthetic item "+i).put("done",false)
+          .put("marks",new JSONArray()));
+      db.execSQL("INSERT INTO records VALUES(?,'note',?)",new Object[]{fixture,n.toString()});
+    }
+  }
+  private Activity choose(int widgetId) {
+    Intent i=new Intent(c,WidgetConfigActivity.class).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,widgetId);
+    return ins.startActivitySync(i);
+  }
+  private boolean stored(boolean done) {
+    try(WidgetNotes store=new WidgetNotes(c)) {
+      WidgetNotes.Note n=store.find(fixture);
+      return n!=null&&n.items.size()==5&&n.items.get(0).done==done;
+    }
+  }
+  private void resize(AppWidgetManager manager,int id,AppWidgetHostView view,int w,int h) {
+    android.os.Bundle options=new android.os.Bundle();
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,h);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,h);
+    ins.runOnMainSync(()->{
+      manager.updateAppWidgetOptions(id,options);
+      HomeWidgetProvider.render(c,id);
+    });
+    int expected=new WidgetLayout(w,h,c.getResources().getConfiguration().fontScale).rows;
+    waitUntil("Widget updated for width/height "+w+"×"+h,()->{
+      AtomicReference<Integer> visible=new AtomicReference<>(0);
+      ins.runOnMainSync(()->{
+        int count=0;
+        for(int row:HomeWidgetProvider.ROWS) {
+          View item=view.findViewById(row);
+          if(item!=null&&item.getVisibility()==View.VISIBLE) count++;
+        }
+        visible.set(count);
+      });
+      return visible.get()==expected&&text(view,R.id.widget_row0).contains("Check this");
+    });
+    // AppWidgetHost has its own padding and actual child dimensions.
+    ins.runOnMainSync(()->{
+      float dp=c.getResources().getDisplayMetrics().density;
+      int pxw=Math.round(w*dp)+view.getPaddingLeft()+view.getPaddingRight();
+      int pxh=Math.round(h*dp)+view.getPaddingTop()+view.getPaddingBottom();
+      view.measure(View.MeasureSpec.makeMeasureSpec(pxw,View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(pxh,View.MeasureSpec.EXACTLY));
+      view.layout(0,0,pxw,pxh);
+      if(view.getChildCount()>0) WidgetLayoutInstrumentedTest.assertContained(view.getChildAt(0),"Bound host resized "+w+"×"+h);
+    });
+  }
+  @Test public void actualHostConfigurationAndColdWarmToggle() throws Exception {
+    seed();
+    AppWidgetManager manager=AppWidgetManager.getInstance(c);
+    AppWidgetHost host=new AppWidgetHost(c,8027);
+    int id=host.allocateAppWidgetId();
+    Activity config=null;
+    try {
+      assertTrue("CI must grant widget bind permission to the synthetic host",
+          manager.bindAppWidgetIdIfAllowed(id,new ComponentName(c,ChecklistWidgetProvider.class)));
+      android.os.Bundle options=new android.os.Bundle();
+      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,260);
+      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,220);
+      manager.updateAppWidgetOptions(id,options);
+      config=choose(id);
+      final Activity selector=config;
+      waitUntil("Chooser built list",()->{
+        AtomicReference<Boolean> found=new AtomicReference<>(false);
+        ins.runOnMainSync(()->{
+          ListView list=findList(selector.getWindow().getDecorView());
+          found.set(list!=null&&list.getAdapter()!=null);
+        });
+        return found.get();
+      });
+      ins.runOnMainSync(()->{
+        ListView list=findList(selector.getWindow().getDecorView());
+        assertNotNull(list);
+        int target=-1;
+        for(int p=0;p<list.getCount();p++)
+          if("Mango widget synthetic test".equals(list.getItemAtPosition(p).toString())) target=p;
+        assertTrue("Synthetic note shown in configuration",target>=0);
+        list.performItemClick(null,target,list.getItemIdAtPosition(target));
+      });
+      assertEquals(fixture,HomeWidgetProvider.selected(c,id));
+
+      // Keep a real foreground configuration Activity as the host surface so
+      // Android applies the same RemoteViews/PendingIntent path as a launcher.
+      config=choose(id);
+      final Activity surface=config;
+      AtomicReference<AppWidgetHostView> ref=new AtomicReference<>();
+      ins.runOnMainSync(()->{
+        host.startListening();
+        AppWidgetHostView view=host.createView(c,id,manager.getAppWidgetInfo(id));
+        surface.setContentView(view);
+        ref.set(view);
+        HomeWidgetProvider.render(c,id);
+      });
+      AppWidgetHostView view=ref.get();
+      waitUntil("Widget displays selected checklist",()->text(view,R.id.widget_row0).contains("Check this"));
+      assertTrue(stored(false));
+      resize(manager,id,view,160,180);
+      resize(manager,id,view,480,360);
+      resize(manager,id,view,220,220);
+
+      // Cold repository: tap the actual rendered item, which must open Mango.
+      ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
+      waitUntil("Cold action persisted on real app startup",()->stored(true));
+      waitUntil("Cold action updated actual widget host",()->text(view,R.id.widget_row0).startsWith("☑"));
+      MainActivity engineOwner=MainActivity.widgetHost.get();
+      assertNotNull(engineOwner);
+      assertTrue(engineOwner.widgetReady);
+
+      // Warm repository: show the host over the main app and click again.
+      // Keep the existing MainActivity/engine, do not create another Library.
+      ins.runOnMainSync(()->engineOwner.moveTaskToBack(true));
+      waitUntil("Warm action starts from a rendered checked row",()->text(view,R.id.widget_row0).startsWith("☑"));
+      ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
+      waitUntil("Warm action persisted via existing Flutter repository",()->stored(false));
+      waitUntil("Warm action updated actual widget host",()->text(view,R.id.widget_row0).startsWith("☐"));
+      assertSame(engineOwner,MainActivity.widgetHost.get());
+
+      // A host restart reconstructs the view from the persisted selection
+      // and the committed database rather than a cached preview.
+      ins.runOnMainSync(()->{
+        host.stopListening();
+        host.startListening();
+        HomeWidgetProvider.render(c,id);
+      });
+      waitUntil("Host restart shows committed state",()->text(view,R.id.widget_row0).startsWith("☐"));
+      assertEquals(fixture,HomeWidgetProvider.selected(c,id));
+      ins.runOnMainSync(engineOwner::finishAndRemoveTask);
+      waitUntil("Android disposed original Flutter host",()->MainActivity.widgetHost.get()==null);
+      ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
+      waitUntil("Fresh Flutter engine loads persisted selection and saves next cold toggle",()->stored(true));
+      waitUntil("Widget host refreshed after cold restart",()->text(view,R.id.widget_row0).startsWith("☑"));
+
+      // Remove the visible text before a protected/deleted state is committed.
+      ins.runOnMainSync(()->HomeWidgetProvider.clearNote(c,fixture));
+      waitUntil("Invalidated widget does not display previous checklist",
+          ()->!text(view,R.id.widget_row0).contains("Check this"));
+    } finally {
+      final Activity surface=config;
+      ins.runOnMainSync(()->{
+        if(surface!=null&&!surface.isFinishing()) surface.finish();
+        host.stopListening();
+        host.deleteAppWidgetId(id);
+      });
+    }
+  }
+
+  private static ListView findList(View view) {
+    if(view instanceof ListView) return (ListView)view;
+    if(view instanceof android.view.ViewGroup) {
+      android.view.ViewGroup group=(android.view.ViewGroup)view;
+      for(int i=0;i<group.getChildCount();i++) {
+        ListView result=findList(group.getChildAt(i)); if(result!=null) return result;
+      }
+    }
+    return null;
+  }
+}

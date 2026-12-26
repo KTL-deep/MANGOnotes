@@ -140,6 +140,88 @@ void main() {
   }
 
   for (final phone in [false, true]) {
+    testWidgets('contextual backlinks reveal the exact rich-text occurrence and return: phone=$phone', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = phone ? 1.5 : 1.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final lib = await _open(tester, phone ? const Size(320, 844) : const Size(1280, 800));
+      final target = lib.notes.first;
+      final paragraph = '${List.filled(25, 'Длинный абзац текста.\n').join()}Первое упоминание, затем второе упоминание.';
+      final first = paragraph.indexOf('Первое упоминание');
+      final second = paragraph.indexOf('второе упоминание');
+      final block = <String, dynamic>{'id':'long-link','type':'text','text':paragraph,'marks':[
+        {'a':first,'b':first+17,'s':'note:sample'},
+        {'a':second,'b':second+17,'s':'note:sample#heading'},
+        {'a':second,'b':second+6,'s':'bold'},
+      ]};
+      final heading = <String,dynamic>{'id':'folded','type':'text','text':'Скрытый раздел','collapsed':true,'marks':[
+        {'a':0,'b':14,'s':'heading'},
+      ]};
+      final source = Note(id:'context-source',title:'Источник',folder:'work',blocks:[
+        heading, block,
+        {'id':'third-link','type':'check','text':'Третий пункт','marks':[{'a':0,'b':12,'s':'note:sample'}]},
+        {'id':'card-link','type':'link','noteId':'sample','display':'card','title':'Карточка ссылки'},
+      ]);
+      target.blocks.add({'id':'reverse','type':'text','text':'Цикл','marks':[{'a':0,'b':4,'s':'note:context-source'}]});
+      lib.notes.addAll([source, Note(id:'secret-backlink',title:'PRIVATE TITLE',locked:true,blocks:[block])]);
+      lib.unlocked.add('secret-backlink');
+      lib.changed(source);
+      await tester.pumpAndSettle();
+      if (phone) await _tap(tester, find.text('Все заметки').first);
+      await _tap(tester, _k('swipe-sample'));
+      Future<void> inspector() async {
+        if (phone) {
+          await _tap(tester,_k('note-more-menu'));
+          await _tap(tester,find.text('Структура и теги'));
+        } else if (_k('focus-inspector').evaluate().isEmpty) {
+          await _tap(tester,_k('inspector-toggle'));
+        }
+      }
+      await inspector();
+      final hit = _k('inspector-backlink-context-source-1');
+      await tester.ensureVisible(hit);
+      await tester.pumpAndSettle();
+      expect(find.text('Источник · 4'),findsOneWidget);
+      expect(find.textContaining('PRIVATE TITLE'),findsNothing);
+      final snippet = tester.widget<Text>(find.descendant(of:hit,matching:find.byType(Text)));
+      expect(snippet.textSpan!.toPlainText(),contains('второе упоминание'));
+      expect(_k('inspector-backlink-context-source-3'),findsNothing);
+      await _tap(tester,hit);
+      final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      expect(editor.widget.note,source);
+      expect(heading['collapsed'],false);
+      expect(editor.controller(block).findHighlights,[(start:second,end:second+17)]);
+      final field=find.byWidgetPredicate((w)=>w is TextField&&w.controller==editor.controller(block));
+      final editable = tester.state<EditableTextState>(find.descendant(of:field,matching:find.byType(EditableText)));
+      final render=editable.renderEditable;
+      final rect=render.getLocalRectForCaret(TextPosition(offset:second));
+      final caret=render.localToGlobal(rect.center);
+      expect(caret.dy,inInclusiveRange(60,phone?800:760));
+      expect(editable.widget.focusNode.hasFocus,false);
+      if (phone) {
+        await _tap(tester,find.byTooltip('Назад'));
+      } else {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<NoteEditor>(find.byType(NoteEditor)).note,target);
+      await inspector();
+      final more=_k('inspector-backlink-more-context-source');
+      final inspectorScroll = find.descendant(of: _k('focus-inspector'), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(more, 180, scrollable: inspectorScroll);
+      await tester.pumpAndSettle();
+      await _tap(tester,more);
+      final card=_k('inspector-backlink-context-source-3');
+      await tester.scrollUntilVisible(card, 150, scrollable: inspectorScroll);
+      await tester.pumpAndSettle();
+      await _tap(tester,card);
+      expect(tester.widget<NoteEditor>(find.byType(NoteEditor)).note,source);
+      expect(tester.takeException(),isNull);
+    });
+  }
+
+  for (final phone in [false, true]) {
     testWidgets(
       'Ordinary typing has no word chips but tag and link completion remain '
       '(phone: $phone)',
