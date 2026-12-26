@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../data/accent_color.dart';
 
 /// Unified corner radius scale following `.agents/skills/mango-rounded-ui/SKILL.md`.
 class AppRadii {
@@ -96,8 +97,40 @@ class FolioTheme {
     ),
   ];
 
-  static AccentOption resolveAccent(String id) =>
-      accents.where((a) => a.id == id).firstOrNull ?? accents.first;
+  /// Contrast ratio for opaque foreground/background colors (WCAG).
+  static double contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    return la > lb ? (la + .05) / (lb + .05) : (lb + .05) / (la + .05);
+  }
+
+  static Color contrastingOnColor(Color color) =>
+      contrastRatio(color, Colors.black) >= contrastRatio(color, Colors.white)
+          ? Colors.black : Colors.white;
+
+  // Keep the chosen hue whenever possible; adapt a raw swatch only as much
+  // as necessary for readable text, links and controls on all neutral surfaces.
+  static Color _customPrimary(Color seed, {required bool dark}) {
+    final surface = dark ? const Color(0xff393a35) : const Color(0xffe7e9e1);
+    final end = dark ? Colors.white : Colors.black;
+    for (var step = 0; step <= 100; step++) {
+      final candidate = Color.lerp(seed, end, step / 100)!;
+      if (contrastRatio(candidate, surface) >= 4.5) return candidate;
+    }
+    return end;
+  }
+
+  static AccentOption resolveAccent(String id) {
+    final hex = AccentHex.normalize(id);
+    if (hex != null) {
+      final seed = Color(AccentHex.argb(hex)!);
+      final darkPrimary = _customPrimary(seed, dark: true);
+      return AccentOption(id: hex, en: 'Custom color', ru: 'Свой цвет',
+        seed: seed, lightPrimary: _customPrimary(seed, dark: false),
+        darkPrimary: darkPrimary, darkOnPrimary: contrastingOnColor(darkPrimary));
+    }
+    return accents.where((a) => a.id == id).firstOrNull ?? accents.first;
+  }
 
   static ThemeData build({required bool dark, required String accentId}) {
     final accent = resolveAccent(accentId);

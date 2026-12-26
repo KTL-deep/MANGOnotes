@@ -36,6 +36,8 @@ import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
+import 'ui/custom_accent_dialog.dart';
+import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
 
 final captureKey = GlobalKey();
@@ -479,7 +481,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: 12),
+              const SizedBox(height: 6),
               Expanded(child: sidebar(includeTags: false)),
               if (footer != null)
                 ConstrainedBox(
@@ -2746,6 +2748,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   final searchFocus = FocusNode();
+  ButtonStyle _sidebarIconStyle(bool phone, {double phoneSize = 44}) => IconButton.styleFrom(
+    fixedSize: Size.square(phone ? phoneSize : 32),
+    minimumSize: Size.square(phone ? phoneSize : 32),
+    padding: EdgeInsets.zero,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
   Widget? _globalTags({bool desktop = false}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
@@ -2753,7 +2761,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (tags.isEmpty) return null;
     final header = Padding(
       padding: EdgeInsets.fromLTRB(
-        19, desktop || phone ? 2 : 12, 12, desktop || phone ? 2 : 6,
+        16, desktop || phone ? 1 : 6, 10, 1,
       ),
       child: Row(
         children: [
@@ -2761,10 +2769,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             key: const ValueKey('tag-colors'),
             tooltip: lib.t('Tag colors', 'Цвета тегов'),
             onPressed: _chooseTagColor,
-            style: IconButton.styleFrom(
-              foregroundColor: cs.onSurfaceVariant,
-              minimumSize: Size.square(phone ? 48 : 36),
-              padding: EdgeInsets.zero,
+            style: _sidebarIconStyle(phone, phoneSize: 48).copyWith(
+              foregroundColor: WidgetStatePropertyAll(cs.onSurfaceVariant),
             ),
             icon: const Icon(Icons.palette_outlined, size: 17),
           ),
@@ -2780,12 +2786,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               key: const ValueKey('tag-bulk-delete'),
               tooltip: lib.t('Delete selected tags', 'Удалить выбранные теги'),
               icon: Icon(Icons.delete_outline, size: 16, color: cs.error),
+              style: _sidebarIconStyle(phone),
               onPressed: _bulkDeleteSelectedTags,
             ),
             IconButton(
               key: const ValueKey('tag-filter-clear'),
               tooltip: lib.t('Clear tag filter', 'Сбросить фильтр тегов'),
               icon: const Icon(Icons.close, size: 16),
+              style: _sidebarIconStyle(phone),
               onPressed: () => choose(SystemFolders.all),
             ),
           ],
@@ -2798,9 +2806,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               'showGlobalTags',
               (!lib.showGlobalTags).toString(),
             )),
-            style: phone
-                ? IconButton.styleFrom(minimumSize: const Size.square(48))
-                : null,
+            style: _sidebarIconStyle(phone, phoneSize: 48),
             icon: Icon(
               lib.showGlobalTags ? Icons.expand_less_rounded : Icons.expand_more_rounded,
               size: 20,
@@ -2815,7 +2821,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       children: [
         if (selectedTags.length > 1)
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(18, 0, 16, 4),
             child: Wrap(
               spacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -2840,10 +2846,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
           ),
         Padding(
-          padding: EdgeInsets.fromLTRB(phone ? 24 : 18, 4, 18, 12),
+          padding: EdgeInsetsDirectional.fromSTEB(phone ? 20 : 16, 2, 16, 8),
           child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
+            runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               for (final tag in tags)
@@ -2922,7 +2928,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         children: [
           if (phone) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 8, 12, 0),
+              padding: const EdgeInsetsDirectional.fromSTEB(18, 4, 12, 0),
               child: Row(children: [
                 const Expanded(child: FocusBrand(phone: true)),
                   if (lib.hasWebDavConfig)
@@ -2955,7 +2961,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             _searchField(launcher: true),
           ],
           Padding(
-            padding: EdgeInsets.fromLTRB(phone ? 20 : 18, phone ? 6 : 0, 12, 2),
+            padding: EdgeInsetsDirectional.fromSTEB(phone ? 20 : 18, phone ? 3 : 0, 12, 1),
             child: Row(children: [
               Expanded(child: Text(
                 lib.t('Folders', 'Папки'), maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -2963,6 +2969,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     letterSpacing: -.3))),
               IconButton(
                 tooltip: lib.t('New folder', 'Новая папка'),
+                style: _sidebarIconStyle(phone),
                 onPressed: () => guard(() => newFolder()),
                 icon: const Icon(Icons.add, size: 21),
               ),
@@ -3008,7 +3015,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       color: candidates.isNotEmpty
                           ? cs.primary.withValues(alpha: .16)
                           : null,
-                      padding: const EdgeInsets.fromLTRB(20, 2, 12, 2),
+                      padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 12, 0),
                       child: Row(children: [
                         Expanded(child: Text(lib.t('On My Device', 'На устройстве'),
                           maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -3016,6 +3023,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           color: cs.onSurfaceVariant))),
                         PopupMenuButton<String>(
                           tooltip: lib.t('Create folder', 'Создать папку'),
+                          style: _sidebarIconStyle(phone),
                           icon: const Icon(Icons.more_horiz, size: 18),
                           onSelected: (v) => guard(() => newFolder(smart: v == 'smart')),
                             itemBuilder: (_) => [
@@ -3054,7 +3062,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }(),
                   ]),
                   if (tags != null) tags,
-                  Divider(height: 22, indent: 18, endIndent: 18, color: cs.outlineVariant.withValues(alpha: .6)),
+                  Divider(height: 11, indent: 18, endIndent: 18, color: cs.outlineVariant.withValues(alpha: .6)),
                   group([
                     nav(
                       SystemFolders.recent,
@@ -3098,7 +3106,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       lib.t('Recently Deleted', 'Недавно удалённые'),
                     ),
                   ]),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
                 ],
               ),
             ),
@@ -3160,7 +3168,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         return AnimatedContainer(
           duration: AppMotion.duration(context, AppMotion.fast),
           height: activeDrag ? 18 : 0,
-          margin: EdgeInsets.only(left: 16.0 + depth * 14.0, right: 16.0),
+          margin: EdgeInsetsDirectional.only(start: 16.0 + depth.clamp(0, 4) * 10.0, end: 16.0),
           alignment: Alignment.center,
           child: hovering
               ? Container(
@@ -3242,7 +3250,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         surfaceTintColor: Colors.transparent,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: (MediaQuery.sizeOf(context).width - 48).clamp(120.0, 320.0)),
+            child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
@@ -3251,11 +3261,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 color: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(width: 8),
-              Text(
-                f.name,
+              Flexible(child: Text(
+                f.name, maxLines: 2, overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
+              )),
             ],
+          ),
           ),
         ),
       );
@@ -3344,7 +3355,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final active = view == id;
     final count = lib.countForView(id);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: .5),
       child: GestureDetector(
         onSecondaryTapDown: (folder != null && folder.id != 'notes')
             ? (d) async {
@@ -3418,28 +3429,42 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           child: Material(
             color: Colors.transparent,
             borderRadius: AppRadii.brSm,
-            child: InkWell(
+            child: Semantics(
+              selected: active,
+              button: true,
+              child: InkWell(
+              key: ValueKey('sidebar-nav-$id'),
               borderRadius: AppRadii.brSm,
               onTap: () {
                 sidebarFocus.requestFocus();
                 choose(id);
               },
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: 10 + depth * 12.0,
-                  right: 10,
-                  top: phone ? 13 : 7,
-                  bottom: phone ? 13 : 7,
-                ),
-                child: Row(
+              child: LayoutBuilder(builder: (context, box) {
+                final maxIndent = (box.maxWidth * .12).clamp(10.0, 42.0);
+                return ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: phone ? 44 : 30),
+                  child: Padding(
+                    padding: EdgeInsetsDirectional.fromSTEB(
+                      10 + (depth * 10.0).clamp(0, maxIndent),
+                      phone ? 6 : 4, 8, phone ? 6 : 4,
+                    ),
+                    child: Row(
                   children: [
                     if (hasChildren)
-                      GestureDetector(
+                      Semantics(
+                        button: true,
+                        label: collapsed.contains(id) ? lib.t('Expand folder', 'Развернуть папку') : lib.t('Collapse folder', 'Свернуть папку'),
+                        child: GestureDetector(
+                        key: ValueKey('sidebar-folder-expand-$id'),
+                        behavior: HitTestBehavior.opaque,
                         onTap: () => setState(() {
                           if (!collapsed.add(id)) collapsed.remove(id);
                         }),
-                        child: AnimatedRotation(
-                          turns: collapsed.contains(id) ? -0.25 : 0.0,
+                        child: SizedBox(width: phone ? 30 : 20, height: phone ? 28 : 20,
+                        child: Center(child: AnimatedRotation(
+                          turns: collapsed.contains(id)
+                              ? (Directionality.of(context) == TextDirection.rtl ? .25 : -.25)
+                              : 0.0,
                           duration: AppMotion.duration(context, AppMotion.fast),
                           curve: AppMotion.enterCurve,
                           child: Icon(
@@ -3447,6 +3472,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             size: 16,
                             color: cs.onSurfaceVariant,
                           ),
+                        ))),
                         ),
                       ),
                 Icon(
@@ -3456,7 +3482,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ? cs.primary
                       : smart ? cs.onSurfaceVariant : cs.onSurface,
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     name,
@@ -3469,13 +3495,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                Text(
-                  '$count',
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: box.maxWidth * .22),
+                  child: Text(
+                  '$count', maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: phone ? 17 : 12,
+                    fontSize: phone ? 16 : 12,
                     color: cs.onSurfaceVariant,
                   ),
-                ),
+                )),
                 if (folder != null && folder.id != 'notes' && !hideFolderDots)
                   SizedBox(
                     key: ValueKey('folder-dots-${folder.id}'),
@@ -3531,7 +3559,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ],
             ),
           ),
-        ),
+        );
+      }),
+      ),
+      ),
       ),
       ),
       ),
@@ -4183,31 +4214,43 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           (showGroupHeaders &&
                               noteGroupLabel(notes[index + 1], groupMode) !=
                                   group);
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (showGroupHeaders && start && group.isNotEmpty)
-                            Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                2,
-                                index == 0 ? 0 : 14,
-                                0,
-                                6,
-                              ),
-                              child: Text(
-                                group,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ClipRRect(
-                            borderRadius: BorderRadius.vertical(
-                              top: Radius.circular(start ? AppRadii.lg : 0),
-                              bottom: Radius.circular(end ? AppRadii.lg : 0),
-                            ),
-                            child: LongPressDraggable<_NoteDrag>(
+                      final grouped = showGroupHeaders && group.isNotEmpty;
+                      final paneBackground = phone ? cs.surface : cs.surfaceContainerLow;
+                      // One continuous rounded card for each existing contiguous
+                      // group, rendered in lazy segments rather than eagerly
+                      // building every note in the group.
+                      final groupBackground = grouped
+                          ? Color.alphaBlend((cs.brightness == Brightness.dark
+                              ? Colors.black.withValues(alpha: .16)
+                              : cs.onSurface.withValues(alpha: .045)), paneBackground)
+                          : paneBackground;
+                      return Padding(
+                        padding: EdgeInsets.only(top: grouped && start && index > 0 ? 8 : 0),
+                        child: ClipRRect(
+                          key: grouped ? ValueKey('note-group-segment-${n.id}') : null,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(start ? AppRadii.lg : 0),
+                            bottom: Radius.circular(end ? AppRadii.lg : 0),
+                          ),
+                          child: ColoredBox(
+                            key: grouped ? ValueKey('note-group-surface-${n.id}') : null,
+                            color: groupBackground,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (grouped && start)
+                                  Padding(
+                                    padding: const EdgeInsetsDirectional.fromSTEB(14, 8, 14, 3),
+                                    child: Semantics(header: true, child: Text(
+                                      group,
+                                      key: ValueKey('note-group-header-${n.id}'),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+                                          color: cs.onSurface),
+                                    )),
+                                  ),
+                          LongPressDraggable<_NoteDrag>(
                               data: _NoteDrag(
                                 selectedIds.contains(n.id)
                                     ? selectedIds.toList()
@@ -4259,6 +4302,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 shareLabel: lib.t('Share', 'Отправить'),
                                 deleteLabel: lib.t('Delete', 'Удалить'),
                                 activeOpenId: _openSwipeNoteId,
+                                backgroundColor: grouped ? groupBackground : null,
                                 onPin: () {
                                   if (selectedIds.contains(n.id)) {
                                     final items = _multiSelectedNotes;
@@ -4307,11 +4351,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     _showMovedToTrashSnackBar(n);
                                   }
                                 },
-                                child: noteCard(n, notes),
+                                child: noteCard(n, notes, groupBackground: grouped ? groupBackground : null),
                               ),
                             ),
+                              ],
+                            ),
                           ),
-                        ],
+                        ),
                       );
                     },
                   ),
@@ -4525,13 +4571,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Widget noteCard(Note n, List<Note> currentList) {
+  Widget noteCard(Note n, List<Note> currentList, {Color? groupBackground}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
     final compact = lib.compactNoteList;
     final thumbnailSize = compact ? 40.0 : 54.0;
-    final padY = compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0);
-    final gap = compact ? 1.0 : 3.0;
+    final grouped = groupBackground != null;
+    final padY = grouped
+        ? (compact ? (phone ? 6.0 : 4.0) : (phone ? 9.0 : 7.0))
+        : (compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0));
+    final gap = compact ? 1.0 : (grouped ? 2.0 : 3.0);
+    final rowBackground = groupBackground ?? (phone ? cs.surface : cs.surfaceContainerLow);
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
     final preview = n.locked ? '' : n.cardPreview;
@@ -4566,8 +4616,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           borderRadius: AppRadii.brSm,
           color: isMultiSelected || selected?.id == n.id
               ? Color.alphaBlend(cs.primary.withValues(alpha: isMultiSelected ? .26 : .18),
-                  phone ? cs.surface : cs.surfaceContainerLow)
-              : phone ? cs.surface : cs.surfaceContainerLow,
+                  rowBackground)
+              : rowBackground,
         ),
         clipBehavior: Clip.antiAlias,
         child: Material(
@@ -5746,6 +5796,52 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                      Tooltip(
+                        message: lib.t('Custom color', 'Свой цвет'),
+                        child: Semantics(
+                          button: true,
+                          selected: AccentHex.normalize(lib.accent) != null,
+                          label: '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
+                          child: InkWell(
+                            key: const ValueKey('accent-custom'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
+                              final initial = lib.customAccentHex ?? AccentHex.fromArgb(FolioTheme.resolveAccent(lib.accent).seed.toARGB32());
+                              final chosen = await showDialog<String>(
+                                context: context,
+                                builder: (_) => CustomAccentDialog(initialHex: initial, russian: lib.language == 'ru'),
+                              );
+                              if (chosen == null || !context.mounted) return;
+                              await guard(() => lib.setCustomAccent(chosen));
+                              if (context.mounted) update(() {});
+                            },
+                            child: Container(
+                              key: const ValueKey('accent-custom-swatch'),
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: lib.customAccentHex == null
+                                    ? Theme.of(context).colorScheme.surfaceContainerHighest
+                                    : FolioTheme.resolveAccent(lib.customAccentHex!).seed,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AccentHex.normalize(lib.accent) != null
+                                      ? Theme.of(context).colorScheme.onSurface
+                                      : Theme.of(context).colorScheme.outlineVariant,
+                                  width: AccentHex.normalize(lib.accent) != null ? 2.5 : 1,
+                                ),
+                              ),
+                              child: Icon(
+                                AccentHex.normalize(lib.accent) != null ? Icons.check
+                                    : lib.customAccentHex == null ? Icons.add : Icons.edit_outlined,
+                                size: 18,
+                                color: lib.customAccentHex == null ? Theme.of(context).colorScheme.onSurface
+                                    : FolioTheme.contrastingOnColor(FolioTheme.resolveAccent(lib.customAccentHex!).seed),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                   if (Platform.isWindows) ...[
@@ -5965,6 +6061,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ],
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: lib.language,
                     decoration: InputDecoration(
                       labelText: lib.t('Language', 'Язык'),
@@ -6063,11 +6160,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                     child: Column(
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 6,
                           children: [
                             const FocusBrand(),
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
