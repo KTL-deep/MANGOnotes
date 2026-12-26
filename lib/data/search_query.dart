@@ -42,14 +42,22 @@ class SearchQuery {
     final hits = <SearchRange>[];
     for (final word in words) {
       var from = 0;
+      SearchRange? pending;
       while (from < lower.length) {
         final at = lower.indexOf(word, from);
         if (at < 0) break;
         final end = at + word.length;
-        hits.add((start: offsets?[at].start ?? at,
-          end: offsets?[end - 1].end ?? end));
+        final next = (start: offsets?[at].start ?? at,
+          end: offsets?[end - 1].end ?? end);
+        if (pending != null && next.start <= pending.end) {
+          pending = (start: pending.start, end: next.end > pending.end ? next.end : pending.end);
+        } else {
+          if (pending != null) hits.add(pending);
+          pending = next;
+        }
         from = at + 1;
       }
+      if (pending != null) hits.add(pending);
     }
     hits.sort((a, b) => a.start.compareTo(b.start));
     final merged = <SearchRange>[];
@@ -65,6 +73,22 @@ class SearchQuery {
     return merged;
   }
 
+  /// Binary lookup for the sorted, nonoverlapping ranges; rich-text rendering
+  /// may query thousands of boundaries and must not scan every match each time.
+  static bool containsOffset(List<SearchRange> hits, int offset) {
+    var lo = 0;
+    var hi = hits.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (hits[mid].end <= offset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo < hits.length && hits[lo].start <= offset;
+  }
+
   /// Keep the first actual body/tag/file/link hit visible even if it is
   /// thousands of characters past the ordinary preview. Prefer a little
   /// leading context and never cut a surrogate pair.
@@ -72,13 +96,16 @@ class SearchQuery {
     if (isEmpty) return preview;
     var candidate = preview;
     var hits = ranges(candidate);
+    final titleHits = ranges(title);
+    if (hits.isEmpty && matches(title) && titleHits.isNotEmpty && titleHits.last.end <= 35) {
+      return preview;
+    }
     if (hits.isEmpty) {
       candidate = fullPreview();
       hits = ranges(candidate);
-      final titleHits = ranges(title);
-      if (hits.isEmpty && titleHits.isNotEmpty && titleHits.first.start > 12) {
+      if (hits.isEmpty && titleHits.isNotEmpty && titleHits.last.end > 35) {
         candidate = title;
-        hits = titleHits;
+        hits = titleHits.where((hit) => hit.end > 35).toList();
       }
     }
     if (hits.isEmpty) return preview;

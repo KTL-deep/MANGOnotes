@@ -4061,6 +4061,62 @@ tags: [работа, #план]
     dropNote.locked = false;
     lib.notifyListeners();
     await uiController.pump(const Duration(milliseconds: 120));
+    // Exercise global search and explicit row picking in the actual Windows
+    // app surface using only this QA library. Input is injected through its
+    // real search field, then selection is driven with pointer gestures.
+    final pickNote = lib.create(n.folder)..title = 'QA Поиск ЁЖ NativePick';
+    pickNote.blocks = [
+      {'id':'qa-pick-first','type':'text','list':'number','text':'ЁЖ NativePick first',
+       'marks':[{'a':0,'b':2,'s':'bold'}]},
+      {'id':'qa-pick-keep','type':'check','done':true,'text':'Keep checked','marks':[]},
+      {'id':'qa-pick-last','type':'check','done':false,'text':'NativePick last','marks':[]},
+    ];
+    lib.changed(pickNote);
+    await uiController.pump(const Duration(milliseconds: 220));
+    final searchField = find.byKey(const ValueKey('focus-search'));
+    await uiController.tap(searchField);
+    final input = uiController.widget<TextField>(searchField);
+    input.controller!.text = 'ёж nativepick';
+    input.onChanged!('ёж nativepick');
+    await uiController.pump(const Duration(milliseconds: 220));
+    await selectDropNote(pickNote);
+    final pickEditor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final pickCtrl = pickEditor.controller(pickNote.blocks.first);
+    final pickField = find.byWidgetPredicate((w) => w is TextField && w.controller == pickCtrl);
+    final pickEditable = uiController.state<EditableTextState>(
+      find.descendant(of: pickField, matching: find.byType(EditableText))).renderEditable;
+    bool hasSearchPaint(RenderEditable r) => (r.text as TextSpan).children!.whereType<TextSpan>().any(
+      (s) => s.text == 'ЁЖ' && s.style?.backgroundColor != null &&
+          s.style?.fontWeight == FontWeight.w700);
+    check(hasSearchPaint(pickEditable),
+      'Native Windows global search highlights matched Cyrillic in bold note text');
+    input.controller!.clear();
+    input.onChanged!('');
+    await uiController.pump(const Duration(milliseconds: 180));
+    check(!hasSearchPaint(pickEditable), 'Clearing native global search removes transient text highlight');
+    final pickSnapshot = jsonEncode(pickNote.blocks);
+    final pickBox = pickEditable.getBoxesForSelection(
+      const TextSelection(baseOffset:0,extentOffset:2)).first;
+    final pickMouse = await uiController.createGesture(kind:ui.PointerDeviceKind.mouse, buttons:kSecondaryMouseButton);
+    await pickMouse.down(pickEditable.localToGlobal(pickBox.toRect().center));
+    await pickMouse.up();
+    await uiController.pump(const Duration(milliseconds:180));
+    final pickMenu = uiController.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar));
+    final pickAction = pickMenu.buttonItems!.where((i) => i.label=='Выбрать пункты…' || i.label=='Select items…').firstOrNull;
+    check(pickAction != null, 'Windows secondary menu offers explicit list-item selection');
+    pickAction?.onPressed?.call();
+    await uiController.pump(const Duration(milliseconds:180));
+    await uiController.tap(find.byKey(const ValueKey('pick-list-item-qa-pick-last')));
+    await uiController.pump(const Duration(milliseconds:120));
+    check(jsonEncode(pickNote.blocks)==pickSnapshot, 'Picking a checklist row does not toggle completion');
+    await uiController.tap(find.byKey(const ValueKey('delete-selected-list-items')));
+    await uiController.pump(const Duration(milliseconds:180));
+    check(pickNote.blocks.single['id']=='qa-pick-keep' && pickNote.blocks.single['done']==true,
+      'Native Windows deletes only explicitly picked nonadjacent list items');
+    pickEditor.undo();
+    await uiController.pump(const Duration(milliseconds:180));
+    check(jsonEncode(pickNote.blocks)==pickSnapshot, 'Native Windows undo restores picked items and formatting');
+
     // Windows COM spelling results through the actual editor secondary-click
     // route. No user library data is used; this Note is not added to lib.notes.
     final spellFixture = Note(id: 'native-spelling-menu', blocks: [

@@ -62,6 +62,10 @@ void main() {
     expect(q.ranges('🙂 ЁЖ and ENGLISH'),
         [(start:3,end:5), (start:10,end:17)]);
     expect(SearchQuery('aba ba').ranges('ababa'), [(start:0,end:5)]);
+    final many = SearchQuery('a').ranges('a' * 100000);
+    expect(many, [(start:0,end:100000)]);
+    expect(SearchQuery.containsOffset(many, 99999), true);
+    expect(SearchQuery.containsOffset(many, 100000), false);
     final snippet = q.snippet('Title', 'start', () => '${'x' * 400} ёж English');
     expect(snippet.startsWith('…'), true);
     expect(q.ranges(snippet).length, 2);

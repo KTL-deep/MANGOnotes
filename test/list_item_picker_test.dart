@@ -94,4 +94,34 @@ void main() {
     expect(note.blocks.map((b)=>b['text']), ['First','Second']);
     expect(find.byKey(const ValueKey('pick-list-item-one')), findsNothing);
   });
+  testWidgets('Android narrow whole-list selection has explicit Delete and undo', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320,800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final lib = Library()..autoCorrect=false;
+    addTearDown(lib.dispose);
+    final note = Note(id:'delete-range-mobile', title:'List', blocks:[
+      item('one','First','bullet'), item('two','Second','bullet'),
+      item('three','Third','bullet'),
+    ]);
+    await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:TargetPlatform.android),
+        home:Scaffold(body:NoteEditor(note:note, lib:lib, changed:(){}))));
+    final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+    await tester.longPress(fieldFor(editor, note.blocks.first));
+    await tester.pumpAndSettle();
+    tester.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar))
+        .buttonItems!.singleWhere((b)=>b.label=='Select list').onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Delete selection'), findsOneWidget);
+    await tester.tap(find.byTooltip('Delete selection'));
+    await tester.pumpAndSettle();
+    expect(note.blocks.single['text'],'');
+    expect(note.blocks.single['list'],isNull);
+    editor.undo();
+    await tester.pumpAndSettle();
+    expect(note.blocks.map((b)=>b['text']),['First','Second','Third']);
+    expect(tester.takeException(),isNull);
+  });
+
 }

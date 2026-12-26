@@ -363,7 +363,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         key: const ValueKey('focus-inspector'),
         note: n,
         lib: lib,
-        globalSearch: !_canInspect(n) || query.trim().isEmpty ? null : SearchQuery(query),
+        globalSearch: !_canInspect(n) || query.trim().isEmpty || !SearchQuery(query).matches(n.plain)
+            ? null : SearchQuery(query),
         close: close,
         activeBlockId: identical(section?.$1, n) ? section?.$2 : null,
         jump: (blockId) {

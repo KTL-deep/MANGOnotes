@@ -25,7 +25,7 @@ TextSpan searchHighlightSpan(
     for (var i = 0; i + 1 < cuts.length; i++)
       TextSpan(
         text: text.substring(cuts[i], cuts[i+1]),
-        style: (hits.any((hit) => hit.start <= cuts[i] && cuts[i] < hit.end)
+        style: (SearchQuery.containsOffset(hits, cuts[i])
             ? searchHighlightStyle(context) : const TextStyle()).merge(
           composing != null && composing.start <= cuts[i] && cuts[i] < composing.end
               ? const TextStyle(decoration: TextDecoration.underline) : null,

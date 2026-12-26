@@ -598,7 +598,7 @@ class MarkController extends SearchHighlightController {
                           highlight.range.start <= sorted[i] &&
                           sorted[i] < highlight.range.end
                       ? TextStyle(backgroundColor: highlight.color)
-                      : searchHits.any((m) => m.start <= sorted[i] && sorted[i] < m.end)
+                      : SearchQuery.containsOffset(searchHits, sorted[i])
                       ? searchHighlightStyle(context)
                       : findHighlights.any(
                           (m) => m.start <= sorted[i] && sorted[i] < m.end,
@@ -6547,44 +6547,52 @@ class NoteEditorState extends State<NoteEditor> {
                   },
                 ),
               ),
-              if (_rangePick != null ||
-                  (_rangeAnchor != null &&
-                      Theme.of(context).platform == TargetPlatform.android))
+              if (_rangePick != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(
-                    children: [
-                      if (_rangePick != null)
-                        Expanded(
-                          child: Text(
-                            lib.t(
-                              'Scroll and tap the end of the selection.',
-                              'Прокрутите и коснитесь конца выделения.',
-                            ),
-                          ),
-                        )
-                      else ...[
-                        const Spacer(),
+                  child: Row(children: [
+                    Expanded(child: Text(lib.t(
+                      'Scroll and tap the end of the selection.',
+                      'Прокрутите и коснитесь конца выделения.',
+                    ))),
+                    IconButton(
+                      tooltip: lib.t('Clear selection', 'Снять выделение'),
+                      onPressed: _clearBlockRange,
+                      icon: const Icon(AppIcons.close),
+                    ),
+                  ]),
+                )
+              else if (_rangeAnchor != null &&
+                  Theme.of(context).platform == TargetPlatform.android)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.end,
+                      children: [
                         TextButton.icon(
                           onPressed: _copyBlockRange,
                           icon: const Icon(AppIcons.copy, size: 18),
-                          label: Text(
-                            lib.t('Copy selection', 'Скопировать выделенное'),
-                          ),
+                          label: Text(lib.t('Copy selection', 'Скопировать выделенное')),
                         ),
                         TextButton(
                           onPressed: _cutBlockRange,
                           child: Text(lib.t('Cut', 'Вырезать')),
                         ),
-                        IconButton(tooltip: lib.t('Delete selection', 'Удалить выделенное'),
-                            onPressed: _deleteBlockRange, icon: const Icon(Icons.delete_outline)),
+                        IconButton(
+                          tooltip: lib.t('Delete selection', 'Удалить выделенное'),
+                          onPressed: _deleteBlockRange,
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                        IconButton(
+                          tooltip: lib.t('Clear selection', 'Снять выделение'),
+                          onPressed: _clearBlockRange,
+                          icon: const Icon(AppIcons.close),
+                        ),
                       ],
-                      IconButton(
-                        tooltip: lib.t('Clear selection', 'Снять выделение'),
-                        onPressed: _clearBlockRange,
-                        icon: const Icon(AppIcons.close),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               if (phone && _pickedListItems == null)
@@ -6752,6 +6760,7 @@ class NoteEditorState extends State<NoteEditor> {
         ),
       );
     }
+    _cancelItemSelection();
     _clearBlockRange();
     _history.add(snapshot);
     if (_history.length > 150) _history.removeAt(0);

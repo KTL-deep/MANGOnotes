@@ -94,7 +94,11 @@ class TagPill extends StatelessWidget {
       dark: dark,
       tone: TagColorScope.maybeOf(context)?.tagColorFor(tag),
     );
-    final labelText = tag.replaceFirst(RegExp(r'^#+'), '');
+    final bareTag = tag.replaceFirst(RegExp(r'^#+'), '');
+    // The global matcher includes the literal '#' prefix. Reveal that prefix
+    // only when it belongs to a search hit, so the exact matched text is visible.
+    final labelText = searchQuery?.ranges(tag).any((r) => r.start < tag.length - bareTag.length) == true
+        ? tag : bareTag;
     final dotSize = fontSize * .58;
     final content = Container(
       padding: EdgeInsets.fromLTRB(
