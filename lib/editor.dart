@@ -24,6 +24,7 @@ import 'editor/list_table_utils.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
 import 'editor/table_block.dart';
+import 'editor/title_capitalization.dart';
 import 'library.dart';
 import 'models.dart';
 import 'platform.dart';
@@ -779,6 +780,11 @@ class NoteEditorState extends State<NoteEditor> {
   });
 
   void recordChange() {
+    if (_backlinkHighlight != null) {
+      _backlinkHighlight = null;
+      _sectionJumpVersion++;
+      _jumpingToSection = false;
+    }
     final snapshot = document();
     if (_history.isEmpty || _history.last != snapshot) {
       _history.add(snapshot);
@@ -790,6 +796,9 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void restoreSnapshot(String snapshot) {
+    _backlinkHighlight = null;
+    _sectionJumpVersion++;
+    _jumpingToSection = false;
     _pendingQuoteEnter = null;
     _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
@@ -845,6 +854,7 @@ class NoteEditorState extends State<NoteEditor> {
   String? _outlineJumpId;
   int _sectionJumpVersion = 0;
   bool _jumpingToSection = false;
+  BacklinkLocation? _backlinkHighlight;
   bool _outlineUpdateQueued = false;
 
   bool get _outlineAvailable =>
@@ -983,6 +993,7 @@ class NoteEditorState extends State<NoteEditor> {
       _reportedOutlineNote = null;
       _outlineJumpId = null;
       _jumpingToSection = false;
+      _backlinkHighlight = null;
       _sectionJumpVersion++;
     }
   }
@@ -1177,9 +1188,64 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
+  /// Reveal the actual reference without opening the keyboard or following
+  /// the link again. Re-resolve on arrival (auto-title sync may have occurred).
+  bool focusBacklink(BacklinkLocation location) {
+    if (!_outlineAvailable || note.id != location.sourceNoteId) return false;
+    final targetNote = lib.notes.where((n) => n.id == location.targetNoteId).firstOrNull;
+    final resolved = targetNote == null ? null : LinkUtils.resolveBacklink(note, targetNote, location);
+    final blockId = resolved?.blockId;
+    if (blockId == null) return false;
+    final source = note;
+    final idx = note.blocks.indexWhere((b) => b['id'] == blockId);
+    if (idx < 0) return false;
+    final jumpVersion = ++_sectionJumpVersion;
+    for (var i = idx - 1; i >= 0; i--) {
+      if (note.blocks[i]['collapsed'] == true && SectionTree.sectionEnd(note.blocks, i) > idx) {
+        note.blocks[i]['collapsed'] = false;
+      }
+    }
+    setState(() => _backlinkHighlight = resolved);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      bool valid() => mounted && identical(note, source) && _outlineAvailable &&
+          jumpVersion == _sectionJumpVersion && _backlinkHighlight == resolved;
+      if (!valid()) return;
+      final anchor = _blockKeys[blockId]?.currentContext;
+      if (anchor == null) return;
+      _jumpingToSection = true;
+      await Scrollable.ensureVisible(anchor, duration: const Duration(milliseconds: 220), alignment: .2);
+      if (!valid()) return;
+      final render = _renderEditableFor(blockId);
+      if (render != null && resolved?.start != null) {
+        // A reference can be many lines into a long paragraph. Reveal the
+        // actual caret rectangle, not merely the beginning of the block.
+        final text = controllers[blockId]?.text;
+        if (text != null && resolved!.start! <= text.length) {
+          final caret = render.getLocalRectForCaret(TextPosition(offset: resolved.start!));
+          final viewport = _documentViewportKey.currentContext?.findRenderObject();
+          if (viewport is RenderBox && viewport.hasSize && _scrollController.hasClients) {
+            final dy = render.localToGlobal(caret.center).dy - viewport.localToGlobal(Offset.zero).dy;
+            final position = _scrollController.position;
+            final destination = (position.pixels + dy - viewport.size.height * .45)
+                .clamp(position.minScrollExtent, position.maxScrollExtent);
+            await _scrollController.animateTo(destination, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+          } else {
+            render.showOnScreen(rect: caret.inflate(10), duration: const Duration(milliseconds: 180));
+          }
+        }
+      }
+      if (!valid()) return;
+      _jumpingToSection = false;
+      _scheduleOutlineUpdate();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+    return true;
+  }
+
   /// Expands any collapsed ancestor section and focuses/scrolls to [blockId].
   void focusSection(String blockId) {
     if (!_canFind) return;
+    if (_backlinkHighlight != null) setState(() => _backlinkHighlight = null);
     final targetNote = note;
     final targetIdx = note.blocks.indexWhere((b) => b['id'] == blockId);
     if (targetIdx < 0) return;
@@ -6147,6 +6213,8 @@ class NoteEditorState extends State<NoteEditor> {
                                     key: _titleKey,
                                     controller: title,
                                     focusNode: titleFocus,
+                                    inputFormatters: const [TitleCapitalizationFormatter()],
+                                    textCapitalization: TextCapitalization.sentences,
                                     onTap: () => _preferredCaretX = -1,
                                     autofocus: note.title.isEmpty && !_findOpen,
                                     maxLines: null,
@@ -6778,7 +6846,14 @@ class NoteEditorState extends State<NoteEditor> {
       case 'check':
         final c = controller(b);
         final blockIndex = note.blocks.indexOf(b);
+        final backlink = _backlinkHighlight;
+        final highlightedLink = backlink != null && _outlineAvailable &&
+            backlink.blockId == b['id'] && backlink.start != null &&
+            LinkUtils.extractBlockLinks(b).any((link) => link.isInternal &&
+                link.noteId == backlink.targetNoteId && link.sectionBlockId == backlink.sectionBlockId &&
+                link.start == backlink.start && link.end == backlink.end);
         c.findHighlights = [
+          if (highlightedLink) (start: backlink.start!, end: backlink.end!),
           for (final hit in _renderFindHits[blockIndex] ?? const <NoteFindHit>[])
             if (hit.row == null)
               (start: hit.start, end: hit.end),
@@ -7194,7 +7269,20 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
       case 'link':
-        return _buildLinkPreviewCard(b, cs);
+        final backlink = _backlinkHighlight;
+        final highlightedCard = _outlineAvailable && backlink != null &&
+            backlink.blockId == b['id'] && backlink.start == null &&
+            backlink.targetNoteId == b['noteId'] && backlink.sectionBlockId == b['sectionBlockId'];
+        return KeyedSubtree(
+          key: _blockKeys.putIfAbsent(b['id'] as String, () => GlobalKey()),
+          child: Container(
+            decoration: highlightedCard ? BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: cs.primary, width: 2),
+            ) : null,
+            child: _buildLinkPreviewCard(b, cs),
+          ),
+        );
       case 'table':
         final index = note.blocks.indexOf(b);
         final hits = _renderFindHits[index] ?? const <NoteFindHit>[];

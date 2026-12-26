@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../library.dart';
 
@@ -23,10 +22,10 @@ class _WebDavSettingsState extends State<WebDavSettings> {
   bool? _draftStartup, _draftOnEdit, _savingStartup, _savingOnEdit;
   bool get _startup => _matchesSaved
       ? _savingStartup ?? _lib.webDavSyncOnStartup
-      : _draftStartup ?? _lib.webDavSyncOnStartup;
+      : _draftStartup ?? (_newConnection ? true : _lib.webDavSyncOnStartup);
   bool get _onEdit => _matchesSaved
       ? _savingOnEdit ?? _lib.webDavSyncOnEdit
-      : _draftOnEdit ?? _lib.webDavSyncOnEdit;
+      : _draftOnEdit ?? (_newConnection ? true : _lib.webDavSyncOnEdit);
 
   bool _busy = false;
   WebDavCheckResult? _checked;

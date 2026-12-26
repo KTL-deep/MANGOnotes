@@ -55,7 +55,11 @@ jobs:
           fi
 
   android-native-qa:
-    name: Android native checks
+    name: Android native checks (API ${{ matrix.api }})
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 35]
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
@@ -66,6 +70,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.1'
@@ -91,20 +96,22 @@ jobs:
           flutter pub get
           flutter build apk --debug --target-platform android-x64
           cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
-      - name: Run real Android PDF checks and release upgrade smoke
+      - name: Run real Android PDF, widgets and release upgrade smoke
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) }}
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           script: bash .github/scripts/run-android-native-qa.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: MANGOnotes-Android-QA
-          path: build/app/outputs/androidTest-results/connected/
+          name: MANGOnotes-Android-QA-API${{ matrix.api }}
+          path: |
+            build/app/outputs/androidTest-results/connected/
+            build/widget-previews/
           if-no-files-found: warn
 
   build-android:

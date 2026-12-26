@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'data/attachment_store.dart';
+import 'data/accent_color.dart';
 import 'data/migrations.dart';
 import 'data/note_search_index.dart';
 import 'data/notes_backup.dart';
@@ -12,6 +13,7 @@ import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'database.dart';
 import 'editor/link_utils.dart';
+import 'editor/list_table_utils.dart';
 import 'models.dart';
 import 'platform.dart';
 
@@ -93,6 +95,7 @@ class Library extends ChangeNotifier {
       accent = 'amber',
       sort = 'updated',
       status = '';
+  String? customAccentHex;
   bool sortAsc = false;
   final Map<String, ({String by, bool asc})> viewSorts = {};
   final Map<String, String> viewGroups = {}; // viewId -> 'date' | 'tags' | 'none'
@@ -379,7 +382,7 @@ class Library extends ChangeNotifier {
     }
     language = await db.getSetting('language') ?? 'en';
     theme = await db.getSetting('theme') ?? 'light';
-    accent = await db.getSetting('accent') ?? 'amber';
+    _loadAccent(await db.getSetting('accent'), await db.getSetting('customAccentHex'));
     sort = await db.getSetting('sort') ?? 'updated';
     sortAsc = (await db.getSetting('sortAsc') ?? 'false') == 'true';
     _loadViewSorts(await db.getSetting('viewSorts'));
@@ -880,7 +883,10 @@ class Library extends ChangeNotifier {
         rethrow;
       }
       try {
-        await Native.notifyChanged(noteId: target.id);
+        await Native.notifyChanged(
+          noteId: target.id,
+          widgetAllow: Platform.isAndroid ? widgetNote(target.id) != null : null,
+        );
       } catch (_) {}
     });
   }
@@ -1047,7 +1053,7 @@ class Library extends ChangeNotifier {
       }
       language = await db.getSetting('language') ?? language;
       theme = await db.getSetting('theme') ?? theme;
-      accent = await db.getSetting('accent') ?? accent;
+      _loadAccent(await db.getSetting('accent') ?? accent, await db.getSetting('customAccentHex'));
       sort = await db.getSetting('sort') ?? sort;
       sortAsc = (await db.getSetting('sortAsc') ?? '$sortAsc') == 'true';
       _loadViewSorts(await db.getSetting('viewSorts'));
@@ -1060,6 +1066,60 @@ class Library extends ChangeNotifier {
 
   Note create([String folder = 'notes', String? source]) =>
       _createNote(folder, source: source);
+
+  /// A widget never writes the database itself. Resolve the current live
+  /// object and compare the checkbox state from the rendered revision.
+  final Set<String> _widgetInvalidating = {};
+
+  Note? widgetNote(String id) {
+    final note = notes.where((n) => n.id == id).firstOrNull;
+    if (_widgetInvalidating.contains(id) ||
+        note == null || !_isLinkable(note) || note.cipher.isNotEmpty) {
+      return null;
+    }
+    String? folder = note.folder;
+    final visited = <String>{};
+    while (folder != null && !SystemFolders.writableSystemFolders.contains(folder)) {
+      if (!visited.add(folder)) return null;
+      final current = folders.where(
+        (f) => f.id == folder && !f.removed && f.rule == null,
+      ).firstOrNull;
+      if (current == null) return null;
+      folder = current.parent;
+    }
+    return note;
+  }
+
+  /// Synchronous validation and mutation on the single UI isolate, followed
+  /// by the ordinary coalesced save/sync queue. Never replace a stale note.
+  bool toggleWidgetCheck(
+    String noteId,
+    String blockId,
+    bool expected, {
+    void Function(Map<String, dynamic> block, bool value)? editorToggle,
+  }) {
+    final note = widgetNote(noteId);
+    if (note == null || blockId.isEmpty || saveFailed || _applyingRemoteMerge) {
+      return false;
+    }
+    final blocks = note.blocks;
+    final matches = blocks.where((b) => b['id'] == blockId).toList();
+    if (matches.length != 1) return false;
+    final block = matches.single;
+    if (block['type'] != 'check' || (block['done'] == true) != expected) {
+      return false;
+    }
+    if (editorToggle != null) {
+      editorToggle(block, !expected);
+    } else {
+      block['done'] = !expected;
+      if (autoSortChecklists) {
+        ChecklistUtils.sortContiguousRun(blocks, blocks.indexOf(block));
+      }
+      changed(note);
+    }
+    return true;
+  }
 
   bool _isLinkable(Note note) =>
       !note.locked && !note.purged && note.deleted == null;
@@ -1108,6 +1168,17 @@ class Library extends ChangeNotifier {
           .compareTo(b.effectiveTitle.toLowerCase());
       return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
     });
+  }
+
+  /// Keep one compact group per source while exposing each genuine reference.
+  /// The ID cache narrows the scan; previews are derived from current bodies.
+  List<({Note source, List<BacklinkOccurrence> occurrences})> backlinkGroupsTo(Note target) {
+    final groups = <({Note source, List<BacklinkOccurrence> occurrences})>[];
+    for (final source in backlinksTo(target)) {
+      final occurrences = LinkUtils.backlinkOccurrences(source, target);
+      if (occurrences.isNotEmpty) groups.add((source: source, occurrences: occurrences));
+    }
+    return groups;
   }
 
   Note _createNote(
@@ -1629,6 +1700,7 @@ class Library extends ChangeNotifier {
   }
 
   void trash(Note n) {
+    if (Platform.isAndroid) unawaited(Native.hideWidgetNote(n.id));
     n.deleted = DateTime.now().millisecondsSinceEpoch;
     changed(n);
   }
@@ -1641,6 +1713,10 @@ class Library extends ChangeNotifier {
   Future<void> purge(Note n) async {
     _noteSearchIndex.clear();
     final stamp = DateTime.now().millisecondsSinceEpoch;
+    if (Platform.isAndroid) {
+      _widgetInvalidating.add(n.id);
+      await Native.hideWidgetNote(n.id);
+    }
     await _enqueue(() async {
       await _attachmentTransaction((_) async {
         await db.put(n.id, 'note', {
@@ -1659,6 +1735,7 @@ class Library extends ChangeNotifier {
         );
       });
       n.purged = true;
+      _widgetInvalidating.remove(n.id);
       n.title = '';
       n.tags = '';
       n.blocks = [];
@@ -1687,8 +1764,15 @@ class Library extends ChangeNotifier {
         ),
       );
     }
+    if (Platform.isAndroid) {
+      _widgetInvalidating.add(n.id);
+      await Native.hideWidgetNote(n.id);
+    }
     await _enqueue(() async {
-      if (n.locked || n.purged) return;
+      if (n.locked || n.purged) {
+        _widgetInvalidating.remove(n.id);
+        return;
+      }
       await _hydrateAttachments(n, requireBytes: true);
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final cipher = await Native.protect(jsonEncode(n.content()));
@@ -1712,6 +1796,7 @@ class Library extends ChangeNotifier {
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       await db.execute('VACUUM');
       await Native.notifyChanged(noteId: n.id);
+      _widgetInvalidating.remove(n.id);
     });
   }
 
@@ -1725,6 +1810,7 @@ class Library extends ChangeNotifier {
     if (!unlocked.contains(n.id)) await unlock(n);
     n.locked = false;
     n.cipher = '';
+    _widgetInvalidating.remove(n.id);
     changed(n);
   }
 
@@ -1839,7 +1925,38 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _loadAccent(String? saved, String? custom) {
+    final activeHex = AccentHex.normalize(saved);
+    customAccentHex = activeHex ?? AccentHex.normalize(custom);
+    accent = activeHex ?? (AccentHex.presetIds.contains(saved) ? saved! : 'amber');
+  }
+
+  /// Apply a confirmed swatch atomically. Preset selection never erases it.
+  /// Stored in device preferences only, with no change to note/sync records.
+  Future<void> setCustomAccent(String raw) async {
+    final hex = AccentHex.normalize(raw);
+    if (hex == null) throw ArgumentError.value(raw, 'raw', 'Expected #RRGGBB');
+    final quoted = NoteDatabase.quote(hex);
+    await db.execute("INSERT OR REPLACE INTO settings VALUES ('accent',$quoted),('customAccentHex',$quoted)");
+    accent = customAccentHex = hex;
+    await Native.notifyChanged();
+    notifyListeners();
+  }
+
   Future<void> preference(String key, String value) async {
+    if (key == 'accent' && AccentHex.normalize(value) != null) {
+      await setCustomAccent(value);
+      return;
+    }
+    // Also repair older/partial local profiles where the active custom HEX
+    // existed but its remembered setting did not. A preset must not erase it.
+    if (key == 'accent' && AccentHex.presetIds.contains(value) && customAccentHex != null) {
+      await db.execute("INSERT OR REPLACE INTO settings VALUES ('accent',${NoteDatabase.quote(value)}),('customAccentHex',${NoteDatabase.quote(customAccentHex!)})");
+      accent = value;
+      await Native.notifyChanged();
+      notifyListeners();
+      return;
+    }
     switch (key) {
       case 'language':
         language = value;
@@ -2129,6 +2246,9 @@ class Library extends ChangeNotifier {
           for (final n in incoming) {
             final old = notes.where((x) => x.id == n.id).firstOrNull;
             if (acceptNote(old, n)) {
+              if (Platform.isAndroid && (n.locked || n.purged || n.deleted != null)) {
+                await Native.hideWidgetNote(n.id);
+              }
               final prepared = await _prepareRecordForStorage(
                 n,
                 n.json(),
@@ -2168,6 +2288,11 @@ class Library extends ChangeNotifier {
         }
         notifyListeners();
         await _finishAttachmentCleanup();
+        if (Platform.isAndroid) {
+          for (final n in incoming) {
+            await Native.notifyChanged(noteId: n.id, widgetAllow: widgetNote(n.id) != null);
+          }
+        }
       });
     } finally {
       _applyingRemoteMerge = false;

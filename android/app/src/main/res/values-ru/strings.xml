@@ -2,4 +2,18 @@
   <string name="quick_note_label">Быстрая заметка</string>
   <string name="quick_note_short">Быстрая заметка</string>
   <string name="quick_note_widget_label">MANGOnotes · Быстрая заметка</string>
+  <string name="widget_quick_label">MANGOnotes · Быстрые действия</string>
+  <string name="widget_note_label">MANGOnotes · Закреплённая заметка</string>
+  <string name="widget_check_label">MANGOnotes · Чек-лист</string>
+  <string name="widget_new">Заметка</string>
+  <string name="widget_checks">Чек-листы</string>
+  <string name="widget_search">Поиск</string>
+  <string name="widget_choose">Выбрать заметку</string>
+  <string name="widget_unavailable">Заметка недоступна</string>
+  <string name="widget_untitled">Без названия</string>
+  <string name="widget_empty">Пустая заметка</string>
+  <string name="widget_no_notes">Нет доступных заметок</string>
+  <string name="widget_empty_item">Пустой пункт</string>
+  <string name="widget_progress">%1$d из %2$d</string>
+  <string name="widget_more">Ещё %1$d</string>
 </resources>

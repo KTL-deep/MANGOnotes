@@ -277,6 +277,10 @@ void main() {
         ]),
       );
       expect(lib.backlinksTo(target), [note]);
+      final occurrence = lib.backlinkGroupsTo(target).single.occurrences.single;
+      expect(occurrence.match, 'this');
+      expect(occurrence.location.start, 5);
+      expect(occurrence.location.end, 9);
 
       // Case and surrounding spaces don't create a duplicate target.
       expect(lib.resolveNewNoteLink(note, '  THIS '), same(target));

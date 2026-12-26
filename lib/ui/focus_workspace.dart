@@ -82,7 +82,8 @@ class FocusInspector extends StatefulWidget {
   final Library lib;
   final Note note;
   final VoidCallback? close;
-  final ValueChanged<String> jump, addTag, removeTag, openBacklink;
+  final ValueChanged<String> jump, addTag, removeTag;
+  final ValueChanged<BacklinkLocation> openBacklink;
   final String? activeBlockId;
   const FocusInspector({
     super.key,
@@ -102,6 +103,7 @@ class FocusInspector extends StatefulWidget {
 
 class _FocusInspectorState extends State<FocusInspector> {
   bool _adding = false;
+  final _expandedBacklinks = <String>{};
   final _tag = TextEditingController();
 
   @override
@@ -110,6 +112,7 @@ class _FocusInspectorState extends State<FocusInspector> {
     if (widget.note != oldWidget.note) {
       _adding = false;
       _tag.clear();
+      _expandedBacklinks.clear();
     }
   }
 
@@ -143,7 +146,7 @@ class _FocusInspectorState extends State<FocusInspector> {
               .where((t) => t.isNotEmpty)
               .toSet();
     final inlineTags = hidden ? <String>{} : n.tagSet.difference(tags);
-    final backlinks = hidden ? const <Note>[] : lib.backlinksTo(n);
+    final backlinks = hidden ? const <({Note source, List<BacklinkOccurrence> occurrences})>[] : lib.backlinkGroupsTo(n);
     final matches = _adding && !hidden
         ? TagUtils.suggestions(
             lib.tags(),
@@ -319,21 +322,75 @@ class _FocusInspectorState extends State<FocusInspector> {
                 style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
               )
             else
-              for (final source in backlinks)
-                ListTile(
-                  key: ValueKey('inspector-backlink-${source.id}'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.description_outlined, size: 18),
-                  title: Text(
-                    source.effectiveTitle.isEmpty
-                        ? lib.t('Untitled note', 'Заметка без названия')
-                        : source.effectiveTitle,
+              for (final group in backlinks) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, bottom: 3),
+                  child: Text(
+                    '${group.source.effectiveTitle.isEmpty ? lib.t('Untitled note', 'Заметка без названия') : group.source.effectiveTitle}${group.occurrences.length > 1 ? ' · ${group.occurrences.length}' : ''}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
-                  onTap: () => widget.openBacklink(source.id),
                 ),
+                for (final (index, occurrence) in group.occurrences.indexed)
+                  if (index < 3 || _expandedBacklinks.contains(group.source.id))
+                    InkWell(
+                      key: ValueKey(index == 0
+                          ? 'inspector-backlink-${group.source.id}'
+                          : 'inspector-backlink-${group.source.id}-$index'),
+                      borderRadius: AppRadii.brXs,
+                      onTap: () => widget.openBacklink(occurrence.location),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(occurrence.isCard ? Icons.link : Icons.subdirectory_arrow_right,
+                                size: 15, color: cs.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: LayoutBuilder(builder: (context, constraints) {
+                                final maxPrefix = (constraints.maxWidth /
+                                    (MediaQuery.textScalerOf(context).scale(12) * .65)).floor().clamp(4, 25);
+                                final prefix = occurrence.before.runes.toList();
+                                final before = prefix.length > maxPrefix
+                                    ? '…${String.fromCharCodes(prefix.skip(prefix.length - maxPrefix))}'
+                                    : occurrence.before;
+                                return Text.rich(
+                                TextSpan(children: [
+                                  TextSpan(text: before),
+                                  TextSpan(text: occurrence.isCard && occurrence.match.isEmpty
+                                      ? lib.t('Link to note', 'Ссылка на заметку') : occurrence.match,
+                                      style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+                                  TextSpan(text: occurrence.after),
+                                ]),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant, height: 1.3),
+                              );
+                              }),
+                            ),
+                          ],
+                        ),
+                      ),
+                      ),
+                    ),
+                if (group.occurrences.length > 3)
+                  TextButton(
+                    key: ValueKey('inspector-backlink-more-${group.source.id}'),
+                    onPressed: () => setState(() {
+                      if (!_expandedBacklinks.remove(group.source.id)) {
+                        _expandedBacklinks.add(group.source.id);
+                      }
+                    }),
+                    style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+                    child: Text(_expandedBacklinks.contains(group.source.id)
+                        ? lib.t('Show fewer', 'Свернуть')
+                        : lib.t('Show ${group.occurrences.length - 3} more', 'Ещё ${group.occurrences.length - 3}')),
+                  ),
+              ],
           ],
         ],
       ),
