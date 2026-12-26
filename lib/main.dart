@@ -2647,7 +2647,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                    children: [
                                      const FolioIcon(FolioGlyph.compose, size: 18),
                                      const SizedBox(width: 10),
-                                     Text(lib.t('New note', 'Новая заметка')),
+                                     Flexible(child: Text(lib.t('New note', 'Новая заметка'))),
                                    ],
                                  ),
                                ),
@@ -2720,12 +2720,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   children: [
                                     const Icon(AppIcons.settings, size: 18),
                                     const SizedBox(width: 10),
-                                    Text(
+                                    Flexible(child: Text(
                                       lib.t(
                                         'Settings',
                                         'Настройки',
                                       ),
-                                    ),
+                                    )),
                                   ],
                                 ),
                               ),
@@ -4048,13 +4048,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               color: cs.error,
                             ),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(child: Text(
                               lib.t('Delete All', 'Удалить всё'),
                               style: TextStyle(
                                 color: cs.error,
                                 fontWeight: FontWeight.w600,
                               ),
-                            ),
+                            )),
                           ],
                         ),
                       ),
