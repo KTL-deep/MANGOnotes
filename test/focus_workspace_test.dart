@@ -461,31 +461,24 @@ void main() {
       final row = _k('swipe-sample');
       final height = tester.getSize(row).height;
       await _tap(tester, _k('list-more-menu'));
-      expect(
-        tester
-            .widget<CheckedPopupMenuItem>(_k('list-density-standard'))
-            .checked,
-        isTrue,
-      );
-      await _tap(tester, _k('list-density-compact'));
-      expect(lib.compactNoteList, isTrue);
-      expect(tester.getSize(row).height, lessThan(height));
-      expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
-      expect(
-        find.descendant(of: row, matching: find.byType(Text)),
-        findsAtLeastNWidgets(3),
-      );
-      await _tap(tester, row);
-      expect(find.byType(NoteEditor), findsOneWidget);
-      if (label == 'phone') await _tap(tester, find.byTooltip('Заметки'));
-      await _tap(tester, _k('list-more-menu'));
-      expect(
-        tester.widget<CheckedPopupMenuItem>(_k('list-density-compact')).checked,
-        isTrue,
-      );
-      await _tap(tester, _k('list-density-standard'));
-      expect(lib.compactNoteList, isFalse);
-      expect(tester.getSize(row).height, height);
+      expect(_k('list-density-standard'),findsNothing);
+      expect(_k('list-density-compact'),findsNothing);
+      expect(_k('menu-group-date'),findsOneWidget);
+      Navigator.of(tester.element(_k('menu-group-date'))).pop();
+      await tester.pumpAndSettle();
+      expect(lib.compactNoteList,isFalse);
+      await lib.preference('compactNoteList','true');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(row).height,height);
+      expect(height,greaterThanOrEqualTo(48));
+      expect(find.descendant(of:row,matching:find.byType(Text)),findsAtLeastNWidgets(3));
+      await _tap(tester,row);
+      expect(find.byType(NoteEditor),findsOneWidget);
+      if(label=='phone') await _tap(tester,find.byTooltip('Заметки'));
+      await lib.preference('compactNoteList','false');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(row).height,height);
+
     });
   }
 

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
+import 'package:folio/data/smart_folder_rules.dart';
 
 class _ListFixture extends Library {
   _ListFixture(bool compact, bool grouped, bool dark) {
@@ -80,17 +81,105 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       addTearDown(()=>debugDefaultTargetPlatformOverride=null);
-      for(final compact in [false,true]) {
-        for(final grouped in [false,true]) {
+      for(final grouped in [false,true]) {
+        final sizes=<double>[];
+        for(final compact in [false,true]) {
           final old=await measure(tester,TargetPlatform.windows,compact:compact,grouped:grouped,dark:scale>1);
           final mobile=await measure(tester,TargetPlatform.android,compact:compact,grouped:grouped,dark:scale>1);
           // The narrow-desktop branch keeps the exact pre-change phone
           // paddings. Both are real workspace renders at the same width/scale.
           debugPrint('NOTES_DENSITY scale=$scale compact=$compact grouped=$grouped before=$old after=$mobile reduction=${((old-mobile)/old*100).toStringAsFixed(1)}%');
           expect(mobile,lessThan(old-5));
-          if(scale==1 && !compact) expect(mobile/old,lessThan(.84));
+          sizes.add(mobile);
         }
+        expect(sizes[0],sizes[1],reason:'legacy standard/compact prefs must not change row density');
       }
     });
   }
+  testWidgets('Compact rows and options across Android folders, smart, tags, search, pinned and trash', (tester) async {
+    debugDefaultTargetPlatformOverride=TargetPlatform.android;
+    tester.view.devicePixelRatio=2;
+    tester.view.physicalSize=const Size(640,1800);
+    tester.platformDispatcher.textScaleFactorTestValue=2;
+    addTearDown(()=>debugDefaultTargetPlatformOverride=null);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final lib=_ListFixture(false,false,true);
+    lib.folders.addAll([
+      Folder(id:'work',name:'Work',order:1),
+      Folder(id:'smart',name:'Smart',order:2,rule:SmartFolderRule(
+        conditions:[SmartCondition(type:SmartConditionType.tag,value:'#test')],
+      ).encode()),
+    ]);
+    final source=lib.notes.first;
+    source.folder='work';
+    source.tags='#test';
+    final trash=Note(id:'trashed',title:'Trashed title',deleted:DateTime.now().millisecondsSinceEpoch,
+      blocks:[{'id':'deleted-text','type':'text','text':'Trashed preview'}]);
+    lib.notes.add(trash);
+    addTearDown(lib.dispose);
+    await tester.pumpWidget(app.Folio(lib:lib));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+    Future<void> toList(String id) async => tap(key('sidebar-nav-$id'));
+    Future<void> back() async => tap(key('back-to-folders'));
+    Future<double> checkRow(String id,String title) async {
+      final tile=key('swipe-$id');
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      final height=tester.getSize(tile).height;
+      expect(height,greaterThanOrEqualTo(48));
+      expect(find.descendant(of:tile,matching:find.text(title)),findsOneWidget);
+      await tap(key('list-more-menu'));
+      expect(key('list-density-standard'),findsNothing);
+      expect(key('list-density-compact'),findsNothing);
+      expect(key('menu-group-date'),findsOneWidget);
+      Navigator.of(tester.element(key('menu-group-date'))).pop();
+      await tester.pumpAndSettle();
+      return height;
+    }
+    await toList('all');
+    final base=await checkRow(source.id,source.title);
+    for(final view in ['pinned','work','smart']) {
+      await back();
+      await toList(view);
+      expect(await checkRow(source.id,source.title),closeTo(base,5));
+    }
+    await back();
+    await tap(key('sidebar-tag-#test'));
+    expect(await checkRow(source.id,source.title),closeTo(base,5));
+    await back();
+    await tap(key('focus-launch-search'));
+    await tester.enterText(key('focus-search'),'Pinned');
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(key('swipe-pinned'),findsOneWidget);
+    expect(await checkRow(source.id,source.title),closeTo(base,5));
+    await back();
+    await toList('deleted');
+    final trashHeight=await checkRow(trash.id,trash.title);
+    expect(trashHeight,closeTo(base,5));
+    await tap(key('list-more-menu'));
+    await tap(key('trash-delete-all'));
+    expect(find.text('Delete all notes forever?'),findsOneWidget);
+    await tap(find.text('Cancel'));
+    expect(trash.deleted,isNotNull);
+    await tap(key('swipe-trashed'));
+    await tap(find.byTooltip('Delete permanently'));
+    expect(find.text('Delete forever?'),findsOneWidget);
+    await tap(find.text('Cancel'));
+    expect(trash.purged,false);
+    expect(trash.deleted,isNotNull);
+    await tap(find.text('Restore'));
+    expect(trash.deleted,isNull);
+    expect(trash.purged,false);
+    expect(tester.takeException(),isNull);
+  });
+
 }

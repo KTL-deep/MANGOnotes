@@ -3952,12 +3952,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   tooltip: lib.t('List options', 'Параметры списка'),
                   icon: Icon(phone ? AppIcons.more : Icons.sort_rounded, color: cs.onSurface, size: 21),
                   onSelected: (v) async {
-                       if (v == 'density_standard' || v == 'density_compact') {
-                         await guard(() => lib.preference(
-                           'compactNoteList',
-                           (v == 'density_compact').toString(),
-                         ));
-                       } else if (v == 'trash_delete_all') {
+                       if (v == 'trash_delete_all') {
                         await guard(() async {
                           if (await confirm(
                             lib.t(
@@ -4008,21 +4003,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   },
                   itemBuilder: (_) => [
-                     CheckedPopupMenuItem(
-                       height: PanelSpacing.target(context),
-                       key: const ValueKey('list-density-standard'),
-                       value: 'density_standard',
-                       checked: !lib.compactNoteList,
-                       child: Text(lib.t('Standard list', 'Обычный список')),
-                     ),
-                     CheckedPopupMenuItem(
-                       height: PanelSpacing.target(context),
-                       key: const ValueKey('list-density-compact'),
-                       value: 'density_compact',
-                       checked: lib.compactNoteList,
-                       child: Text(lib.t('Compact list', 'Компактный список')),
-                     ),
-                     const PopupMenuDivider(),
                     if (view == SystemFolders.deleted &&
                         lib.visible(SystemFolders.deleted, '').isNotEmpty) ...[
                       PopupMenuItem(
@@ -4662,18 +4642,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget noteCard(Note n, List<Note> currentList, {Color? groupBackground}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final compact = lib.compactNoteList;
-    final thumbnailSize = compact ? 40.0 : 54.0;
+    // Legacy compactNoteList settings remain readable for older builds,
+    // but the current UI consistently uses the compact note layout.
+    const thumbnailSize = 40.0;
     final grouped = groupBackground != null;
     // Android's notes screen is denser while the three lines remain at the
     // user's original text scale. Keep the 48dp hit target and group spacing.
     final mobileDense = phone && Theme.of(context).platform == TargetPlatform.android;
     final padY = mobileDense
-        ? (grouped ? (compact ? 1.5 : 2.0) : (compact ? 2.0 : 3.0))
-        : grouped
-            ? (compact ? (phone ? 6.0 : 4.0) : (phone ? 9.0 : 7.0))
-            : (compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0));
-    final gap = mobileDense ? .5 : (compact ? 1.0 : (grouped ? 2.0 : 3.0));
+        ? (grouped ? 1.5 : 2.0)
+        : grouped ? (phone ? 6.0 : 4.0) : (phone ? 7.0 : 5.0);
+    final gap = mobileDense ? .5 : 1.0;
     final rowBackground = groupBackground ?? (phone ? cs.surface : cs.surfaceContainerLow);
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
@@ -4797,7 +4776,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                           fontSize: phone ? (compact ? 14 : 15) : (compact ? 12 : 13),
+                           fontSize: phone ? 14 : 12,
                           color: cs.onSurfaceVariant,
                         ),
                       ),

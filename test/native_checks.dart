@@ -1613,27 +1613,28 @@ void main(List<String> args) async {
           ),
       'Exiting concentration mode restores the previous panels and editor',
     );
+    final densityRow = find.byKey(ValueKey('swipe-${n.id}'));
+    final rowHeight = uiController.getSize(densityRow).height;
     await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
-    await uiController.pump(const Duration(milliseconds: 500));
-    await uiController.tap(
-      find.byKey(const ValueKey('list-density-compact')).hitTestable(),
-    );
-    await uiController.pump(const Duration(milliseconds: 350));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(find.byKey(const ValueKey('list-density-compact')).evaluate().isEmpty &&
+      find.byKey(const ValueKey('list-density-standard')).evaluate().isEmpty,
+      'Obsolete note density choices are removed from the native list menu');
+    Navigator.of(uiController.element(find.byKey(const ValueKey('menu-group-date')))).pop();
+    await uiController.pump(const Duration(milliseconds: 180));
+    await lib.preference('compactNoteList','true');
+    await uiController.pump(const Duration(milliseconds: 220));
     await lib.flush();
     final densityRead = Library();
     await densityRead.open(directory: path);
-    check(
-      lib.compactNoteList && densityRead.compactNoteList,
-      'Compact note density is applied and persists across reopening',
-    );
+    check(lib.compactNoteList && densityRead.compactNoteList &&
+      uiController.getSize(densityRow).height==rowHeight,
+      'Legacy compact preference is compatible but no longer changes list layout');
     densityRead.dispose();
-    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
-    await uiController.pump(const Duration(milliseconds: 500));
-    await uiController.tap(
-      find.byKey(const ValueKey('list-density-standard')).hitTestable(),
-    );
-    await uiController.pump(const Duration(milliseconds: 350));
-    check(!lib.compactNoteList, 'Standard note list density can be restored');
+    await lib.preference('compactNoteList','false');
+    await uiController.pump(const Duration(milliseconds: 220));
+    check(!lib.compactNoteList && uiController.getSize(densityRow).height==rowHeight,
+      'Both legacy preference values use the same compact layout');
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty &&
