@@ -6,9 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _explanation =
-    'Укажите HTTPS-адрес папки или файла и пароль приложения. Проверка и '
-    'закрытие настроек не меняют действующее подключение. Защищённые заметки '
-    'остаются на устройстве.';
+    'Адрес папки или файла; нужен пароль приложения. Проверка и закрытие '
+    'не меняют подключение. Защищённые заметки остаются локально.';
 
 Finder _field(String id) => find.byKey(ValueKey('webdav-$id-input'));
 
@@ -19,7 +18,7 @@ void _expectSpacing(WidgetTester tester) {
     (_field('user'), 'Имя пользователя'),
     (_field('password'), 'Пароль приложения'),
   ];
-  final data = find.byKey(const ValueKey('webdav-resolved-url'));
+  final data = find.byKey(const ValueKey('webdav-auto-pref-explanation'));
   expect(explanation, findsOneWidget);
   expect(data, findsOneWidget);
 
