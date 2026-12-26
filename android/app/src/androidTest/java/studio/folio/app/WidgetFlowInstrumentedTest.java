@@ -79,61 +79,7 @@ public final class WidgetFlowInstrumentedTest {
         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,widgetId);
     return ins.startActivitySync(i);
   }
-  private boolean stored(boolean done) {
-    try(WidgetNotes store=new WidgetNotes(c)) {
-      WidgetNotes.Note n=store.find(fixture);
-      return n!=null&&n.items.size()==5&&n.items.get(0).done==done;
-    }
-  }
-  private void resize(AppWidgetManager manager,int id,AppWidgetHostView view,int w,int h) {
-    android.os.Bundle options=new android.os.Bundle();
-    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,w);
-    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,h);
-    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,w);
-    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,h);
-    ins.runOnMainSync(()->{
-      manager.updateAppWidgetOptions(id,options);
-      HomeWidgetProvider.render(c,id);
-    });
-    int expected=new WidgetLayout(w,h,c.getResources().getConfiguration().fontScale).rows;
-    waitUntil("Widget updated for width/height "+w+"×"+h,()->{
-      AtomicReference<Integer> visible=new AtomicReference<>(0);
-      ins.runOnMainSync(()->{
-        int count=0;
-        for(int row:HomeWidgetProvider.ROWS) {
-          View item=view.findViewById(row);
-          if(item!=null&&item.getVisibility()==View.VISIBLE) count++;
-        }
-        visible.set(count);
-      });
-      return visible.get()==expected&&text(view,R.id.widget_row0).contains("Check this");
-    });
-    // AppWidgetHost has its own padding and actual child dimensions.
-    ins.runOnMainSync(()->{
-      float dp=c.getResources().getDisplayMetrics().density;
-      int pxw=Math.round(w*dp)+view.getPaddingLeft()+view.getPaddingRight();
-      int pxh=Math.round(h*dp)+view.getPaddingTop()+view.getPaddingBottom();
-      view.measure(View.MeasureSpec.makeMeasureSpec(pxw,View.MeasureSpec.EXACTLY),
-          View.MeasureSpec.makeMeasureSpec(pxh,View.MeasureSpec.EXACTLY));
-      view.layout(0,0,pxw,pxh);
-      if(view.getChildCount()>0) WidgetLayoutInstrumentedTest.assertContained(view.getChildAt(0),"Bound host resized "+w+"×"+h);
-    });
-  }
-  @Test public void actualHostConfigurationAndColdWarmToggle() throws Exception {
-    seed();
-    AppWidgetManager manager=AppWidgetManager.getInstance(c);
-    AppWidgetHost host=new AppWidgetHost(c,8027);
-    int id=host.allocateAppWidgetId();
-    Activity config=null;
-    try {
-      assertTrue("CI must grant widget bind permission to the synthetic host",
-          manager.bindAppWidgetIdIfAllowed(id,new ComponentName(c,ChecklistWidgetProvider.class)));
-      android.os.Bundle options=new android.os.Bundle();
-      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,260);
-      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,220);
-      manager.updateAppWidgetOptions(id,options);
-      config=choose(id);
-      final Activity selector=config;
+  private void selectFixture(Activity selector) {
       waitUntil("Chooser built list",()->{
         AtomicReference<Boolean> found=new AtomicReference<>(false);
         ins.runOnMainSync(()->{
@@ -151,6 +97,118 @@ public final class WidgetFlowInstrumentedTest {
         assertTrue("Synthetic note shown in configuration",target>=0);
         list.performItemClick(null,target,list.getItemIdAtPosition(target));
       });
+  }
+  private boolean stored(boolean done) {
+    try(WidgetNotes store=new WidgetNotes(c)) {
+      WidgetNotes.Note n=store.find(fixture);
+      return n!=null&&n.items.size()==5&&n.items.get(0).done==done;
+    }
+  }
+  private void resize(AppWidgetManager manager,int id,AppWidgetHostView view,int w,int h) {
+    android.os.Bundle options=new android.os.Bundle();
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,h);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,w);
+    options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,h);
+    ins.runOnMainSync(()->{
+      manager.updateAppWidgetOptions(id,options);
+      HomeWidgetProvider.render(c,id);
+    });
+    WidgetLayout expected=new WidgetLayout(w,h,c.getResources().getConfiguration().fontScale);
+    String kind=HomeWidgetProvider.kind(c,id);
+    waitUntil("Widget updated for width/height "+w+"×"+h,()->{
+      AtomicReference<Boolean> ready=new AtomicReference<>(false);
+      ins.runOnMainSync(()->{
+        if(HomeWidgetProvider.CHECK.equals(kind)) {
+          int count=0;
+          for(int row:HomeWidgetProvider.ROWS) {
+            View item=view.findViewById(row);
+            if(item!=null&&item.getVisibility()==View.VISIBLE) count++;
+          }
+          TextView first=view.findViewById(R.id.widget_row0);
+          ready.set(count==expected.rows&&first!=null&&first.getText().toString().contains("Check this"));
+        } else if(HomeWidgetProvider.NOTE.equals(kind)) {
+          TextView detail=view.findViewById(R.id.widget_detail);
+          ready.set(detail!=null&&detail.getMaxLines()==Math.max(1,expected.previewLines)
+              &&detail.getText().toString().contains("Check this"));
+        } else {
+          View caption=view.findViewById(R.id.widget_create);
+          View check=view.findViewById(R.id.widget_check_action);
+          ready.set(caption!=null&&check!=null&&
+              (caption.getVisibility()==View.VISIBLE)==expected.quickLabels&&
+              (check.getVisibility()==View.VISIBLE)==expected.threeActions);
+        }
+      });
+      return ready.get();
+    });
+    // AppWidgetHost has its own padding and actual child dimensions.
+    ins.runOnMainSync(()->{
+      float dp=c.getResources().getDisplayMetrics().density;
+      int pxw=Math.round(w*dp)+view.getPaddingLeft()+view.getPaddingRight();
+      int pxh=Math.round(h*dp)+view.getPaddingTop()+view.getPaddingBottom();
+      view.measure(View.MeasureSpec.makeMeasureSpec(pxw,View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(pxh,View.MeasureSpec.EXACTLY));
+      view.layout(0,0,pxw,pxh);
+      if(view.getChildCount()>0) WidgetLayoutInstrumentedTest.assertContained(view.getChildAt(0),"Bound host resized "+w+"×"+h);
+    });
+  }
+  private void screenshot(AppWidgetHostView host,String name) {
+    ins.runOnMainSync(()->{
+      View root=host.getChildAt(0);
+      assertTrue(root.getWidth()>0&&root.getHeight()>0);
+      android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(
+          root.getWidth(),root.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+      root.draw(new android.graphics.Canvas(image));
+      File output=new File(c.getFilesDir(),"widget-qa"); output.mkdirs();
+      try(java.io.FileOutputStream stream=new java.io.FileOutputStream(new File(output,name+".png"))) {
+        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,stream));
+      } catch(java.io.IOException e) {throw new AssertionError(e);}
+      finally {image.recycle();}
+    });
+  }
+  private AppWidgetHostView hostView(AppWidgetHost host,AppWidgetManager manager,int id,Activity surface) {
+    AtomicReference<AppWidgetHostView> ref=new AtomicReference<>();
+    ins.runOnMainSync(()->{
+      AppWidgetHostView v=host.createView(c,id,manager.getAppWidgetInfo(id));
+      surface.setContentView(v);
+      ref.set(v);
+      HomeWidgetProvider.render(c,id);
+    });
+    return ref.get();
+  }
+  private int noteCount() {
+    try(WidgetNotes store=new WidgetNotes(c);
+        android.database.Cursor q=store.db.rawQuery("SELECT count(*) FROM records WHERE kind='note'",null)) {
+      return q.moveToFirst()?q.getInt(0):-1;
+    } catch(Exception ignored) {return -1;}
+  }
+  private long openedAt() {
+    try(WidgetNotes store=new WidgetNotes(c);
+        android.database.Cursor q=store.db.rawQuery("SELECT opened_at FROM recent_notes WHERE note_id=?",new String[]{fixture})) {
+      return q.moveToFirst()?q.getLong(0):-1;
+    } catch(Exception ignored) {return -1;}
+  }
+  private void backToHost() {
+    MainActivity owner=MainActivity.widgetHost.get();
+    assertNotNull(owner);
+    ins.runOnMainSync(()->owner.moveTaskToBack(true));
+  }
+  @Test public void actualHostConfigurationAndColdWarmToggle() throws Exception {
+    seed();
+    AppWidgetManager manager=AppWidgetManager.getInstance(c);
+    AppWidgetHost host=new AppWidgetHost(c,8027);
+    int id=host.allocateAppWidgetId();
+    int pinnedId=host.allocateAppWidgetId(), quickId=host.allocateAppWidgetId();
+    Activity config=null;
+    try {
+      assertTrue("CI must grant widget bind permission to the synthetic host",
+          manager.bindAppWidgetIdIfAllowed(id,new ComponentName(c,ChecklistWidgetProvider.class)));
+      android.os.Bundle options=new android.os.Bundle();
+      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,260);
+      options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,220);
+      manager.updateAppWidgetOptions(id,options);
+      config=choose(id);
+      selectFixture(config);
       assertEquals(fixture,HomeWidgetProvider.selected(c,id));
 
       // Keep a real foreground configuration Activity as the host surface so
@@ -171,6 +229,7 @@ public final class WidgetFlowInstrumentedTest {
       resize(manager,id,view,160,180);
       resize(manager,id,view,480,360);
       resize(manager,id,view,220,220);
+      screenshot(view,"checklist");
 
       // Cold repository: tap the actual rendered item, which must open Mango.
       ins.runOnMainSync(()->assertTrue(view.findViewById(R.id.widget_row0).performClick()));
@@ -204,16 +263,70 @@ public final class WidgetFlowInstrumentedTest {
       waitUntil("Fresh Flutter engine loads persisted selection and saves next cold toggle",()->stored(true));
       waitUntil("Widget host refreshed after cold restart",()->text(view,R.id.widget_row0).startsWith("☑"));
 
+      // Bind/configure the real pinned-note provider and verify its exact
+      // note target via the normal persisted opened-history record.
+      backToHost();
+      assertTrue(manager.bindAppWidgetIdIfAllowed(pinnedId,new ComponentName(c,PinnedNoteWidgetProvider.class)));
+      Activity pinSelector=choose(pinnedId);
+      selectFixture(pinSelector);
+      assertEquals(fixture,HomeWidgetProvider.selected(c,pinnedId));
+      Activity pinSurface=choose(pinnedId);
+      AppWidgetHostView pinView=hostView(host,manager,pinnedId,pinSurface);
+      waitUntil("Pinned widget shows title, preview and date",()->
+          text(pinView,R.id.widget_title).equals("Mango widget synthetic test")
+              &&text(pinView,R.id.widget_detail).contains("Check this")
+              &&!text(pinView,R.id.widget_meta).isEmpty());
+      resize(manager,pinnedId,pinView,160,120);
+      resize(manager,pinnedId,pinView,480,300);
+      resize(manager,pinnedId,pinView,260,180);
+      screenshot(pinView,"pinned-note");
+      long previousOpen=openedAt();
+      SystemClock.sleep(300);
+      ins.runOnMainSync(()->assertTrue(pinView.findViewById(R.id.widget_root).performClick()));
+      waitUntil("Pinned widget opens precisely the selected note",()->openedAt()>previousOpen);
+
+      // Quick actions bind as a distinct provider with all three controls.
+      backToHost();
+      assertTrue(manager.bindAppWidgetIdIfAllowed(quickId,new ComponentName(c,QuickNoteWidgetProvider.class)));
+      android.os.Bundle quickOptions=new android.os.Bundle();
+      quickOptions.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220);
+      quickOptions.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,48);
+      manager.updateAppWidgetOptions(quickId,quickOptions);
+      AppWidgetHostView quickView=hostView(host,manager,quickId,pinSurface);
+      waitUntil("Quick widget appears",()->!text(quickView,R.id.widget_create).isEmpty());
+      resize(manager,quickId,quickView,160,48);
+      resize(manager,quickId,quickView,480,120);
+      resize(manager,quickId,quickView,220,48);
+      screenshot(quickView,"quick-actions");
+      int countBefore=noteCount();
+      assertTrue(countBefore>=1);
+      ins.runOnMainSync(()->assertTrue(quickView.findViewById(R.id.widget_search_action).performClick()));
+      SystemClock.sleep(1100);
+      assertEquals("Search never creates a note",countBefore,noteCount());
+      backToHost();
+      ins.runOnMainSync(()->assertTrue(quickView.findViewById(R.id.widget_check_action).performClick()));
+      SystemClock.sleep(1100);
+      assertEquals("Checklist filter never creates a note",countBefore,noteCount());
+      backToHost();
+      ins.runOnMainSync(()->assertTrue(quickView.findViewById(R.id.widget_create_action).performClick()));
+      waitUntil("New note action creates exactly one note",()->noteCount()==countBefore+1);
+
       // Remove the visible text before a protected/deleted state is committed.
       ins.runOnMainSync(()->HomeWidgetProvider.clearNote(c,fixture));
       waitUntil("Invalidated widget does not display previous checklist",
           ()->!text(view,R.id.widget_row0).contains("Check this"));
+      waitUntil("Pinned widget also clears previously visible title and preview",()->
+          !text(pinView,R.id.widget_title).contains("Mango widget synthetic test")
+              &&!text(pinView,R.id.widget_detail).contains("Check this"));
+      ins.runOnMainSync(pinSurface::finish);
     } finally {
       final Activity surface=config;
       ins.runOnMainSync(()->{
         if(surface!=null&&!surface.isFinishing()) surface.finish();
         host.stopListening();
         host.deleteAppWidgetId(id);
+        host.deleteAppWidgetId(pinnedId);
+        host.deleteAppWidgetId(quickId);
       });
     }
   }

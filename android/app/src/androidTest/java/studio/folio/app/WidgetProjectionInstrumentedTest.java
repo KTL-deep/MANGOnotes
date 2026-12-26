@@ -37,6 +37,10 @@ public final class WidgetProjectionInstrumentedTest {
     assertFalse(metadata.has("title"));
     assertFalse(metadata.has("blocks"));
     assertFalse(WidgetNotes.eligible(metadata));
+    JSONObject duplicate=fixture();
+    duplicate.getJSONArray("blocks").put(new JSONObject().put("id","a").put("type","text").put("text","duplicate ID"));
+    assertEquals(1,WidgetNotes.project(duplicate).items.size());
+    assertEquals("b",WidgetNotes.project(duplicate).items.get(0).id);
   }
   @Test public void layoutsInflateWithNoCachedText() {
     Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();

@@ -25,6 +25,7 @@ class SwipeableNoteTile extends StatefulWidget {
   final VoidCallback onShare;
   final VoidCallback onDelete;
   final Widget child;
+  final Color? backgroundColor;
 
   const SwipeableNoteTile({
     super.key,
@@ -42,6 +43,7 @@ class SwipeableNoteTile extends StatefulWidget {
     required this.onShare,
     required this.onDelete,
     required this.child,
+    this.backgroundColor,
   });
 
   @override
@@ -253,7 +255,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
             if (_offset > 0.5)
               Positioned.fill(
                 child: ColoredBox(
-                  color: cs.surfaceContainerLow,
+                  color: widget.backgroundColor ?? cs.surfaceContainerLow,
                   child: Row(
                     children: [
                       SizedBox(
@@ -277,7 +279,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
             if (_offset < -0.5)
               Positioned.fill(
                 child: ColoredBox(
-                  color: cs.surfaceContainerLow,
+                  color: widget.backgroundColor ?? cs.surfaceContainerLow,
                   child: Row(
                     children: [
                       const Expanded(child: SizedBox.shrink()),

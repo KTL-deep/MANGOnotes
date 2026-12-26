@@ -30,3 +30,15 @@ Use a fresh emulator or spare device; never uninstall an existing release to ins
 5. Turn off network using only the isolated test device. Repeat checklist changes; local results must persist after relaunch. If an isolated test WebDAV account is configured, re-enable network and verify the standard edit-sync catches up. Do not use a real user's library in QA.
 
 Responsive layout uses a conservative minimum-size budget so title, completion count, date and action targets fit when the launcher changes width/height independently. At very compact sizes the quick icons retain accessible labels even when visible captions must be hidden; at large system fonts, text increases up to the space-safe limit and preview/checklist rows are shortened rather than clipped. A custom #RRGGBB Mango accent is used with a minimal light/dark contrast correction (4.5:1 against the widget surface). The native layout test applies actual RemoteViews at 11 sizes × 5 font scales × 3 display densities (165 cases), checking visible text/view containment and sibling overlap. The real AppWidgetHost integration test resizes the bound checklist in both dimensions, toggles it, restarts the host, disposes the first Flutter Activity and tests a new cold startup.
+
+### Why a true cold headless service is deferred (not an Android impossibility)
+
+Flutter permits a process-wide cached engine:
+https://api.flutter.dev/javadoc/io/flutter/embedding/android/FlutterActivity.html
+and https://api.flutter.dev/javadoc/io/flutter/embedding/engine/FlutterEngineCache.html.
+A widget tap can even be an eligible exception to background foreground-service restrictions:
+https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start.
+A broadcast receiver by itself has a short lifetime:
+https://developer.android.com/develop/ui/views/appwidgets/advanced.
+
+The blocker is Mango's own architecture. Native SQLite/crypto/channel ownership lives in MainActivity.configureFlutterEngine. Dart Library.open creates an in-memory mirror, _queue serializes complete JSON note snapshots and attachment transactions, and the same Library tracks the running sync and local/remote revision. A separate cold engine with a second Library is not just a UI optimization: UI startup and a cold widget action can both read old versions, then write incompatible whole-note snapshots. Even a transparent temporary Activity destroyed after local flush would cancel its engine's delayed edit-sync. To truly eliminate the cold UI, a future implementation must separate the repository bridge from the Activity; bootstrap exactly one process-wide engine/library under a serialized startup coordinator; explicitly attach/detach activity-only plugins; and use a bounded, lifecycle-aware service to keep flush and configured sync alive without an independent writer. That is a repository/lifecycle migration needing new restart, concurrent-edit, sync and upgrade tests. This candidate intentionally retains the single ordinary Mango Library and never reports a queued checkbox as done.

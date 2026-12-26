@@ -91,12 +91,11 @@ final class WidgetNotes implements AutoCloseable {
         JSONObject b=blocks.optJSONObject(i);
         if (b==null) continue;
         String type=b.optString("type"), id=b.optString("id");
+        if(!id.isEmpty()&&!ids.add(id)) duplicates.add(id);
         if (!"text".equals(type) && !"check".equals(type)) continue;
         String text=bounded(b.optString("text",""),160);
-        if ("check".equals(type) && !id.isEmpty()) {
-          if(ids.add(id)) items.add(new Item(id,text,b.optBoolean("done")));
-          else duplicates.add(id);
-        }
+        if ("check".equals(type) && !id.isEmpty())
+          items.add(new Item(id,text,b.optBoolean("done")));
         if (title.isEmpty() && !text.isEmpty()) title=bounded(text,120);
         else if (preview.length()<240 && !text.isEmpty()) preview.append(text).append(' ');
       }

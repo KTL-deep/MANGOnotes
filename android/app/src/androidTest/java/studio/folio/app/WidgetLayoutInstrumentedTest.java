@@ -92,6 +92,10 @@ public final class WidgetLayoutInstrumentedTest {
             }
             FrameLayout parent=new FrameLayout(c);
             View root=v.apply(c,parent);
+            assertEquals("RemoteViews use requested font scale",font,
+                root.getResources().getConfiguration().fontScale,.01f);
+            assertEquals("RemoteViews use requested display density",density,
+                root.getResources().getDisplayMetrics().densityDpi);
             parent.addView(root,new FrameLayout.LayoutParams(-1,-1));
             float dp=c.getResources().getDisplayMetrics().density;
             int w=Math.round(s[0]*dp),h=Math.round(s[1]*dp);

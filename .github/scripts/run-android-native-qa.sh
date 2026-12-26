@@ -13,3 +13,10 @@ adb shell am force-stop studio.folio.app
 cd android
 chmod +x gradlew
 ./gradlew connectedDebugAndroidTest -Ptarget-platform=android-x64
+
+cd ..
+mkdir -p build/widget-previews
+for widget in quick-actions pinned-note checklist; do
+  adb exec-out run-as studio.folio.app cat "files/widget-qa/$widget.png" > "build/widget-previews/$widget.png"
+  test -s "build/widget-previews/$widget.png"
+done
