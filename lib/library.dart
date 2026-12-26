@@ -1110,6 +1110,17 @@ class Library extends ChangeNotifier {
     });
   }
 
+  /// Keep one compact group per source while exposing each genuine reference.
+  /// The ID cache narrows the scan; previews are derived from current bodies.
+  List<({Note source, List<BacklinkOccurrence> occurrences})> backlinkGroupsTo(Note target) {
+    final groups = <({Note source, List<BacklinkOccurrence> occurrences})>[];
+    for (final source in backlinksTo(target)) {
+      final occurrences = LinkUtils.backlinkOccurrences(source, target);
+      if (occurrences.isNotEmpty) groups.add((source: source, occurrences: occurrences));
+    }
+    return groups;
+  }
+
   Note _createNote(
     String folder, {
     String? source,
