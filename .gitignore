@@ -44,3 +44,18 @@ inbox/
 
 # Flutter-generated Android registrant
 android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+
+# Local test reports, screenshots and packaging products
+coverage/
+test-results/
+qa-output/
+captures/
+*.apk
+*.aab
+*.tmp
+*.swp
+
+# Python collaboration server and QA script caches
+__pycache__/
+*.py[cod]
+.pytest_cache/

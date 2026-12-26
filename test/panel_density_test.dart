@@ -31,7 +31,8 @@ void main() {
           ..theme = 'dark'
           ..webDavUrl = 'https://cloud.example/notes/sync-v2.folio'
           ..webDavUser = 'demo'
-          ..webDavPassword = 'synthetic';
+          ..webDavPassword = 'synthetic'
+          ..webDavSyncOnStartup = false;
         addTearDown(lib.dispose);
         final path = Platform.environment['MANGO_CAPTURE_DIR'];
         if (path != null && scale == 1 && size.width != 320) {
@@ -105,6 +106,14 @@ void main() {
           }
           expect(tester.takeException(), isNull);
         }
+        Navigator.of(
+          tester.element(find.byKey(const ValueKey('settings-dialog'))),
+        ).pop();
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        debugDefaultTargetPlatformOverride = null;
+        expect(tester.takeException(), isNull);
       });
     }
   }
