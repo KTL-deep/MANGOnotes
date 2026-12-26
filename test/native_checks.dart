@@ -3650,16 +3650,46 @@ tags: [работа, #план]
           linkTargetNote.id,
       'Alt+Right returns to the linked note in history',
     );
-    // Deleted target handling: trash target note -> host shows broken-link badge safely
+    // Deleted targets remain clearly distinguishable in the inline rendering.
     lib.trash(linkTargetNote);
     await historyShortcut(forward: false);
     await uiController.pump(const Duration(milliseconds: 200));
+    final brokenEditor=uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final brokenCtrl=brokenEditor.controller(linkHostNote.blocks.first);
+    final brokenField=find.byWidgetPredicate((w)=>w is TextField&&w.controller==brokenCtrl);
+    final brokenRender=uiController.state<EditableTextState>(find.descendant(
+      of:brokenField,matching:find.byType(EditableText))).renderEditable;
+    final brokenScheme=Theme.of(uiController.element(brokenField)).colorScheme;
+    bool brokenSpan=false;
+    (brokenRender.text as TextSpan).visitChildren((span) {
+      if(span is TextSpan &&
+          span.style?.decoration?.contains(TextDecoration.lineThrough)==true &&
+          span.style?.decorationColor==brokenScheme.error) brokenSpan=true;
+      return true;
+    });
     check(
-      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
-              linkHostNote.id &&
-          find.textContaining('deleted').evaluate().isNotEmpty,
-      'Links to deleted target notes display a clear broken-link indicator',
+      brokenEditor.note.id==linkHostNote.id && brokenSpan &&
+          LinkUtils.extractBlockLinks(linkHostNote.blocks.first)
+            .any((link)=>link.noteId==linkTargetNote.id),
+      'Links to deleted target notes display a clear inline broken-link indicator',
     );
+    final brokenLink=LinkUtils.extractBlockLinks(linkHostNote.blocks.first)
+      .firstWhere((link)=>link.noteId==linkTargetNote.id);
+    final brokenPoint=brokenRender.localToGlobal(brokenRender.getBoxesForSelection(
+      TextSelection(baseOffset:brokenLink.start,extentOffset:brokenLink.end)).first.toRect().center);
+    await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:true);
+    try {
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse);
+      await mouse.down(brokenPoint);
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds:200));
+    } finally {
+      await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:false);
+    }
+    check(find.text('Restore & Open').evaluate().isNotEmpty,
+      'Ctrl+click on broken inline link offers existing restore or remove actions');
+    Navigator.of(uiController.element(find.text('Restore & Open'))).pop();
+    await uiController.pump(const Duration(milliseconds:200));
     await historyShortcut(forward: true);
     await uiController.pump(const Duration(milliseconds: 200));
     check(

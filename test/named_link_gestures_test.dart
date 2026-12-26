@@ -74,6 +74,41 @@ void main() {
       expect(note.blocks.first['text'],'Before Internal and Website https://example.test');
       expect(note.blocks.last['text'],'Unchanged');
 
+      // Deleting the target changes only visual status, not the mark or text.
+      target.deleted=DateTime.now().millisecondsSinceEpoch;
+      await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:platform),
+        home:Scaffold(body:NoteEditor(note:note,lib:lib,changed:(){},
+          onNavigateToNote:(id,{sectionBlockId})=>opened.add(id)))));
+      await tester.pumpAndSettle();
+      bool brokenStyle=false;
+      (renderOf(tester,field).text as TextSpan).visitChildren((span) {
+        if(span is TextSpan && span.text=='Internal' &&
+            span.style?.decoration?.contains(TextDecoration.lineThrough)==true &&
+            span.style?.fontWeight==FontWeight.w700) brokenStyle=true;
+        return true;
+      });
+      expect(brokenStyle,true);
+      expect(LinkUtils.extractBlockLinks(note.blocks.first).first.noteId,'target');
+      final broken=point(7,15);
+      if(phone) {
+        await click(broken);
+        await tester.pump(const Duration(milliseconds:70));
+        await click(broken);
+      }else{
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await click(broken);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Restore & Open'),findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      target.deleted=null;
+      await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:platform),
+        home:Scaffold(body:NoteEditor(note:note,lib:lib,changed:(){},
+          onNavigateToNote:(id,{sectionBlockId})=>opened.add(id)))));
+      await tester.pumpAndSettle();
+
       // Named external URL opens the editing dialog with actual target URL.
       final external=point(20,27);
       await click(external);

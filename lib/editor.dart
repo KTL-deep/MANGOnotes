@@ -111,6 +111,8 @@ class MarkController extends SearchHighlightController {
 
   bool _suppressTransform = false;
   List<({int start, int end})> findHighlights = const [];
+  // Render-only status: never saved in a mark or synced to another device.
+  bool Function(String id)? isUnavailableLinkTarget;
   // A document selection is independent of the platform selection owned by a
   // single focused EditableText. It must paint in unfocused paragraphs, too.
   ({TextRange range, Color color})? _documentHighlight;
@@ -598,7 +600,30 @@ class MarkController extends SearchHighlightController {
       cuts.add(u.start.clamp(0, text.length));
       cuts.add(u.end.clamp(0, text.length));
     }
-    final linkColor = Theme.of(context).colorScheme.primary;
+    final colors = Theme.of(context).colorScheme;
+    final linkColor = colors.primary;
+    final brokenRanges = [
+      for (final m in marks)
+        if (LinkUtils.parseMark(m, text) case final ParsedLink link)
+          if (link.noteId != null &&
+              isUnavailableLinkTarget?.call(link.noteId!) == true)
+            link,
+    ];
+    TextStyle decorateBroken(TextStyle original, int offset) {
+      if (!brokenRanges.any((l) => l.start <= offset && offset < l.end)) {
+        return original;
+      }
+      return original.copyWith(
+        color: SearchQuery.containsOffset(searchHits, offset)
+            ? original.color : colors.error,
+        decoration: TextDecoration.combine([
+          if (original.decoration != null) original.decoration!,
+          TextDecoration.underline,
+          TextDecoration.lineThrough,
+        ]),
+        decorationColor: colors.error,
+      );
+    }
     final sorted = cuts.toList()..sort();
     return TextSpan(
       style: style,
@@ -606,7 +631,7 @@ class MarkController extends SearchHighlightController {
         for (int i = 0; i < sorted.length - 1; i++)
           TextSpan(
             text: text.substring(sorted[i], sorted[i + 1]),
-            style: _style(sorted[i], style, linkColor, detectedUrls)
+            style: decorateBroken(_style(sorted[i], style, linkColor, detectedUrls)
                 .merge(_overlayStyle(sorted[i], withComposing))
                 .merge(
                   highlight != null &&
@@ -624,7 +649,7 @@ class MarkController extends SearchHighlightController {
                           ).colorScheme.tertiaryContainer,
                         )
                       : null,
-                ),
+                ), sorted[i]),
           ),
       ],
     );
@@ -1539,7 +1564,8 @@ class NoteEditorState extends State<NoteEditor> {
   MarkController controller(Map<String, dynamic> block) {
     final id = block['id'] as String;
     return controllers.putIfAbsent(id, () {
-      final c = MarkController(block['text'] ?? '', block['marks'] ?? []);
+      final c = MarkController(block['text'] ?? '', block['marks'] ?? [])
+        ..isUnavailableLinkTarget = _isUnavailableLinkTarget;
       c.addListener(() {
         final pending = _pendingQuoteEnter;
         if (pending?.blockId == id && pending?.value != c.value) {
@@ -2171,6 +2197,9 @@ class NoteEditorState extends State<NoteEditor> {
     }
     await pasteWithMode('original', targetBlock: b);
   }
+
+  bool _isUnavailableLinkTarget(String id) =>
+      !lib.notes.any((n) => n.id == id && !n.purged && n.deleted == null);
 
   Future<void> _activateLink(Map<String, dynamic> b, ParsedLink link) async {
     if (!link.isInternal) {
@@ -8037,7 +8066,12 @@ class NoteEditorState extends State<NoteEditor> {
         }:null,
         child:Padding(padding:const EdgeInsets.symmetric(vertical:3),
           child:searchHighlightedText(context,label, label==block['title']?_globalSearch:null,
-            style:TextStyle(color:cs.primary,decoration:TextDecoration.underline))),
+            style:TextStyle(
+              color:targetId!=null && _isUnavailableLinkTarget(targetId)
+                  ? cs.error : cs.primary,
+              decoration:targetId!=null && _isUnavailableLinkTarget(targetId)
+                  ? TextDecoration.combine([TextDecoration.underline,TextDecoration.lineThrough])
+                  : TextDecoration.underline))),
       ),
     );
   }
