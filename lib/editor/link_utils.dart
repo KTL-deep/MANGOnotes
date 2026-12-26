@@ -31,6 +31,27 @@ class ParsedLink {
   });
 }
 
+/// A navigation address contains no note content. Offsets are UTF-16, as
+/// used by the editor; block ID and real link target are revalidated on entry.
+typedef BacklinkLocation = ({
+  String sourceNoteId,
+  String targetNoteId,
+  String? blockId,
+  String? sectionBlockId,
+  int? start,
+  int? end,
+});
+
+/// The short, display-only context is never written to navigation history.
+class BacklinkOccurrence {
+  final BacklinkLocation location;
+  final String before, match, after;
+  const BacklinkOccurrence(this.location, {
+    this.before = '', this.match = '', this.after = '',
+  });
+  bool get isCard => location.start == null;
+}
+
 /// Candidate target for `>>` autocomplete or the Link dialog (whole note or
 /// specific heading/subheading section inside a note).
 class LinkTarget {
@@ -232,6 +253,91 @@ class LinkUtils {
     return ids;
   }
 
+  static bool _backlinkReadable(Note note) =>
+      !note.locked && !note.purged && note.deleted == null;
+
+  /// Slices without cutting a UTF-16 surrogate pair; the displayed context
+  /// is bounded independently of the size of the source paragraph.
+  static String _backlinkSlice(String text, int start, int end) {
+    if (start > 0 && start < text.length &&
+        text.codeUnitAt(start) >= 0xdc00 && text.codeUnitAt(start) <= 0xdfff) {
+      start++;
+    }
+    if (end > start && end < text.length &&
+        text.codeUnitAt(end) >= 0xdc00 && text.codeUnitAt(end) <= 0xdfff) {
+      end--;
+    }
+    return start >= end ? '' : text.substring(start, end).replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// Enumerates actual note/section references, not name matches. Table
+  /// cells currently store plain strings, so they cannot create backlinks.
+  /// Only explicit text marks and internal link blocks are inspected; do not
+  /// read attachment payloads, preview descriptions or protected bodies.
+  static List<BacklinkOccurrence> backlinkOccurrences(Note source, Note target) {
+    if (!_backlinkReadable(source) || !_backlinkReadable(target) ||
+        source.id == target.id) return const [];
+    final out = <BacklinkOccurrence>[];
+    for (final block in source.readBlocks) {
+      final blockId = block['id'] is String ? block['id'] as String : null;
+      BacklinkLocation location(String? section, int? start, int? end) => (
+        sourceNoteId: source.id, targetNoteId: target.id, blockId: blockId,
+        sectionBlockId: section, start: start, end: end,
+      );
+      if (block['type'] == 'link' && block['noteId'] == target.id) {
+        final section = block['sectionBlockId'] is String
+            ? block['sectionBlockId'] as String : null;
+        final rawTitle = block['title'] is String ? (block['title'] as String).trim() : '';
+        final label = block['autoTitle'] == true || rawTitle.isEmpty
+            ? resolveTargetLabel([target], target.id, sectionBlockId: section) ?? ''
+            : rawTitle;
+        final end = label.length.clamp(0, 76);
+        out.add(BacklinkOccurrence(location(section, null, null),
+            match: _backlinkSlice(label, 0, end) + (end < label.length ? '…' : '')));
+        continue;
+      }
+      if (block['type'] != 'text' && block['type'] != 'check') continue;
+      final text = block['text'] is String ? block['text'] as String : '';
+      if (text.isEmpty || block['marks'] is! List) continue;
+      final marks = <ParsedLink>[];
+      for (final raw in block['marks'] as List) {
+        if (raw is! Map || raw['s'] is! String || !isInternalStyle(raw['s']) ||
+            raw['a'] is! num || raw['b'] is! num) continue;
+        final link = parseMark(Map<String, dynamic>.from(raw), text);
+        if (link != null && link.noteId == target.id) marks.add(link);
+      }
+      marks.sort((a, b) => a.start != b.start
+          ? a.start.compareTo(b.start) : a.end.compareTo(b.end));
+      final seen = <(int, int, String?)>{};
+      for (final link in marks) {
+        if (!seen.add((link.start, link.end, link.sectionBlockId))) continue;
+        final from = (link.start - 25).clamp(0, link.start);
+        final to = (link.end + 38).clamp(link.end, text.length);
+        final labelEnd = (link.start + 52).clamp(link.start, link.end);
+        out.add(BacklinkOccurrence(location(link.sectionBlockId, link.start, link.end),
+          before: (from > 0 ? '…' : '') + _backlinkSlice(text, from, link.start),
+          match: _backlinkSlice(text, link.start, labelEnd) + (labelEnd < link.end ? '…' : ''),
+          after: _backlinkSlice(text, link.end, to) + (to < text.length ? '…' : ''),
+        ));
+      }
+    }
+    return out;
+  }
+
+  /// The original position may have moved after a rename/edit. Only reselect
+  /// a different range if the same block has a single unambiguous reference
+  /// to that target/section. Otherwise leave the source open without claiming
+  /// to know which occurrence was meant.
+  static BacklinkLocation? resolveBacklink(Note source, Note target, BacklinkLocation location) {
+    if (location.sourceNoteId != source.id || location.targetNoteId != target.id ||
+        location.blockId == null) return null;
+    final matches = backlinkOccurrences(source, target).map((o) => o.location)
+        .where((l) => l.blockId == location.blockId && l.sectionBlockId == location.sectionBlockId &&
+            (l.start == null) == (location.start == null)).toList();
+    if (matches.contains(location)) return location;
+    return matches.length == 1 ? matches.single : null;
+  }
+
   /// Returns all heading/subheading section targets inside [note].
   static List<({String blockId, String title, int level})> sectionsOf(Note note) {
     if (note.locked || note.purged) return const [];
@@ -418,38 +524,38 @@ class LinkUtils {
 /// Linear browser-style Back / Forward history for navigating between notes
 /// and linked sections (`Alt+Left` / `Alt+Right`).
 class NavigationHistory {
-  final List<({String noteId, String? sectionBlockId})> _entries = [];
+  final List<({String noteId, String? sectionBlockId, BacklinkLocation? backlink})> _entries = [];
   int _index = -1;
 
   bool get canGoBack => _index > 0;
   bool get canGoForward => _index >= 0 && _index + 1 < _entries.length;
-  ({String noteId, String? sectionBlockId})? get current =>
+  ({String noteId, String? sectionBlockId, BacklinkLocation? backlink})? get current =>
       _index >= 0 && _index < _entries.length ? _entries[_index] : null;
 
-  void visit(String noteId, {String? sectionBlockId}) {
+  void visit(String noteId, {String? sectionBlockId, BacklinkLocation? backlink}) {
     final cur = current;
     if (cur != null &&
         cur.noteId == noteId &&
-        cur.sectionBlockId == sectionBlockId) {
+        cur.sectionBlockId == sectionBlockId && cur.backlink == backlink) {
       return;
     }
     if (_index + 1 < _entries.length) {
       _entries.removeRange(_index + 1, _entries.length);
     }
-    _entries.add((noteId: noteId, sectionBlockId: sectionBlockId));
+    _entries.add((noteId: noteId, sectionBlockId: sectionBlockId, backlink: backlink));
     if (_entries.length > 80) {
       _entries.removeAt(0);
     }
     _index = _entries.length - 1;
   }
 
-  ({String noteId, String? sectionBlockId})? back() {
+  ({String noteId, String? sectionBlockId, BacklinkLocation? backlink})? back() {
     if (!canGoBack) return null;
     _index--;
     return _entries[_index];
   }
 
-  ({String noteId, String? sectionBlockId})? forward() {
+  ({String noteId, String? sectionBlockId, BacklinkLocation? backlink})? forward() {
     if (!canGoForward) return null;
     _index++;
     return _entries[_index];

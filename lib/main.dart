@@ -41,7 +41,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.8.2',
+  defaultValue: '1.8.3',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -371,10 +371,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         removeTag: (tag) {
           if (editable()) editor.currentState?.removeTag(tag);
         },
-        openBacklink: (id) {
-          if (!editable()) return;
+        openBacklink: (location) {
+          if (!editable() || location.targetNoteId != n.id) return;
+          final source = lib.notes.where((item) => item.id == location.sourceNoteId).firstOrNull;
+          // The source may have been protected/removed while the panel was open.
+          if (!_canInspect(source)) return;
           close?.call();
-          navigateToNote(id);
+          navigateToNote(location.sourceNoteId, backlink: location);
         },
       ),
     );
@@ -1032,16 +1035,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void navigateToNote(
     String noteId, {
     String? sectionBlockId,
+    BacklinkLocation? backlink,
     bool recordHistory = true,
   }) {
     final target = lib.notes
         .where((n) => n.id == noteId && !n.purged && n.deleted == null)
         .firstOrNull;
-    if (target == null) return;
+    if (target == null || (backlink != null &&
+        (!_canInspect(target) || backlink.sourceNoteId != target.id))) return;
     lib.markOpened(target);
     lib.ensureNoteAttachmentsLoaded(target);
     if (recordHistory) {
-      navHistory.visit(target.id, sectionBlockId: sectionBlockId);
+      navHistory.visit(target.id, sectionBlockId: sectionBlockId, backlink: backlink);
     }
     setState(() {
       selectedIds.clear();
@@ -1051,11 +1056,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _lastClickedNoteId = target.id;
       mobilePage = 2;
     });
-    if (sectionBlockId != null) {
+    if (backlink != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        editor.currentState?.focusSection(sectionBlockId);
+        if (mounted && identical(selected, target) && _canInspect(target)) {
+          final state = editor.currentState;
+          if (state != null && !state.focusBacklink(backlink)) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(lib.t('The mention has changed. Opened its source note.',
+                  'Упоминание изменилось. Открыта заметка-источник.')),
+            ));
+          }
+        }
+      });
+    } else if (sectionBlockId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(selected, target)) editor.currentState?.focusSection(sectionBlockId);
       });
     }
+  }
+
+  bool get _canReturnFromBacklink => navHistory.canGoBack &&
+      navHistory.current?.backlink != null && navHistory.current?.noteId == selected?.id;
+
+  bool _returnFromBacklink() {
+    if (!_canReturnFromBacklink) return false;
+    final before = selected;
+    navBack();
+    return selected != before;
   }
 
   void navBack() {
@@ -1064,6 +1091,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       navigateToNote(
         prev.noteId,
         sectionBlockId: prev.sectionBlockId,
+        backlink: prev.backlink,
         recordHistory: false,
       );
     }
@@ -1075,6 +1103,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       navigateToNote(
         next.noteId,
         sectionBlockId: next.sectionBlockId,
+        backlink: next.backlink,
         recordHistory: false,
       );
     }
@@ -2447,6 +2476,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             if (!didPop && !medium) {
               FocusManager.instance.primaryFocus?.unfocus();
               AppMotion.hapticSelection();
+              if (mobilePage == 2 && _returnFromBacklink()) return;
               setState(() {
                 if (mobilePage == 2) {
                   _quickNoteBanner = false;
@@ -4696,9 +4726,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             children: [
               if (phone)
                 IconButton(
-                  tooltip: lib.t('Notes', 'Заметки'),
+                  tooltip: _canReturnFromBacklink ? lib.t('Back', 'Назад') : lib.t('Notes', 'Заметки'),
                   onPressed: () {
                     FocusManager.instance.primaryFocus?.unfocus();
+                    if (_returnFromBacklink()) return;
                     setState(() {
                       _quickNoteBanner = false;
                       mobilePage = 1;
@@ -4814,12 +4845,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             color: n.pinned ? cs.primary : cs.onSurfaceVariant,
                           ),
                           const SizedBox(width: 10),
-                          Text(
+                          Flexible(child: Text(
                             lib.t(
                               n.pinned ? 'Unpin' : 'Pin note',
                               n.pinned ? 'Открепить' : 'Закрепить',
                             ),
-                          ),
+                          )),
                         ],
                       ),
                     ),
@@ -4874,7 +4905,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const Icon(AppIcons.unlock, size: 18),
                             const SizedBox(width: 10),
-                            Text(lib.t('Remove protection', 'Снять защиту')),
+                            Flexible(child: Text(lib.t('Remove protection', 'Снять защиту'))),
                           ],
                         ),
                       ),
@@ -4922,7 +4953,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           children: [
                             const Icon(AppIcons.duplicate, size: 18),
                             const SizedBox(width: 10),
-                            Text(lib.t('Duplicate', 'Дублировать')),
+                            Flexible(child: Text(lib.t('Duplicate', 'Дублировать'))),
                           ],
                         ),
                       ),
