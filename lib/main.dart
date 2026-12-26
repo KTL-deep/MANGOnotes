@@ -36,6 +36,8 @@ import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
+import 'ui/custom_accent_dialog.dart';
+import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
 
 final captureKey = GlobalKey();
@@ -5746,6 +5748,52 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                      Tooltip(
+                        message: lib.t('Custom color', 'Свой цвет'),
+                        child: Semantics(
+                          button: true,
+                          selected: AccentHex.normalize(lib.accent) != null,
+                          label: '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
+                          child: InkWell(
+                            key: const ValueKey('accent-custom'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
+                              final initial = lib.customAccentHex ?? AccentHex.fromArgb(FolioTheme.resolveAccent(lib.accent).seed.toARGB32());
+                              final chosen = await showDialog<String>(
+                                context: context,
+                                builder: (_) => CustomAccentDialog(initialHex: initial, russian: lib.language == 'ru'),
+                              );
+                              if (chosen == null || !context.mounted) return;
+                              await guard(() => lib.setCustomAccent(chosen));
+                              if (context.mounted) update(() {});
+                            },
+                            child: Container(
+                              key: const ValueKey('accent-custom-swatch'),
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: lib.customAccentHex == null
+                                    ? Theme.of(context).colorScheme.surfaceContainerHighest
+                                    : FolioTheme.resolveAccent(lib.customAccentHex!).seed,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AccentHex.normalize(lib.accent) != null
+                                      ? Theme.of(context).colorScheme.onSurface
+                                      : Theme.of(context).colorScheme.outlineVariant,
+                                  width: AccentHex.normalize(lib.accent) != null ? 2.5 : 1,
+                                ),
+                              ),
+                              child: Icon(
+                                AccentHex.normalize(lib.accent) != null ? Icons.check
+                                    : lib.customAccentHex == null ? Icons.add : Icons.edit_outlined,
+                                size: 18,
+                                color: lib.customAccentHex == null ? Theme.of(context).colorScheme.onSurface
+                                    : FolioTheme.contrastingOnColor(FolioTheme.resolveAccent(lib.customAccentHex!).seed),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                   if (Platform.isWindows) ...[
@@ -5965,6 +6013,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ],
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: lib.language,
                     decoration: InputDecoration(
                       labelText: lib.t('Language', 'Язык'),
@@ -6063,11 +6112,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                     child: Column(
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 6,
                           children: [
                             const FocusBrand(),
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
