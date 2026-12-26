@@ -2150,6 +2150,7 @@ class NoteEditorState extends State<NoteEditor> {
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
+        _spellMenuPointer = null;
         final b = note.blocks.where((x) => x['id'] == id).firstOrNull;
         if (b == null) return KeyEventResult.ignored;
         final shift = HardwareKeyboard.instance.isShiftPressed;
@@ -6978,9 +6979,11 @@ class NoteEditorState extends State<NoteEditor> {
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           contextMenuBuilder: (ctx, editableTextState) {
+            // A linked paragraph may rebuild its toolbar during selection.
+            // Keep the mouse anchor until the next input, not just first build.
             final pointer = _spellMenuPointer;
-            _spellMenuPointer = null;
             if (_rangeAnchor != null) {
+              _spellMenuPointer = null;
               return AdaptiveTextSelectionToolbar.buttonItems(
                 anchors: editableTextState.contextMenuAnchors,
                 buttonItems: [
@@ -7093,6 +7096,7 @@ class NoteEditorState extends State<NoteEditor> {
                     ContextMenuButtonItem(
                       label: suggestion,
                       onPressed: () {
+                        _spellMenuPointer = null;
                         editableTextState.hideToolbar();
                         if (!mounted || !identical(note, target) || !_canFind ||
                             note.locked || _rangeAnchor != null ||
