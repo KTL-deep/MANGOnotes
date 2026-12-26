@@ -148,6 +148,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(_field('url').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('settings-dialog'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-dialog')), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   }
 }
