@@ -125,6 +125,7 @@ void main() {
       await tester.ensureVisible(f);
       await tester.tap(f);
       await tester.pumpAndSettle();
+      expect(tester.takeException(),isNull,reason:'after tapping $f');
     }
     Future<void> toList(String id) async => tap(key('sidebar-nav-$id'));
     Future<void> back() async => tap(key('back-to-folders'));
@@ -138,8 +139,8 @@ void main() {
       await tap(key('list-more-menu'));
       expect(key('list-density-standard'),findsNothing);
       expect(key('list-density-compact'),findsNothing);
-      expect(key('menu-group-date'),findsOneWidget);
-      Navigator.of(tester.element(key('menu-group-date'))).pop();
+      expect(key('list-grouping'),findsOneWidget);
+      Navigator.of(tester.element(key('list-grouping'))).pop();
       await tester.pumpAndSettle();
       return height;
     }
@@ -176,10 +177,13 @@ void main() {
     await tap(find.text('Cancel'));
     expect(trash.purged,false);
     expect(trash.deleted,isNotNull);
-    await tap(find.text('Restore'));
+    await tap(key('trash-note-restore'));
     expect(trash.deleted,isNull);
     expect(trash.purged,false);
     expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    debugDefaultTargetPlatformOverride=null;
   });
 
 }

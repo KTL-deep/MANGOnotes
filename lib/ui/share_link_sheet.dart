@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import '../editor/link_utils.dart';
 import '../library.dart';
 import '../models.dart';
-import '../platform.dart';
 import 'icons.dart';
 import 'theme.dart';
 
@@ -63,7 +62,6 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
   late final TextEditingController _titleCtrl;
   late final TextEditingController _descCtrl;
   final TextEditingController _noteSearchCtrl = TextEditingController();
-  bool _loadingMeta = false;
   bool _pickingExisting = false;
 
   Library get lib => widget.lib;
@@ -82,28 +80,6 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
           ? widget.sharedText.trim()
           : widget.sharedText.replaceFirst(_extractedUrl, '').trim(),
     );
-    if (_extractedUrl.isNotEmpty) {
-      _fetchMeta();
-    }
-  }
-
-  Future<void> _fetchMeta() async {
-    setState(() => _loadingMeta = true);
-    final meta = await Native.fetchLinkPreview(_extractedUrl);
-    if (!mounted) return;
-    final fetchedTitle = (meta['title'] as String?)?.trim() ?? '';
-    final fetchedDesc = (meta['description'] as String?)?.trim() ?? '';
-    setState(() {
-      _loadingMeta = false;
-      if (fetchedTitle.isNotEmpty &&
-          (_titleCtrl.text.trim().isEmpty ||
-              _titleCtrl.text.trim() == LinkUtils.hostOf(_extractedUrl))) {
-        _titleCtrl.text = fetchedTitle;
-      }
-      if (fetchedDesc.isNotEmpty && _descCtrl.text.trim().isEmpty) {
-        _descCtrl.text = fetchedDesc;
-      }
-    });
   }
 
   @override
@@ -164,15 +140,6 @@ class _ShareLinkSheetState extends State<_ShareLinkSheet> {
                   ),
                 ),
               ),
-              if (_loadingMeta)
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: cs.primary,
-                  ),
-                ),
             ],
           ),
           if (_extractedUrl.isNotEmpty) ...[

@@ -5,16 +5,7 @@ import '../library.dart';
 import '../models.dart';
 
 /// How an inserted link should be rendered in the note.
-enum LinkDisplayMode {
-  /// Underlined text link inline inside the paragraph.
-  inline,
-
-  /// Sleek single-line pill/badge block.
-  compact,
-
-  /// Full rich preview card block with title, description and host.
-  card,
-}
+enum LinkDisplayMode { inline }
 
 /// Result returned from [showLinkDialog].
 class LinkDialogResult {
@@ -30,7 +21,7 @@ class LinkDialogResult {
   const LinkDialogResult({
     this.removed = false,
     this.isInternal = false,
-    this.displayMode = LinkDisplayMode.compact,
+    this.displayMode = LinkDisplayMode.inline,
     this.displayText = '',
     this.url,
     this.noteId,
@@ -40,8 +31,7 @@ class LinkDialogResult {
 }
 
 /// Dialog for creating, editing, or removing external URLs / app URIs and
-/// internal note / section links (`Ctrl+K`). New links use the editor default;
-/// existing links can switch between inline text, a compact pill, and a card.
+/// internal note / section links (`Ctrl+K`). All links use one inline style.
 Future<LinkDialogResult?> showLinkDialog({
   required BuildContext context,
   required Library lib,
@@ -51,7 +41,7 @@ Future<LinkDialogResult?> showLinkDialog({
   String? initialUrl,
   String? initialNoteId,
   String? initialSectionId,
-  LinkDisplayMode initialDisplayMode = LinkDisplayMode.compact,
+  bool allowRemove = true,
   bool editing = false,
 }) => showDialog<LinkDialogResult>(
   context: context,
@@ -63,7 +53,7 @@ Future<LinkDialogResult?> showLinkDialog({
     initialUrl: initialUrl,
     initialNoteId: initialNoteId,
     initialSectionId: initialSectionId,
-    initialDisplayMode: initialDisplayMode,
+    allowRemove: allowRemove,
     editing: editing,
   ),
 );
@@ -76,7 +66,7 @@ class _LinkDialog extends StatefulWidget {
   final String? initialUrl;
   final String? initialNoteId;
   final String? initialSectionId;
-  final LinkDisplayMode initialDisplayMode;
+  final bool allowRemove;
   final bool editing;
 
   const _LinkDialog({
@@ -87,7 +77,7 @@ class _LinkDialog extends StatefulWidget {
     this.initialUrl,
     this.initialNoteId,
     this.initialSectionId,
-    this.initialDisplayMode = LinkDisplayMode.compact,
+    this.allowRemove = true,
     this.editing = false,
   });
 
@@ -102,7 +92,6 @@ class _LinkDialogState extends State<_LinkDialog> {
   late final TextEditingController _noteSearch;
   String? _selectedNoteId;
   String? _selectedSectionId;
-  late LinkDisplayMode _displayMode;
 
   Library get lib => widget.lib;
 
@@ -115,7 +104,6 @@ class _LinkDialogState extends State<_LinkDialog> {
     _noteSearch = TextEditingController(text: widget.initialNoteSearch.trim());
     _selectedNoteId = widget.initialNoteId;
     _selectedSectionId = widget.initialSectionId;
-    _displayMode = widget.initialDisplayMode;
   }
 
   @override
@@ -233,7 +221,6 @@ class _LinkDialogState extends State<_LinkDialog> {
         context,
         LinkDialogResult(
           isInternal: true,
-          displayMode: _displayMode,
           displayText: label,
           noteId: target?.id,
           newNoteTitle: newTitle,
@@ -247,7 +234,6 @@ class _LinkDialogState extends State<_LinkDialog> {
         context,
         LinkDialogResult(
           isInternal: false,
-          displayMode: _displayMode,
           displayText: label,
           url: normalized,
         ),
@@ -458,47 +444,12 @@ class _LinkDialogState extends State<_LinkDialog> {
                   ),
                 ],
               ],
-              if (widget.editing) ...[
-                const SizedBox(height: PanelSpacing.section),
-                Text(
-                  lib.t('Display style', 'Режим отображения'),
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: PanelSpacing.tight),
-                SegmentedButton<LinkDisplayMode>(
-                  key: const ValueKey('link-display-mode'),
-                  segments: [
-                    ButtonSegment(
-                      value: LinkDisplayMode.inline,
-                      icon: const Icon(Icons.text_fields, size: 16),
-                      label: Text(lib.t('Text link', 'Текст')),
-                    ),
-                    ButtonSegment(
-                      value: LinkDisplayMode.compact,
-                      icon: const Icon(Icons.label_outline, size: 16),
-                      label: Text(lib.t('Compact', 'Компактно')),
-                    ),
-                    ButtonSegment(
-                      value: LinkDisplayMode.card,
-                      icon: const Icon(Icons.web_outlined, size: 16),
-                      label: Text(lib.t('Card', 'Карточка')),
-                    ),
-                  ],
-                  selected: {_displayMode},
-                  onSelectionChanged: (s) =>
-                      setState(() => _displayMode = s.first),
-                ),
-              ],
             ],
           ),
         ),
       ),
       actions: [
-        if (widget.editing)
+        if (widget.editing && widget.allowRemove)
           TextButton(
             key: const ValueKey('link-remove-btn'),
             onPressed: () =>

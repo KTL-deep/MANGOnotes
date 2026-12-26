@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -108,10 +109,17 @@ void main() {
     await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:TargetPlatform.android),
         home:Scaffold(body:NoteEditor(note:note, lib:lib, changed:(){}))));
     final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
-    await tester.longPress(fieldFor(editor, note.blocks.first));
+    final first=fieldFor(editor,note.blocks.first);
+    final last=fieldFor(editor,note.blocks.last);
+    final gesture=await tester.startGesture(
+      tester.getRect(first).centerLeft+const Offset(12,0),
+      kind:PointerDeviceKind.touch,
+    );
+    await tester.pump(const Duration(milliseconds:650));
+    await gesture.moveTo(tester.getRect(last).centerRight-const Offset(2,0),
+      timeStamp:const Duration(milliseconds:650));
     await tester.pumpAndSettle();
-    tester.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar))
-        .buttonItems!.singleWhere((b)=>b.label=='Select list').onPressed!();
+    await gesture.up(timeStamp:const Duration(milliseconds:680));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Delete selection'), findsOneWidget);
     await tester.tap(find.byTooltip('Delete selection'));

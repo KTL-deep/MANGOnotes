@@ -6,6 +6,7 @@ import '../data/search_query.dart';
 import '../ui/search_highlight.dart';
 import '../platform.dart';
 import 'list_table_utils.dart';
+import 'selection_menu.dart';
 
 /// Full-featured interactive table block supporting cell/range/row/column/all
 /// selection, keyboard navigation (Tab auto-row, Shift+Tab, Alt+Enter,
@@ -976,6 +977,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
         ),
         child: TextFormField(
           key: ValueKey('$blockId-$r-$c'),
+          contextMenuBuilder:documentSelectionToolbar,
           controller: ctrl,
           focusNode: _focusFor(r, c),
           maxLines: null,

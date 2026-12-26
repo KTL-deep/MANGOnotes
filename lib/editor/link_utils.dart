@@ -17,6 +17,11 @@ class ParsedLink {
   final bool autoTitle;
   final String? rawMarkStyle;
 
+  /// A named link is explicit text addressing a target, rather than a raw
+  /// displayed URL. Internal note links always use the real note identity.
+  bool get isNamed => isInternal ||
+      (!isAutoDetected && url != null && displayText.trim() != url!.trim());
+
   const ParsedLink({
     required this.start,
     required this.end,

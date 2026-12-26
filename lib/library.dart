@@ -6,6 +6,7 @@ import 'data/attachment_store.dart';
 import 'data/accent_color.dart';
 import 'data/migrations.dart';
 import 'data/note_search_index.dart';
+import 'data/note_grouping.dart';
 import 'data/search_query.dart';
 import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
@@ -999,7 +1000,7 @@ class Library extends ChangeNotifier {
       final map = Map<String, dynamic>.from(jsonDecode(raw));
       for (final entry in map.entries) {
         final g = entry.value as String?;
-        if (g != null && const ['date', 'tags', 'none'].contains(g)) {
+        if (g != null && validGroupingModes.contains(g)) {
           viewGroups[entry.key] = g;
         }
       }
@@ -1898,18 +1899,18 @@ class Library extends ChangeNotifier {
         .firstOrNull;
     if (folder != null &&
         folder.groupBy != null &&
-        const ['date', 'tags', 'none'].contains(folder.groupBy)) {
+        validGroupingModes.contains(folder.groupBy)) {
       return folder.groupBy!;
     }
     final custom = viewGroups[viewId];
-    if (custom != null && const ['date', 'tags', 'none'].contains(custom)) {
+    if (custom != null && validGroupingModes.contains(custom)) {
       return custom;
     }
     return defaultGroupBy;
   }
 
   Future<void> setGroupForView(String viewId, String groupBy) async {
-    final normalized = const ['date', 'tags', 'none'].contains(groupBy)
+    final normalized = validGroupingModes.contains(groupBy)
         ? groupBy
         : 'date';
     final folder = folders
@@ -1924,6 +1925,63 @@ class Library extends ChangeNotifier {
     await db.setting('viewGroups', jsonEncode(viewGroups));
     await Native.notifyChanged();
     notifyListeners();
+  }
+
+  NoteGrouping groupingForDialog(String viewId) {
+    final cfg = effectiveSort(viewId);
+    final mode = effectiveGroup(viewId);
+    return (criterion: legacyGrouping(mode,cfg.by),
+      ascending: mode == 'tags' ? true : cfg.asc);
+  }
+
+  /// Persist both fields together, preserving older readers' known sort keys.
+  Future<void> setGroupingForView(String viewId, NoteGrouping grouping) async {
+    final criterion = grouping.criterion;
+    final by = switch (criterion) {
+      NoteGroupingCriterion.created => 'created',
+      NoteGroupingCriterion.updated => 'updated',
+      _ => 'title',
+    };
+    final folder = folders.where((f)=>f.id==viewId && !f.removed).firstOrNull;
+    if (folder != null) {
+      folder.groupBy=criterion.name;
+      folder.sortBy=by;
+      folder.sortAsc=grouping.ascending;
+      await folderSave(folder);
+      return;
+    }
+    final nextGroups={...viewGroups,viewId:criterion.name};
+    final nextSorts={...viewSorts,viewId:(by:by,asc:grouping.ascending)};
+    final sortJson=jsonEncode({for(final e in nextSorts.entries)
+      e.key:{'by':e.value.by,'asc':e.value.asc}});
+    await db.execute("INSERT OR REPLACE INTO settings VALUES ('viewGroups',${NoteDatabase.quote(jsonEncode(nextGroups))}),('viewSorts',${NoteDatabase.quote(sortJson)})");
+    viewGroups[viewId]=criterion.name;
+    viewSorts[viewId]=(by:by,asc:grouping.ascending);
+    await Native.notifyChanged();
+    notifyListeners();
+  }
+
+  /// Display order shared by the notes column and keyboard navigation. New
+  /// criteria use true group-first sorting, not repeated adjacent labels.
+  List<Note> listVisible(String view,String query,{Set<String>? selectedTags}) {
+    final notes=visible(view,query,selectedTags:selectedTags);
+    final mode=effectiveGroup(view);
+    final criterion=explicitGrouping(mode);
+    if(criterion!=null) {
+      return orderGroupedNotes(notes,folders,(criterion:criterion,
+        ascending:effectiveSort(view).asc));
+    }
+    if(mode=='tags' && view!=SystemFolders.recent) {
+      notes.sort((a,b) {
+        if(a.pinned!=b.pinned) return a.pinned?-1:1;
+        final ga=primaryNoteTag(a),gb=primaryNoteTag(b);
+        if(ga==gb)return 0;
+        if(ga.isEmpty)return 1;
+        if(gb.isEmpty)return -1;
+        return ga.compareTo(gb);
+      });
+    }
+    return notes;
   }
 
   void _loadAccent(String? saved, String? custom) {

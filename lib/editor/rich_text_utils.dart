@@ -34,11 +34,11 @@ class RichTextCatalog {
   /// Five Apple Notes highlight colors required by Stage 3 specification.
   static const List<HighlightColorSpec> highlights = [
     HighlightColorSpec(
-      markKey: 'hl:pink',
-      en: 'Pink',
-      ru: 'Розовый',
-      swatch: Color(0xffec4899),
-      fill: Color(0x52f472b6),
+      markKey: 'hl:red',
+      en: 'Red',
+      ru: 'Красный',
+      swatch: Color(0xffdc2626),
+      fill: Color(0x52ef4444),
     ),
     HighlightColorSpec(
       markKey: 'hl:purple',
@@ -94,6 +94,9 @@ class RichTextCatalog {
 
   static Color? resolveHighlight(String mark) {
     if (mark == 'highlight') return const Color(0x66efc558);
+    // Legacy saved pink markers retain their exact appearance; not offered in
+    // the palette anymore, and never migrated in note/sync/backup data.
+    if (mark == 'hl:pink') return const Color(0x52f472b6);
     for (final h in highlights) {
       if (h.markKey == mark) return h.fill;
     }

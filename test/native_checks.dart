@@ -12,6 +12,7 @@ import '../lib/database.dart';
 import '../lib/data/attachment_store.dart';
 import '../lib/data/image_cache.dart';
 import '../lib/data/smart_folder_rules.dart';
+import '../lib/data/note_grouping.dart';
 import '../lib/library.dart';
 import '../lib/models.dart';
 import '../lib/editor.dart';
@@ -755,7 +756,7 @@ void main(List<String> args) async {
     rich.format('hl:pink');
     check(
       rich.marks.any((m) => m['s'] == 'hl:pink'),
-      'Pink highlight mark applies to selection',
+      'Legacy pink highlight mark remains compatible',
     );
     rich.format('hl:blue');
     check(
@@ -1521,8 +1522,8 @@ void main(List<String> args) async {
     tblState.resetTableWidths();
     // Verify default LinkDialogResult displayMode is compact
     check(
-      const LinkDialogResult().displayMode == LinkDisplayMode.compact,
-      'Links default to compact display mode instead of raw URL text',
+      const LinkDialogResult().displayMode == LinkDisplayMode.inline,
+      'Links default to a single inline display mode',
     );
     await lib.flush();
     await uiController.pump(const Duration(milliseconds: 350));
@@ -1620,7 +1621,7 @@ void main(List<String> args) async {
     check(find.byKey(const ValueKey('list-density-compact')).evaluate().isEmpty &&
       find.byKey(const ValueKey('list-density-standard')).evaluate().isEmpty,
       'Obsolete note density choices are removed from the native list menu');
-    Navigator.of(uiController.element(find.byKey(const ValueKey('menu-group-date')))).pop();
+    Navigator.of(uiController.element(find.byKey(const ValueKey('list-grouping')))).pop();
     await uiController.pump(const Duration(milliseconds: 180));
     await lib.preference('compactNoteList','true');
     await uiController.pump(const Duration(milliseconds: 220));
@@ -2942,6 +2943,22 @@ tags: [работа, #план]
       'No grouping mode renders a flat note list without section headers',
     );
 
+    // New combined grouping and sort orders persist together. Legacy modes
+    // are still readable, including flat lists from older releases.
+    await lib.setGroupingForView(grpFolder.id,(criterion:NoteGroupingCriterion.title,ascending:false));
+    await lib.setGroupingForView(SystemFolders.recent,(criterion:NoteGroupingCriterion.created,ascending:true));
+    await lib.flush();
+    final groupingRead=Library();
+    await groupingRead.open(directory:path);
+    check(groupingRead.groupingForDialog(grpFolder.id)==(criterion:NoteGroupingCriterion.title,ascending:false) &&
+      groupingRead.groupingForDialog(SystemFolders.recent)==(criterion:NoteGroupingCriterion.created,ascending:true),
+      'Combined group criteria and direction survive native SQLite reopen for folder and system view');
+    groupingRead.dispose();
+    await lib.setGroupForView(grpFolder.id,'none');
+    await lib.setSortForView(grpFolder.id,resetToDefault:true);
+    await lib.setGroupForView(SystemFolders.recent,'date');
+    await lib.setSortForView(SystemFolders.recent,resetToDefault:true);
+    await uiController.pump(const Duration(milliseconds:160));
     // Double-click folder title to rename inline
     final headingFinder = find.byKey(const ValueKey('folder-heading-title'));
     await uiController.tap(headingFinder);
@@ -3260,12 +3277,12 @@ tags: [работа, #план]
       (b) => b['type'] == 'link' && b['display'] == 'compact',
     );
     check(
-      find.byKey(ValueKey('link-card-$hostCardBlkId')).evaluate().isNotEmpty &&
+      find.byKey(ValueKey('legacy-inline-link-$hostCardBlkId')).evaluate().isNotEmpty &&
           find
-              .byKey(ValueKey('link-compact-${compactBlk['id']}'))
+              .byKey(ValueKey('legacy-inline-link-${compactBlk['id']}'))
               .evaluate()
               .isNotEmpty,
-      'Link blocks render strictly in chosen display mode (Card vs Compact)',
+      'Legacy Card and Compact link blocks both render as inline links',
     );
     // Verify link insertion splits at caret position & drops cursor directly below the link
     final compactIdx = linkHostNote.blocks.indexOf(compactBlk);
@@ -3557,24 +3574,41 @@ tags: [работа, #план]
     linkHostNote.blocks.remove(quoteTestBlk);
     s6Editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 100));
-    // Place cursor on inline link -> action chip appears -> navigate -> Back -> Forward
-    final hostCtrl = s6Editor.controller(linkHostNote.blocks.first);
-    s6Editor.active = hostCtrl;
-    s6Editor.activeId = hostLinkBlkId;
-    hostCtrl.selection = const TextSelection.collapsed(offset: 40);
-    await uiController.pump(const Duration(milliseconds: 150));
-    final internalChip = find.byKey(
-      ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'),
-    );
-    await uiController.ensureVisible(internalChip);
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(internalChip);
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(
-      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
-          linkTargetNote.id,
-      'Clicking an internal link navigates to the target note',
-    );
+    // Named internal link: click edits directly, Ctrl+click navigates.
+    final hostCtrl=s6Editor.controller(linkHostNote.blocks.first);
+    s6Editor.active=hostCtrl;
+    s6Editor.activeId=hostLinkBlkId;
+    hostCtrl.selection=const TextSelection.collapsed(offset:40);
+    await uiController.pump(const Duration(milliseconds:150));
+    final internalChip=find.byKey(ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'));
+    check(internalChip.evaluate().isEmpty,'Named link no longer adds a floating action chip');
+    final hostField=find.byWidgetPredicate((w)=>w is TextField&&w.controller==hostCtrl);
+    await uiController.ensureVisible(hostField);
+    await uiController.pump(const Duration(milliseconds:100));
+    final hostLink=LinkUtils.extractBlockLinks(linkHostNote.blocks.first).firstWhere((l)=>l.isInternal);
+    Future<void> clickHost() async {
+      final hostRender=uiController.state<EditableTextState>(find.descendant(of:hostField,
+        matching:find.byType(EditableText))).renderEditable;
+      final hostBox=hostRender.getBoxesForSelection(TextSelection(
+        baseOffset:hostLink.start,extentOffset:hostLink.end)).first;
+      final hostPoint=hostRender.localToGlobal(hostBox.toRect().center);
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse);
+      await mouse.down(hostPoint);
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds:200));
+    }
+    await clickHost();
+    check(find.byKey(const ValueKey('link-dialog')).evaluate().isNotEmpty,
+      'Plain native Windows click opens named link editor directly');
+    Navigator.of(uiController.element(find.byKey(const ValueKey('link-dialog')))).pop();
+    await uiController.pump(const Duration(milliseconds:200));
+    await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:true);
+    try { await clickHost(); } finally {
+      await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:false);
+    }
+    await uiController.pump(const Duration(milliseconds:250));
+    check(uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id==linkTargetNote.id,
+      'Native Windows Ctrl+click navigates to the named internal link target');
     check(
       find.byKey(const ValueKey('nav-back')).evaluate().isEmpty &&
           find.byKey(const ValueKey('nav-forward')).evaluate().isEmpty,
