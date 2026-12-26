@@ -166,7 +166,6 @@ void main() {
     await toList('deleted');
     final trashHeight=await checkRow(trash.id,trash.title);
     expect(trashHeight,closeTo(base,5));
-    await tap(key('list-more-menu'));
     await tap(key('trash-delete-all'));
     expect(find.text('Delete all notes forever?'),findsOneWidget);
     await tap(find.text('Cancel'));

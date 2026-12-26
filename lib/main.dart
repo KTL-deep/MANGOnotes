@@ -49,7 +49,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.2',
+  defaultValue: '1.9.3',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1838,6 +1838,45 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
     );
+  }
+
+  bool _emptyingTrash = false;
+
+  Future<void> _deleteAllTrash() async {
+    if (_emptyingTrash || view != SystemFolders.deleted) return;
+    final snapshot = {
+      for (final n in lib.visible(SystemFolders.deleted, '')) n.id: n.deleted,
+    };
+    if (snapshot.isEmpty) return;
+    setState(() => _emptyingTrash = true);
+    try {
+      await guard(() async {
+        if (!await confirm(
+          lib.t('Delete all notes forever?', 'Удалить все заметки навсегда?'),
+          lib.t(
+            'Notes: ${snapshot.length}. All notes in Recently Deleted will be permanently removed and cannot be recovered.',
+            'Заметок: ${snapshot.length}. Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
+          ),
+        ) || !mounted) return;
+        // Never delete a note that has been restored or newly trashed while
+        // the confirmation dialog was open or while earlier items were saved.
+        for (final entry in snapshot.entries) {
+          final current = lib.notes.where((n) => n.id == entry.key).firstOrNull;
+          if (current != null && !current.purged && current.deleted != null &&
+              current.deleted == entry.value) {
+            await lib.purge(current);
+          }
+        }
+        if (mounted) {
+          setState(() {
+            if (selected != null && selected!.purged) selected = null;
+          });
+          clearMultiSelection();
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _emptyingTrash = false);
+    }
   }
 
   Future<bool> confirm(String title, String body) async =>
@@ -3936,33 +3975,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   tooltip: lib.t('List options', 'Параметры списка'),
                   icon: Icon(phone ? AppIcons.more : Icons.sort_rounded, color: cs.onSurface, size: 21),
                   onSelected: (v) async {
-                       if (v == 'trash_delete_all') {
-                        await guard(() async {
-                          if (await confirm(
-                            lib.t(
-                              'Delete all notes forever?',
-                              'Удалить все заметки навсегда?',
-                            ),
-                            lib.t(
-                              'All notes in Recently Deleted will be permanently removed and cannot be recovered.',
-                              'Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
-                            ),
-                          )) {
-                            await lib.bulkPurge(
-                              lib.visible(SystemFolders.deleted, ''),
-                            );
-                            if (mounted) {
-                              setState(() {
-                                if (selected != null &&
-                                    selected!.deleted != null) {
-                                  selected = null;
-                                }
-                              });
-                              clearMultiSelection();
-                            }
-                          }
-                        });
-                      } else if (v == 'grouping') {
+                       if (v == 'grouping') {
                         final targetView=view;
                         final choice=await showNoteGroupingDialog(context,
                           russian:lib.ru, initial:lib.groupingForDialog(targetView));
@@ -3972,32 +3985,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       }
                   },
                   itemBuilder: (_) => [
-                    if (view == SystemFolders.deleted &&
-                        lib.visible(SystemFolders.deleted, '').isNotEmpty) ...[
-                      PopupMenuItem(
-                        height: PanelSpacing.target(context),
-                        key: const ValueKey('trash-delete-all'),
-                        value: 'trash_delete_all',
-                        child: Row(
-                          children: [
-                            Icon(
-                              AppIcons.trashForever,
-                              size: 18,
-                              color: cs.error,
-                            ),
-                            const SizedBox(width: 10),
-                            Flexible(child: Text(
-                              lib.t('Delete All', 'Удалить всё'),
-                              style: TextStyle(
-                                color: cs.error,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            )),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuDivider(),
-                    ],
                     PopupMenuItem(
                       key: const ValueKey('list-grouping'),
                       height: PanelSpacing.target(context),
@@ -4019,16 +4006,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height: 5),
           if (view == SystemFolders.deleted)
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-              child: Text(
-                lib.t(
-                  'Notes are kept here for 30 days.',
-                  'Заметки хранятся здесь 30 дней.',
-                ),
-                style: TextStyle(
-                  fontSize: 13,
-                  color: cs.onSurfaceVariant,
-                ),
+              padding: const EdgeInsets.fromLTRB(18, 0, 12, 4),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    lib.t(
+                      'Notes are kept here for 30 days.',
+                      'Заметки хранятся здесь 30 дней.',
+                    ),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('trash-delete-all'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: cs.error,
+                      minimumSize: Size(0, PanelSpacing.target(context)),
+                    ),
+                    onPressed: _emptyingTrash ||
+                            lib.countForView(SystemFolders.deleted) == 0
+                        ? null
+                        : _deleteAllTrash,
+                    child: Text(lib.t('Delete All', 'Удалить всё')),
+                  ),
+                ],
               ),
             ),
           Expanded(
