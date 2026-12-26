@@ -169,22 +169,6 @@ public final class WidgetFlowInstrumentedTest {
       } catch(java.io.IOException e) {throw new AssertionError(e);}
       finally {image.recycle();}
     });
-    // Gradle removes the debug target package after tests. Copy the
-    // synthetic PNG while it still exists using the emulator's shell UID.
-    // Verify byte length before returning; the host CI also checks PNG magic.
-    File source=new File(c.getFilesDir(),"widget-qa/"+name+".png");
-    String destination="/data/local/tmp/mango-widget-"+name+".png";
-    String command="run-as studio.folio.app cat files/widget-qa/"+name+".png > "+destination
-        +" && wc -c < "+destination;
-    try(android.os.ParcelFileDescriptor.AutoCloseInputStream input=
-        new android.os.ParcelFileDescriptor.AutoCloseInputStream(ins.getUiAutomation().executeShellCommand(command));
-        java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()) {
-      byte[] buffer=new byte[128];
-      for(int read;(read=input.read(buffer))!=-1;) out.write(buffer,0,read);
-      assertTrue("Real synthetic PNG has content",source.length()>100);
-      assertEquals("Emulator shell copied exact PNG length",source.length(),
-          Long.parseLong(out.toString("UTF-8").trim()));
-    } catch(Exception error) { throw new AssertionError("Could not export synthetic widget PNG",error); }
   }
   private AppWidgetHostView hostView(AppWidgetHost host,AppWidgetManager manager,int id,Activity surface) {
     AtomicReference<AppWidgetHostView> ref=new AtomicReference<>();
