@@ -17,6 +17,15 @@ chmod +x gradlew
 cd ..
 mkdir -p build/widget-previews
 for widget in quick-actions pinned-note checklist; do
-  adb exec-out run-as studio.folio.app cat "files/widget-qa/$widget.png" > "build/widget-previews/$widget.png"
-  test -s "build/widget-previews/$widget.png"
+  adb pull "/data/local/tmp/mango-widget-$widget.png" "build/widget-previews/$widget.png"
 done
+python3 - <<'PYPNG'
+from pathlib import Path
+import struct
+for p in Path("build/widget-previews").glob("*.png"):
+    data = p.read_bytes()
+    assert len(data) > 100 and data[:8] == b"\x89PNG\r\n\x1a\n", f"Not a PNG: {p}"
+    width,height = struct.unpack(">II", data[16:24])
+    assert width > 0 and height > 0, f"Invalid screenshot dimensions: {p}"
+    print(f"{p.name}: {width}x{height}, {len(data)} bytes")
+PYPNG
