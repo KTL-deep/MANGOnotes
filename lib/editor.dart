@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton, kSecondaryButton, kDoubleTapTimeout, kDoubleTapSlop, kTouchSlop;
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton, kSecondaryButton, kTouchSlop;
 import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
@@ -887,10 +887,12 @@ class NoteEditorState extends State<NoteEditor> {
   Timer? _spellTimer;
   ({String id, Offset position})? _spellMenuPointer;
   ({int pointer, String id, ParsedLink link, String text, Offset position,
-      Duration time, bool second})? _namedLinkPress;
-  ({String id, ParsedLink link, String text, Offset position})? _namedLinkPending;
-  Timer? _namedLinkTimer;
+      Duration time, bool alreadyInside, bool openModifier})? _namedLinkPress;
   bool _namedLinkOpening=false;
+  Timer? _namedLinkHoldTimer;
+  bool _namedLinkHeld=false;
+  String? _armedLegacyLink;
+  ({String id, String text, ParsedLink link})? _lastInlineCaret;
 
   bool _sameLink(ParsedLink a,ParsedLink b) =>
       a.start==b.start && a.end==b.end && a.displayText==b.displayText &&
@@ -909,33 +911,39 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _cancelNamedLinkTap() {
-    _namedLinkTimer?.cancel();
-    _namedLinkTimer=null;
-    _namedLinkPending=null;
+    _namedLinkHoldTimer?.cancel();
+    _namedLinkHoldTimer=null;
+    _namedLinkHeld=false;
     _namedLinkPress=null;
   }
 
   void _namedLinkDown(Map<String,dynamic> block,MarkController c,PointerDownEvent event) {
-    final targetPlatform=Theme.of(context).platform;
+    final platform=Theme.of(context).platform;
+    _cancelNamedLinkTap();
     if(!_canFind || note.locked || _rangeAnchor!=null || _rangePick!=null ||
         _pickedListItems!=null || event.buttons!=kPrimaryButton ||
-        !(targetPlatform==TargetPlatform.windows || targetPlatform==TargetPlatform.android)) {
-      _cancelNamedLinkTap();
-      return;
-    }
+        !(platform==TargetPlatform.windows || platform==TargetPlatform.android)) return;
     final hit=_namedLinkAt(block,event.position);
     final id=block['id'] as String;
     if(hit==null) {
-      _cancelNamedLinkTap();
+      _lastInlineCaret=null;
       return;
     }
-    final pending=_namedLinkPending;
-    final second=targetPlatform==TargetPlatform.android && pending!=null &&
-        _namedLinkTimer?.isActive==true && pending.id==id && pending.text==c.text &&
-        _sameLink(pending.link,hit) && (pending.position-event.position).distance<=kDoubleTapSlop;
-    _cancelNamedLinkTap();
+    // Inspect the caret before EditableText handles this tap. A caret in a
+    // different field, selected text, or a different link cannot open this one.
+    final offset=c.selection.extentOffset;
+    final last=_lastInlineCaret;
+    final sameTrailingCaret=offset==hit.end && last!=null &&
+        last.id==id && last.text==c.text && _sameLink(last.link,hit);
+    final alreadyInside=focuses[id]?.hasFocus==true && c.selection.isValid &&
+        c.selection.isCollapsed && offset>=hit.start &&
+        (offset<hit.end || sameTrailingCaret);
     _namedLinkPress=(pointer:event.pointer,id:id,link:hit,text:c.text,
-        position:event.position,time:event.timeStamp,second:second);
+        position:event.position,time:event.timeStamp,alreadyInside:alreadyInside,
+        openModifier:HardwareKeyboard.instance.isControlPressed);
+    if(platform==TargetPlatform.android) {
+      _namedLinkHoldTimer=Timer(kLongPressTimeout,()=>_namedLinkHeld=true);
+    }
   }
 
   void _namedLinkMove(PointerMoveEvent event) {
@@ -948,40 +956,44 @@ class NoteEditorState extends State<NoteEditor> {
   void _namedLinkUp(Map<String,dynamic> block,MarkController c,PointerUpEvent event) {
     final press=_namedLinkPress;
     if(press==null || press.pointer!=event.pointer) return;
-    _namedLinkPress=null;
+    final held=_namedLinkHeld;
+    _cancelNamedLinkTap();
     final hit=_namedLinkAt(block,event.position);
     if(hit==null || !_sameLink(hit,press.link) || press.text!=c.text ||
-        event.timeStamp-press.time>=kLongPressTimeout ||
         (press.position-event.position).distance>kTouchSlop ||
         _rangeAnchor!=null || _rangePick!=null || _pickedListItems!=null) return;
     final platform=Theme.of(context).platform;
-    final open=platform==TargetPlatform.windows
-        ? HardwareKeyboard.instance.isControlPressed : press.second;
-    void execute() {
+    final longPress=held || event.timeStamp-press.time>=kLongPressTimeout;
+    final edit=platform==TargetPlatform.android && longPress;
+    final open=!longPress && (platform==TargetPlatform.windows
+        ? press.openModifier : press.alreadyInside);
+    if(!edit && !open) {
+      if(platform==TargetPlatform.android) {
+        _lastInlineCaret=(id:press.id,text:c.text,link:hit);
+      }
+      return; // Normal click: caret/selection handled by TextField.
+    }
+    _lastInlineCaret=null;
+    _namedLinkOpening=true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if(!mounted || !_canFind || note.locked || !note.blocks.contains(block) ||
-          c.text!=press.text || !LinkUtils.extractBlockLinks(block).any((l)=>_sameLink(l,hit))) return;
-      _namedLinkPending=null;
-      _namedLinkTimer=null;
-      _namedLinkOpening=true;
+          c.text!=press.text || !LinkUtils.extractBlockLinks(block).any((l)=>_sameLink(l,hit))) {
+        _namedLinkOpening=false;
+        return;
+      }
+      final field=_renderEditableFor(press.id);
+      if(field==null) {
+        _namedLinkOpening=false;
+        return;
+      }
+      // Hide the platform long-press toolbar without modifying the document.
+      _hideEditorSelectionToolbar();
       final action=open ? _activateLink(block,hit)
           : insertOrEditLink(targetBlock:block,existingLink:hit);
       unawaited(action.whenComplete(()=>_namedLinkOpening=false));
-    }
-    if(platform==TargetPlatform.android && !press.second) {
-      _namedLinkPending=(id:press.id,link:hit,text:press.text,position:event.position);
-      _namedLinkTimer=Timer(kDoubleTapTimeout,execute);
-    } else {
-      // Let the EditableText handle this pointer before navigating or opening
-      // its link editor, so the click never acts on a stale active paragraph.
-      _namedLinkOpening=true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _namedLinkOpening=false;
-        execute();
-      });
-      WidgetsBinding.instance.ensureVisualUpdate();
-    }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
-
 
   String? _softBreakBlockId;
   ({String blockId, TextEditingValue value, int count})? _pendingQuoteEnter;
@@ -1004,6 +1016,8 @@ class NoteEditorState extends State<NoteEditor> {
     final snapshot = document();
     if (_history.isEmpty || _history.last != snapshot) {
       _cancelNamedLinkTap();
+      _armedLegacyLink=null;
+      _lastInlineCaret=null;
       _cancelItemSelection();
       _history.add(snapshot);
       if (_history.length > 150) _history.removeAt(0);
@@ -1019,6 +1033,8 @@ class NoteEditorState extends State<NoteEditor> {
     _jumpingToSection = false;
     _pendingQuoteEnter = null;
     _cancelNamedLinkTap();
+    _armedLegacyLink=null;
+    _lastInlineCaret=null;
     _cancelItemSelection();
     _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
@@ -1561,6 +1577,29 @@ class NoteEditorState extends State<NoteEditor> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  // Android IMEs can paste by committing a complete URL in a single text
+  // update rather than invoking Flutter's Paste action. Only a whole explicit
+  // committed URL insertion qualifies; incremental typing/composition does not.
+  ({String id, String text, String url, int start})? _imeLinkInsertion;
+
+  void _recognizeImeUrl(Map<String,dynamic> block,
+      TextEditingValue old, TextEditingValue next) {
+    _imeLinkInsertion=null;
+    if(Theme.of(context).platform!=TargetPlatform.android ||
+        !_canFind || _hasComposition(old) || _hasComposition(next) ||
+        !old.selection.isValid || !next.selection.isValid ||
+        !next.selection.isCollapsed || old.text==next.text) return;
+    final start=old.selection.start;
+    final end=old.selection.end;
+    final insertedLength=next.text.length-old.text.length+end-start;
+    if(insertedLength<8 || start+insertedLength>next.text.length ||
+        next.selection.extentOffset!=start+insertedLength) return;
+    final url=next.text.substring(start,start+insertedLength);
+    if(!RegExp(r'^https?://[^\s]+$',caseSensitive:false).hasMatch(url) ||
+        old.text.replaceRange(start,end,url)!=next.text) return;
+    _imeLinkInsertion=(id:block['id'] as String,text:next.text,url:url,start:start);
+  }
+
   MarkController controller(Map<String, dynamic> block) {
     final id = block['id'] as String;
     return controllers.putIfAbsent(id, () {
@@ -1573,11 +1612,27 @@ class NoteEditorState extends State<NoteEditor> {
         }
         if (block['text'] != c.text ||
             jsonEncode(block['marks'] ?? []) != jsonEncode(c.marks)) {
+          final ime=_imeLinkInsertion;
+          _imeLinkInsertion=null;
+          final imeUrl=ime!=null && ime.id==id && ime.text==c.text &&
+              !_hasComposition(c.value) && _canFind;
+          if(imeUrl) {
+            c._removeGroupInRange(ime.start,ime.start+ime.url.length,
+                LinkUtils.isLinkStyle);
+            c.marks.add({'a':ime.start,'b':ime.start+ime.url.length,
+              's':LinkUtils.encodeExternal(ime.url)});
+          }
+          final documentBefore=imeUrl?document():null;
           block['text'] = c.text;
           block['marks'] = c.marks;
           _updateInlineCompletions(c);
           _scheduleSpellCheck(block, c);
           recordChange();
+          if(imeUrl) {
+            // Complete the same committed insertion, not a second undo step.
+            unawaited(_completePastedLinkTitle(block,c,ime.url,ime.start,
+                documentBefore!));
+          }
         } else if (activeId == id) {
           _updateInlineCompletions(c);
           if (mounted && LinkUtils.extractBlockLinks(block).isNotEmpty) {
@@ -2940,7 +2995,15 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _selectionPointerDown(PointerDownEvent event) {
-    if(_namedLinkPending!=null && _namedLinkPress?.pointer!=event.pointer) _cancelNamedLinkTap();
+    if(_namedLinkPress?.pointer!=event.pointer) _lastInlineCaret=null;
+    final armed=_armedLegacyLink;
+    if(armed!=null) {
+      final box=_blockKeys[armed]?.currentContext?.findRenderObject();
+      if(box is! RenderBox || !box.hasSize ||
+          !(Offset.zero & box.size).contains(box.globalToLocal(event.position))) {
+        _armedLegacyLink=null;
+      }
+    }
     if (_pickedListItems != null || _rangePick != null ||
         _dragPointer != null ||
         (event.kind != PointerDeviceKind.touch &&
@@ -4224,7 +4287,6 @@ class NoteEditorState extends State<NoteEditor> {
 
   Future<void> _pasteBareLink(Map<String,dynamic> block, MarkController c,
       String url,List<Map<String,dynamic>> incoming) async {
-    final targetNote=note;
     final start=c.selection.isValid?c.selection.start:c.text.length;
     final end=c.selection.isValid?c.selection.end:c.text.length;
     if(!_canFind || _hasComposition(c.value)) return;
@@ -4254,7 +4316,14 @@ class NoteEditorState extends State<NoteEditor> {
     insert(url,rich);
     recordChange();
     focus(block['id'] as String).requestFocus();
-    final initialValue=c.value;
+    await _completePastedLinkTitle(block,c,url,start,documentBefore);
+  }
+
+  Future<void> _completePastedLinkTitle(Map<String,dynamic> block,
+      MarkController c,String url,int start,String documentBefore) async {
+    final targetNote=note;
+    final initialText=c.text;
+    final style=LinkUtils.encodeExternal(url);
     final snapshot=document();
     final version=_restoreVersion;
     final historyLength=_history.length;
@@ -4270,7 +4339,7 @@ class NoteEditorState extends State<NoteEditor> {
     if(label.isEmpty || label==url || !mounted || !identical(note,targetNote) ||
         targetNote.locked || !_canFind || _restoreVersion!=version ||
         !note.blocks.contains(block) || activeId!=block['id'] ||
-        c.value!=initialValue || _history.length!=historyLength ||
+        c.text!=initialText || _hasComposition(c.value) || _history.length!=historyLength ||
         _history.last!=snapshot || document()!=snapshot) return;
     final mark=LinkUtils.extractBlockLinks(block).where((l)=>l.start==start &&
         l.end==start+url.length && l.url==url && l.displayText==url).firstOrNull;
@@ -4286,12 +4355,28 @@ class NoteEditorState extends State<NoteEditor> {
       }
       return at;
     }
-    c.selection=TextSelection(baseOffset:start,extentOffset:start+url.length);
-    insert(label,[
-      for(final m in kept)
-        if(remap(m['a'] as int)<remap(m['b'] as int))
-          {...m,'a':remap(m['a'] as int),'b':remap(m['b'] as int)},
-    ]);
+    final selection=c.selection;
+    int mapCaret(int offset) {
+      if(offset<=start)return offset;
+      if(offset>=start+url.length)return offset+label.length-url.length;
+      return start+remap(offset-start);
+    }
+    _atomicEditDepth++;
+    try {
+      c.selection=TextSelection(baseOffset:start,extentOffset:start+url.length);
+      c.insertTextWithMode(label,insertedMarks:[
+        for(final m in kept)
+          if(remap(m['a'] as int)<remap(m['b'] as int))
+            {...m,'a':remap(m['a'] as int),'b':remap(m['b'] as int)},
+        {'a':0,'b':label.length,'s':style},
+      ]);
+      if(selection.isValid) c.selection=selection.copyWith(
+        baseOffset:mapCaret(selection.baseOffset),
+        extentOffset:mapCaret(selection.extentOffset),
+      );
+      block['text']=c.text;
+      block['marks']=c.marks;
+    } finally { _atomicEditDepth--; }
     // This is the completion of the same paste, not another user edit.
     if(snapshot!=documentBefore) {
       _history[_history.length-1]=document();
@@ -7272,7 +7357,9 @@ class NoteEditorState extends State<NoteEditor> {
                 final finished = _finishInlineTag(b, old, newline: delimiter == '\n');
                 if (finished != null) return finished;
               }
-              return isQuote ? _formatQuoteInput(b, c, old, next) : next;
+              final formatted=isQuote ? _formatQuoteInput(b, c, old, next) : next;
+              _recognizeImeUrl(b,old,formatted);
+              return formatted;
             }),
           ],
           readOnly: _rangeAnchor != null || _pickedListItems != null,
@@ -7311,7 +7398,9 @@ class NoteEditorState extends State<NoteEditor> {
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           contextMenuBuilder: (ctx, editableTextState) {
-            if(_namedLinkOpening) return const SizedBox.shrink();
+            if(_namedLinkOpening ||
+                (Theme.of(ctx).platform==TargetPlatform.android &&
+                 _namedLinkPress?.id==b['id'])) return const SizedBox.shrink();
             // A linked paragraph may rebuild its toolbar during selection.
             // Keep the mouse anchor until the next input, not just first build.
             final pointer = _spellMenuPointer;
@@ -7406,6 +7495,25 @@ class NoteEditorState extends State<NoteEditor> {
                 ),
               );
 
+            }
+            if (Theme.of(ctx).platform==TargetPlatform.windows && _canFind &&
+                !note.locked && pointer?.id==b['id']) {
+              final link=_namedLinkAt(b,pointer!.position);
+              if(link!=null) {
+                final snapshot=c.text;
+                items.insert(0,ContextMenuButtonItem(
+                  label:lib.t('Edit link…','Редактировать ссылку…'),
+                  onPressed:() {
+                    _spellMenuPointer=null;
+                    editableTextState.hideToolbar();
+                    if(mounted && _canFind && !note.locked && c.text==snapshot &&
+                        note.blocks.contains(b) && identical(controllers[b['id']],c) &&
+                        LinkUtils.extractBlockLinks(b).any((l)=>_sameLink(l,link))) {
+                      unawaited(insertOrEditLink(targetBlock:b,existingLink:link));
+                    }
+                  },
+                ));
+              }
             }
             if (Theme.of(ctx).platform == TargetPlatform.windows &&
                 _canFind && !note.locked && pointer?.id == b['id'] &&
@@ -8054,15 +8162,23 @@ class NoteEditorState extends State<NoteEditor> {
         key:ValueKey('legacy-inline-link-${block['id']}'),
         onTap:() {
           if(note.locked || !_canFind)return;
+          final id=block['id'] as String;
           if(platform==TargetPlatform.windows && HardwareKeyboard.instance.isControlPressed ||
+              (mobile && _armedLegacyLink==id) ||
               (!mobile && platform!=TargetPlatform.windows)) {
+            _armedLegacyLink=null;
             unawaited(_activateLink(block,link));
           } else {
-            unawaited(edit());
+            _armedLegacyLink=id;
           }
         },
-        onDoubleTap:mobile?() {
-          if(!note.locked && _canFind) unawaited(_activateLink(block,link));
+        onLongPress:mobile?() {
+          _armedLegacyLink=null;
+          unawaited(edit());
+        }:null,
+        onSecondaryTap:platform==TargetPlatform.windows?() {
+          _armedLegacyLink=null;
+          unawaited(edit());
         }:null,
         child:Padding(padding:const EdgeInsets.symmetric(vertical:3),
           child:searchHighlightedText(context,label, label==block['title']?_globalSearch:null,

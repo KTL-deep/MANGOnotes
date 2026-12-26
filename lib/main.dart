@@ -4573,6 +4573,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final preview = n.locked ? '' : (resultQuery?.snippet(
         displayTitle, n.cardPreview, () => n.previewText) ?? n.cardPreview);
     final isMultiSelected = selectedIds.contains(n.id);
+    final paintedBackground = isMultiSelected || selected?.id == n.id
+        ? Color.alphaBlend(cs.primary.withValues(alpha:isMultiSelected ? .26 : .18),
+            rowBackground)
+        : rowBackground;
+    final mutedPreview=FolioTheme.notePreviewColor(cs.onSurfaceVariant,paintedBackground);
     final image = n.listImage;
     ImageProvider? thumbnail;
     if (image != null) {
@@ -4601,10 +4606,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         curve: AppMotion.enterCurve,
         decoration: BoxDecoration(
           borderRadius: AppRadii.brSm,
-          color: isMultiSelected || selected?.id == n.id
-              ? Color.alphaBlend(cs.primary.withValues(alpha: isMultiSelected ? .26 : .18),
-                  rowBackground)
-              : rowBackground,
+          color: paintedBackground,
         ),
         clipBehavior: Clip.antiAlias,
         child: Material(
@@ -4688,8 +4690,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                           fontSize: phone ? 14 : 12,
-                          color: cs.onSurfaceVariant,
+                          fontSize: phone ? 14 : 12,
+                          color: mutedPreview,
                         ),
                       ),
                        SizedBox(height: gap),

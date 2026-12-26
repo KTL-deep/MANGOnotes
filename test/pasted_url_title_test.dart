@@ -59,6 +59,63 @@ void main() {
     },variant:TargetPlatformVariant({platform}));
   }
 
+  for(final source in ['toolbar-empty','toolbar-existing','ime-empty','ime-existing']) {
+    testWidgets('Android clipboard entry point resolves pasted URL: $source', (tester) async {
+      final lib=Library()..autoCorrect=false;
+      addTearDown(lib.dispose);
+      final initial=source.endsWith('existing')?'Prefix ':'';
+      final b=paragraph('p',initial);
+      final note=Note(id:'paste-ui',title:'Title',blocks:[b,paragraph('other','Unchanged')]);
+      final result=Completer<String?>();
+      final requests=<String>[];
+      final messenger=tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform,(call)async {
+        if(call.method=='Clipboard.getData')return {'text':url};
+        if(call.method=='Clipboard.hasStrings')return {'value':true};
+        return null;
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(SystemChannels.platform,null));
+      await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:TargetPlatform.android),
+        home:Scaffold(body:NoteEditor(note:note,lib:lib,changed:(){},
+          linkTitleLookup:(raw){requests.add(raw);return result.future;}))));
+      final editor=tester.state<NoteEditorState>(find.byType(NoteEditor));
+      final c=editor.controller(b);
+      final field=find.byWidgetPredicate((w)=>w is TextField&&w.controller==c);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      c.selection=TextSelection.collapsed(offset:initial.length);
+      await tester.pump();
+      if(source.startsWith('toolbar')) {
+        final editable=tester.state<EditableTextState>(find.descendant(
+          of:field,matching:find.byType(EditableText)));
+        editable.showToolbar();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Paste'));
+      } else {
+        tester.testTextInput.updateEditingValue(TextEditingValue(
+          text:'$initial$url',
+          selection:TextSelection.collapsed(offset:initial.length+url.length),
+        ));
+      }
+      await tester.pumpAndSettle();
+      expect(c.text,'$initial$url');
+      expect(requests,[url]);
+      expect(LinkUtils.extractBlockLinks(b).single.url,url);
+      // Cursor-only movement must not abandon an otherwise valid title lookup.
+      c.selection=const TextSelection.collapsed(offset:0);
+      result.complete('Example title');
+      await tester.pumpAndSettle();
+      expect(c.text,'${initial}Example title');
+      expect(c.selection.extentOffset,0);
+      expect(LinkUtils.extractBlockLinks(b).single.displayText,'Example title');
+      expect(LinkUtils.extractBlockLinks(b).single.url,url);
+      expect(note.blocks.last['text'],'Unchanged');
+      editor.undo();
+      await tester.pumpAndSettle();
+      expect(note.blocks.first['text'],initial);
+    },variant:const TargetPlatformVariant({TargetPlatform.android}));
+  }
+
   for(final stale in [false,true]) {
     testWidgets('Offline or concurrent editor change keeps raw clickable URL (stale: $stale)', (tester) async {
       final lib=Library()..autoCorrect=false;
@@ -90,6 +147,37 @@ void main() {
       expect(c.text,stale?'$url changed':url);
       expect(LinkUtils.extractBlockLinks(b).first.url,url);
     });
+  }
+
+  for(final protected in [false,true]) {
+    testWidgets('IME never fetches incremental typing or protected note ($protected)', (tester) async {
+      final lib=Library()..autoCorrect=false;
+      addTearDown(lib.dispose);
+      final b=paragraph('p','');
+      final note=Note(id:'ime-safety',locked:protected,title:'Title',blocks:[b]);
+      if(protected) lib.unlocked.add(note.id);
+      var requests=0;
+      await tester.pumpWidget(MaterialApp(theme:ThemeData(platform:TargetPlatform.android),
+        home:Scaffold(body:NoteEditor(note:note,lib:lib,changed:(){},
+          linkTitleLookup:(_)async {requests++;return 'Never';}))));
+      final editor=tester.state<NoteEditorState>(find.byType(NoteEditor));
+      editor.focus('p').requestFocus();
+      await tester.pumpAndSettle();
+      if(protected) {
+        tester.testTextInput.updateEditingValue(TextEditingValue(
+          text:url,selection:TextSelection.collapsed(offset:url.length)));
+        await tester.pumpAndSettle();
+      }else{
+        for(var i=1;i<=url.length;i++) {
+          tester.testTextInput.updateEditingValue(TextEditingValue(
+            text:url.substring(0,i),selection:TextSelection.collapsed(offset:i)));
+          await tester.pump();
+        }
+      }
+      expect(requests,0);
+      expect(b['text'],url);
+      expect(LinkUtils.extractBlockLinks(b).single.url,url);
+    },variant:const TargetPlatformVariant({TargetPlatform.android}));
   }
 
   testWidgets('Locked but unlocked editor never starts a network title lookup', (tester) async {

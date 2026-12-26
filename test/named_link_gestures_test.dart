@@ -1,5 +1,6 @@
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/editor.dart';
@@ -13,7 +14,7 @@ Finder key(String name)=>find.byKey(ValueKey(name));
 
 void main() {
   for(final platform in [TargetPlatform.windows,TargetPlatform.android]) {
-    testWidgets('Inline click edits, modified click opens real note, no raw URL chip ($platform)', (tester) async {
+    testWidgets('First click moves caret, repeat/modified click opens, hold or right click edits ($platform)', (tester) async {
       final phone=platform==TargetPlatform.android;
       final lib=Library()..autoCorrect=false;
       addTearDown(lib.dispose);
@@ -44,28 +45,42 @@ void main() {
         await g.up();
         await tester.pump();
       }
+      Future<void> editAt(Offset p) async {
+        if(phone) {
+          final g=await tester.createGesture(kind:PointerDeviceKind.touch);
+          await g.down(p);
+          await tester.pump(const Duration(milliseconds:650));
+          await g.up();
+        } else {
+          final g=await tester.createGesture(kind:PointerDeviceKind.mouse,buttons:kSecondaryButton);
+          await g.down(p);await g.up();
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Edit link…'));
+        }
+        await tester.pumpAndSettle();
+      }
       final first=point(7,15);
       await click(first);
-      if(phone) {
-        expect(key('link-dialog'),findsNothing);
-        await tester.pump(const Duration(milliseconds:350));
-      }
+      await tester.pump(const Duration(seconds:1));
       await tester.pumpAndSettle();
-      expect(key('link-dialog'),findsOneWidget);
+      expect(key('link-dialog'),findsNothing);
       expect(opened,isEmpty);
       expect(key('link-chip-named-7-target'),findsNothing);
-      Navigator.of(tester.element(key('link-dialog'))).pop();
-      await tester.pumpAndSettle();
-      final p=point(7,15);
+      final caret=editor.controller(b).selection;
+      expect(caret.isCollapsed,true);
+      expect(caret.extentOffset,inInclusiveRange(7,15));
+      // Going to unrelated text disarms navigation; a first tap is inert again.
+      await click(point(0,6));
+      await tester.pump(const Duration(milliseconds:600));
+      await click(first);
+      await tester.pump(const Duration(milliseconds:600));
+      expect(opened,isEmpty);
+      expect(key('link-dialog'),findsNothing);
       if(phone) {
-        await click(p);
-        await tester.pump(const Duration(milliseconds:70));
-        expect(key('link-dialog'),findsNothing);
-        await click(p);
-        await tester.pump(const Duration(milliseconds:350));
+        await click(first);
       }else{
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-        await click(p);
+        await click(first);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       }
       await tester.pumpAndSettle();
@@ -73,6 +88,23 @@ void main() {
       expect(key('link-dialog'),findsNothing);
       expect(note.blocks.first['text'],'Before Internal and Website https://example.test');
       expect(note.blocks.last['text'],'Unchanged');
+
+      // A drag beginning on the link is a selection, never an activation.
+      final beforeDrag=opened.length;
+      final gesture=await tester.createGesture(kind:phone
+          ?PointerDeviceKind.touch:PointerDeviceKind.mouse);
+      await gesture.down(point(7,15));
+      if(phone) await tester.pump(const Duration(milliseconds:600));
+      await gesture.moveTo(point(0,6));
+      await tester.pump(const Duration(milliseconds:100));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(opened.length,beforeDrag);
+      expect(key('link-dialog'),findsNothing);
+      final editableState=tester.state<EditableTextState>(find.descendant(
+        of:field,matching:find.byType(EditableText)));
+      editableState.hideToolbar();
+      await tester.pump();
 
       // Deleting the target changes only visual status, not the mark or text.
       target.deleted=DateTime.now().millisecondsSinceEpoch;
@@ -91,8 +123,10 @@ void main() {
       expect(LinkUtils.extractBlockLinks(note.blocks.first).first.noteId,'target');
       final broken=point(7,15);
       if(phone) {
+        await click(point(0,6));
+        await tester.pump(const Duration(milliseconds:600));
         await click(broken);
-        await tester.pump(const Duration(milliseconds:70));
+        await tester.pump(const Duration(milliseconds:600));
         await click(broken);
       }else{
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -112,8 +146,9 @@ void main() {
       // Named external URL opens the editing dialog with actual target URL.
       final external=point(20,27);
       await click(external);
-      if(phone) await tester.pump(const Duration(milliseconds:350));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds:600));
+      expect(key('link-dialog'),findsNothing);
+      await editAt(external);
       expect(key('link-dialog'),findsOneWidget);
       expect((tester.widget<TextField>(key('link-url-input'))).controller!.text,
         'https://example.test/actual');
@@ -138,9 +173,11 @@ void main() {
       final raw=LinkUtils.extractBlockLinks(updatedBlock).last;
       final rawRender=renderOf(tester,rawField);
       final rawBox=rawRender.getBoxesForSelection(TextSelection(baseOffset:raw.start,extentOffset:raw.end)).first;
-      await click(rawRender.localToGlobal(rawBox.toRect().center));
-      await tester.pump(const Duration(milliseconds:350));
-      await tester.pumpAndSettle();
+      final rawPoint=rawRender.localToGlobal(rawBox.toRect().center);
+      await click(rawPoint);
+      await tester.pump(const Duration(milliseconds:600));
+      expect(key('link-dialog'),findsNothing);
+      await editAt(rawPoint);
       expect(raw.isNamed,false);
       expect(key('link-dialog'),findsOneWidget);
       expect(key('link-chip-named-${raw.start}-${raw.url}'),findsNothing);
@@ -150,7 +187,7 @@ void main() {
     },variant:TargetPlatformVariant({platform}));
   }
 
-  testWidgets('Legacy compact note link renders inline; edit and Android double tap open', (tester) async {
+  testWidgets('Legacy inline link edits on hold and opens on a subsequent tap', (tester) async {
     final lib=Library()..autoCorrect=false;
     addTearDown(lib.dispose);
     final target=Note(id:'target',title:'Linked card');
@@ -165,14 +202,17 @@ void main() {
         onNavigateToNote:(id,{sectionBlockId})=>opened.add(id)))));
     final text=find.text('Linked card');
     await tester.tap(text);
-    await tester.pump(const Duration(milliseconds:350));
+    await tester.pump(const Duration(seconds:1));
+    expect(key('link-dialog'),findsNothing);
+    expect(opened,isEmpty);
+    await tester.longPress(text);
     await tester.pumpAndSettle();
     expect(key('link-dialog'),findsOneWidget);
-    expect(opened,isEmpty);
     Navigator.of(tester.element(key('link-dialog'))).pop();
     await tester.pumpAndSettle();
     await tester.tap(text);
-    await tester.pump(const Duration(milliseconds:70));
+    await tester.pump(const Duration(seconds:1));
+    expect(opened,isEmpty);
     await tester.tap(text);
     await tester.pumpAndSettle();
     expect(opened,['target']);

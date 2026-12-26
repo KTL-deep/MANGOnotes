@@ -3574,7 +3574,7 @@ tags: [работа, #план]
     linkHostNote.blocks.remove(quoteTestBlk);
     s6Editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 100));
-    // Named internal link: click edits directly, Ctrl+click navigates.
+    // Named internal link: first click moves caret, right-click edits, Ctrl+click navigates.
     final hostCtrl=s6Editor.controller(linkHostNote.blocks.first);
     s6Editor.active=hostCtrl;
     s6Editor.activeId=hostLinkBlkId;
@@ -3586,20 +3586,29 @@ tags: [работа, #план]
     await uiController.ensureVisible(hostField);
     await uiController.pump(const Duration(milliseconds:100));
     final hostLink=LinkUtils.extractBlockLinks(linkHostNote.blocks.first).firstWhere((l)=>l.isInternal);
-    Future<void> clickHost() async {
+    Future<void> clickHost({bool secondary=false}) async {
       final hostRender=uiController.state<EditableTextState>(find.descendant(of:hostField,
         matching:find.byType(EditableText))).renderEditable;
       final hostBox=hostRender.getBoxesForSelection(TextSelection(
         baseOffset:hostLink.start,extentOffset:hostLink.end)).first;
       final hostPoint=hostRender.localToGlobal(hostBox.toRect().center);
-      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse);
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse,
+        buttons:secondary?kSecondaryMouseButton:1);
       await mouse.down(hostPoint);
       await mouse.up();
       await uiController.pump(const Duration(milliseconds:200));
     }
     await clickHost();
+    check(find.byKey(const ValueKey('link-dialog')).evaluate().isEmpty &&
+      hostCtrl.selection.isCollapsed,
+      'Plain native Windows click moves the caret without opening a link dialog');
+    await clickHost(secondary:true);
+    check(find.text('Edit link…').evaluate().isNotEmpty,
+      'Native Windows right click offers link editing');
+    await uiController.tap(find.text('Edit link…'));
+    await uiController.pump(const Duration(milliseconds:200));
     check(find.byKey(const ValueKey('link-dialog')).evaluate().isNotEmpty,
-      'Plain native Windows click opens named link editor directly');
+      'Native Windows right-click edit action opens the link editor');
     Navigator.of(uiController.element(find.byKey(const ValueKey('link-dialog')))).pop();
     await uiController.pump(const Duration(milliseconds:200));
     await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:true);
