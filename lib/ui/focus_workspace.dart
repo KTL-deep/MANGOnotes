@@ -1,3 +1,4 @@
+import '../data/search_query.dart';
 import 'package:flutter/material.dart';
 
 import '../editor/link_utils.dart';
@@ -85,6 +86,7 @@ class FocusInspector extends StatefulWidget {
   final ValueChanged<String> jump, addTag, removeTag;
   final ValueChanged<BacklinkLocation> openBacklink;
   final String? activeBlockId;
+  final SearchQuery? globalSearch;
   const FocusInspector({
     super.key,
     required this.lib,
@@ -95,6 +97,7 @@ class FocusInspector extends StatefulWidget {
     required this.removeTag,
     required this.openBacklink,
     this.activeBlockId,
+    this.globalSearch,
   });
 
   @override
@@ -173,6 +176,7 @@ class _FocusInspectorState extends State<FocusInspector> {
       return TagPill(
         key: ValueKey('inspector-tag-$tag'),
         tag: tag,
+        searchQuery: hidden ? null : widget.globalSearch,
         removeKey: ValueKey('inspector-remove-$tag'),
         removeTooltip: lib.t('Remove tag', 'Убрать тег'),
         onRemove: removable ? () => widget.removeTag(tag) : null,

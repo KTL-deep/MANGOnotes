@@ -461,31 +461,24 @@ void main() {
       final row = _k('swipe-sample');
       final height = tester.getSize(row).height;
       await _tap(tester, _k('list-more-menu'));
-      expect(
-        tester
-            .widget<CheckedPopupMenuItem>(_k('list-density-standard'))
-            .checked,
-        isTrue,
-      );
-      await _tap(tester, _k('list-density-compact'));
-      expect(lib.compactNoteList, isTrue);
-      expect(tester.getSize(row).height, lessThan(height));
-      expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
-      expect(
-        find.descendant(of: row, matching: find.byType(Text)),
-        findsAtLeastNWidgets(3),
-      );
-      await _tap(tester, row);
-      expect(find.byType(NoteEditor), findsOneWidget);
-      if (label == 'phone') await _tap(tester, find.byTooltip('Заметки'));
-      await _tap(tester, _k('list-more-menu'));
-      expect(
-        tester.widget<CheckedPopupMenuItem>(_k('list-density-compact')).checked,
-        isTrue,
-      );
-      await _tap(tester, _k('list-density-standard'));
-      expect(lib.compactNoteList, isFalse);
-      expect(tester.getSize(row).height, height);
+      expect(_k('list-density-standard'),findsNothing);
+      expect(_k('list-density-compact'),findsNothing);
+      expect(_k('list-grouping'),findsOneWidget);
+      Navigator.of(tester.element(_k('list-grouping'))).pop();
+      await tester.pumpAndSettle();
+      expect(lib.compactNoteList,isFalse);
+      await lib.preference('compactNoteList','true');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(row).height,height);
+      expect(height,greaterThanOrEqualTo(48));
+      expect(find.descendant(of:row,matching:find.byType(Text)),findsAtLeastNWidgets(3));
+      await _tap(tester,row);
+      expect(find.byType(NoteEditor),findsOneWidget);
+      if(label=='phone') await _tap(tester,find.byTooltip('Заметки'));
+      await lib.preference('compactNoteList','false');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(row).height,height);
+
     });
   }
 
@@ -841,8 +834,8 @@ void main() {
       utf8.decode(base64Decode(export['args']['data'] as String)),
       contains('Проверка'),
     );
-    await _tap(tester, _k('note-more-menu'));
-    await _tap(tester, _k('note-share-action'));
+    await _tap(tester, _k('focus-export'));
+    await _tap(tester, _k('export-send-copy'));
     await _tap(tester, _k('export-fmt-clipboard'));
     if (Platform.isWindows) {
       final clipboard = calls.singleWhere(
@@ -1029,7 +1022,14 @@ void main() {
       await _tap(tester, _k('note-more-menu'));
       expect(find.text('Редактировать вместе…'), findsOneWidget);
       expect(find.text('Экспорт…'), findsNothing);
-      await _tap(tester, find.text('Отправить копию…'));
+      expect(find.text('Отправить копию…'),findsNothing);
+      expect(find.text('Скопировать в папку…'),findsNothing);
+      expect(find.text('Переместить в папку'),findsOneWidget);
+      expect(find.text('Дублировать'),findsOneWidget);
+      Navigator.of(tester.element(find.text('Дублировать'))).pop();
+      await tester.pumpAndSettle();
+      await _tap(tester,export);
+      await _tap(tester,_k('export-send-copy'));
       expect(find.text('Отправить копию'), findsOneWidget);
       expect(_k('export-fmt-clipboard'), findsOneWidget);
       expect(_k('export-fmt-pdf'), findsNothing);

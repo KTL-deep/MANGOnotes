@@ -8,6 +8,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
 import 'data/image_cache.dart';
+import 'data/search_query.dart';
+import 'data/note_grouping.dart';
+import 'ui/note_grouping_dialog.dart';
+import 'ui/search_highlight.dart';
 import 'data/note_collaboration.dart';
 import 'data/notes_backup.dart';
 import 'data/shortcut_config.dart';
@@ -23,6 +27,7 @@ import 'ui/attachments_view.dart';
 import 'ui/backup_import_dialog.dart';
 import 'ui/collaboration_dialog.dart';
 import 'ui/focus_workspace.dart';
+import 'ui/hold_move_draggable.dart';
 import 'ui/icons.dart';
 import 'ui/mobile_nav_stack.dart';
 import 'ui/mobile_new_folder_sheet.dart';
@@ -35,6 +40,7 @@ import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
+import 'ui/compact_settings_switch.dart';
 import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
@@ -43,7 +49,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.1',
+  defaultValue: '1.9.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -361,6 +367,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         key: const ValueKey('focus-inspector'),
         note: n,
         lib: lib,
+        globalSearch: !_canInspect(n) || query.trim().isEmpty || !SearchQuery(query).matches(n.plain)
+            ? null : SearchQuery(query),
         close: close,
         activeBlockId: identical(section?.$1, n) ? section?.$2 : null,
         jump: (blockId) {
@@ -718,8 +726,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   final TextEditingController _folderHeadingCtrl = TextEditingController();
   late final FocusNode _folderHeadingFocus;
   String? _draggingFolderId;
-  Offset? _folderDragStart;
-  bool _folderDragMoved = false;
   @override
   void initState() {
     super.initState();
@@ -915,14 +921,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (cleanUrl.isNotEmpty) {
         final label = titleText.isNotEmpty ? titleText : cleanUrl;
         target.blocks.add({
-          'id': uid(),
-          'type': 'link',
-          'display': 'compact',
-          'url': cleanUrl,
-          'host': LinkUtils.hostOf(cleanUrl),
-          'title': label,
-          'description': descText,
+          'id':uid(),'type':'text','text':label,
+          'marks':[{'a':0,'b':label.length,'s':LinkUtils.encodeExternal(cleanUrl)}],
         });
+        if(descText.isNotEmpty) {
+          target.blocks.add({'id':uid(),'type':'text','text':descText,'marks':<dynamic>[]});
+        }
       } else if (descText.isNotEmpty) {
         target.blocks.add({
           'id': uid(),
@@ -954,14 +958,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       });
     }
     if (cleanUrl.isNotEmpty) {
+      final label=created.title.isNotEmpty?created.title:cleanUrl;
       created.blocks.add({
-        'id': uid(),
-        'type': 'link',
-        'display': 'card',
-        'url': cleanUrl,
-        'host': LinkUtils.hostOf(cleanUrl),
-        'title': created.title.isNotEmpty ? created.title : cleanUrl,
-        'description': descText,
+        'id':uid(),'type':'text','text':label,
+        'marks':[{'a':0,'b':label.length,'s':LinkUtils.encodeExternal(cleanUrl)}],
       });
     }
     if (created.blocks.isEmpty) {
@@ -987,7 +987,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       maxHeightFactor: 0.78,
       builder: (ctx) => SingleChildScrollView(
         physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, PanelSpacing.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1018,8 +1018,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.tight),
             ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
               key: const ValueKey('folder-sheet-rename'),
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
               leading: const Icon(AppIcons.rename),
@@ -1028,6 +1030,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
             if (folder.rule != null)
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.smartFolder),
                 title: Text(
@@ -1037,12 +1041,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             if (folder.rule == null) ...[
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.newFolder),
                 title: Text(lib.t('Add subfolder', 'Добавить подпапку')),
                 onTap: () => Navigator.pop(ctx, 'nested'),
               ),
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.smartFolder),
                 title: Text(
@@ -1056,6 +1064,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ],
             if (folder.parent != null && folder.rule == null)
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(Icons.drive_file_move_rtl_rounded),
                 title: Text(
@@ -1063,8 +1073,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
                 onTap: () => Navigator.pop(ctx, 'move_root'),
               ),
-            const Divider(),
+            const Divider(height: 1),
             ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
               key: const ValueKey('folder-sheet-delete'),
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
               leading: Icon(AppIcons.trash, color: cs.error),
@@ -1227,19 +1239,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> copyToFolder(Note n) async {
-    final target = await pickDestinationFolder(
-      lib.t('Copy note to folder', 'Скопировать заметку в папку'),
-    );
-    if (target == null) return;
-    try {
-      final copy = lib.copyNote(n, targetFolder: target);
-      setState(() => selected = copy);
-    } catch (e) {
-      error(e);
-    }
-  }
-
   void clearMultiSelection() {
     if (selectedIds.isNotEmpty || selectMode) {
       setState(() {
@@ -1368,7 +1367,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void selectAdjacentNote(int delta) {
-    final visible = lib.visible(view, query);
+    final visible = lib.listVisible(view, query, selectedTags:selectedTags.isEmpty?null:selectedTags);
     if (visible.isEmpty) return;
     final idx =
         selected == null ? -1 : visible.indexWhere((n) => n.id == selected!.id);
@@ -1845,6 +1844,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           title: Text(title),
           content: Text(body),
           actions: [
@@ -3347,33 +3350,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       );
       if (touchFolders) {
-        row = LongPressDraggable<_FolderDrag>(
+        row = HoldMoveDraggable<_FolderDrag>(
+          key: ValueKey('folder-hold-${f.id}'),
           data: _FolderDrag(f.id),
-          maxSimultaneousDrags: 1,
-          delay: const Duration(milliseconds: 260),
-          hapticFeedbackOnStart: true,
-          dragAnchorStrategy: pointerDragAnchorStrategy,
           feedback: feedback,
           childWhenDragging: Opacity(opacity: .4, child: row),
-          onDragStarted: () {
-            _folderDragStart = null;
-            _folderDragMoved = false;
-            setState(() => _draggingFolderId = f.id);
-          },
-          onDragUpdate: (details) {
-            _folderDragStart ??= details.globalPosition - details.delta;
-            if ((details.globalPosition - _folderDragStart!).distance > 12.0) {
-              _folderDragMoved = true;
-            }
-          },
-          onDragEnd: (details) {
-            final openMenu = !details.wasAccepted && !_folderDragMoved;
-            _folderDragStart = null;
-            _folderDragMoved = false;
-            if (mounted) setState(() => _draggingFolderId = null);
-            if (openMenu && mounted) {
+          onHold: () {
+            if (mounted && !f.removed && lib.folders.contains(f)) {
               _showFolderBottomSheet(f);
             }
+          },
+          onDragStarted: () => setState(() => _draggingFolderId = f.id),
+          onDragEnd: (_) {
+            if (mounted) setState(() => _draggingFolderId = null);
           },
           child: row,
         );
@@ -3657,28 +3646,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  String dateGroup(Note note) {
-    if (note.pinned && view != SystemFolders.recent) {
+  String dateGroup(Note note, {NoteGroupingCriterion? criterion}) {
+    if (note.pinned && (criterion!=null || view != SystemFolders.recent)) {
       return lib.t('Pinned', 'Закреплённые');
     }
     final sortCfg = lib.effectiveSort(view);
-    if (sortCfg.by == 'title' && view != SystemFolders.recent) {
+    if (criterion==null && sortCfg.by == 'title' && view != SystemFolders.recent) {
       return lib.t('Notes', 'Заметки');
     }
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final ts = view == SystemFolders.recent
-        ? (note.openedAt ?? note.updated)
+    final ts = criterion==NoteGroupingCriterion.created ? note.created
+        : criterion==NoteGroupingCriterion.updated ? note.updated
+        : view == SystemFolders.recent ? (note.openedAt ?? note.updated)
         : (sortCfg.by == 'created' ? note.created : note.updated);
     final date = DateTime.fromMillisecondsSinceEpoch(ts);
     if (!date.isBefore(today)) return lib.t('Today', 'Сегодня');
-    if (!date.isBefore(today.subtract(const Duration(days: 1)))) {
+    if (!date.isBefore(DateTime(now.year,now.month,now.day-1))) {
       return lib.t('Yesterday', 'Вчера');
     }
-    if (!date.isBefore(today.subtract(const Duration(days: 7)))) {
+    if (!date.isBefore(DateTime(now.year,now.month,now.day-7))) {
       return lib.t('Previous 7 Days', 'Последние 7 дней');
     }
-    if (!date.isBefore(today.subtract(const Duration(days: 30)))) {
+    if (!date.isBefore(DateTime(now.year,now.month,now.day-30))) {
       return lib.t('Previous 30 Days', 'Последние 30 дней');
     }
     if (date.year == now.year) {
@@ -3739,26 +3729,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               .toList()
         : const <Folder>[];
     final hasSubfolders = subFolders.isNotEmpty;
-    final notes = lib.visible(
-      view,
-      query,
-      selectedTags: selectedTags.isEmpty ? null : selectedTags,
-    );
-    final sortCfg = lib.effectiveSort(view);
+    final notes = lib.listVisible(view,query,
+      selectedTags: selectedTags.isEmpty ? null : selectedTags);
     final groupMode = lib.effectiveGroup(view);
-    if (groupMode == 'tags' && view != SystemFolders.recent) {
-      notes.sort((a, b) {
-        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-        final ga = _tagGroupKey(a);
-        final gb = _tagGroupKey(b);
-        if (ga != gb) {
-          if (ga.isEmpty) return 1;
-          if (gb.isEmpty) return -1;
-          return ga.compareTo(gb);
-        }
-        return 0;
-      });
-    }
     final multiItems = _multiSelectedNotes;
     return Focus(
       focusNode: listFocus,
@@ -3963,12 +3936,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   tooltip: lib.t('List options', 'Параметры списка'),
                   icon: Icon(phone ? AppIcons.more : Icons.sort_rounded, color: cs.onSurface, size: 21),
                   onSelected: (v) async {
-                       if (v == 'density_standard' || v == 'density_compact') {
-                         await guard(() => lib.preference(
-                           'compactNoteList',
-                           (v == 'density_compact').toString(),
-                         ));
-                       } else if (v == 'trash_delete_all') {
+                       if (v == 'trash_delete_all') {
                         await guard(() async {
                           if (await confirm(
                             lib.t(
@@ -3994,46 +3962,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             }
                           }
                         });
-                      } else if (v == 'group_date') {
-                        await lib.setGroupForView(view, 'date');
-                      } else if (v == 'group_tags') {
-                        await lib.setGroupForView(view, 'tags');
-                      } else if (v == 'group_none') {
-                        await lib.setGroupForView(view, 'none');
-                      } else if (v == 'asc') {
-                      await lib.setSortForView(view, asc: true);
-                    } else if (v == 'desc') {
-                      await lib.setSortForView(view, asc: false);
-                    } else if (v == 'reset_sort') {
-                      await lib.setSortForView(view, resetToDefault: true);
-                    } else if (v == 'make_default') {
-                      await lib.preference('sort', sortCfg.by);
-                      await lib.preference(
-                        'sortAsc',
-                        (sortCfg.by == 'title' ? !sortCfg.asc : sortCfg.asc)
-                            .toString(),
-                      );
-                      await lib.setSortForView(view, resetToDefault: true);
-                    } else {
-                      await lib.setSortForView(view, by: v);
-                    }
+                      } else if (v == 'grouping') {
+                        final targetView=view;
+                        final choice=await showNoteGroupingDialog(context,
+                          russian:lib.ru, initial:lib.groupingForDialog(targetView));
+                        if(choice!=null && mounted && view==targetView) {
+                          await guard(()=>lib.setGroupingForView(targetView,choice));
+                        }
+                      }
                   },
                   itemBuilder: (_) => [
-                     CheckedPopupMenuItem(
-                       height: PanelSpacing.target(context),
-                       key: const ValueKey('list-density-standard'),
-                       value: 'density_standard',
-                       checked: !lib.compactNoteList,
-                       child: Text(lib.t('Standard list', 'Обычный список')),
-                     ),
-                     CheckedPopupMenuItem(
-                       height: PanelSpacing.target(context),
-                       key: const ValueKey('list-density-compact'),
-                       value: 'density_compact',
-                       checked: lib.compactNoteList,
-                       child: Text(lib.t('Compact list', 'Компактный список')),
-                     ),
-                     const PopupMenuDivider(),
                     if (view == SystemFolders.deleted &&
                         lib.visible(SystemFolders.deleted, '').isNotEmpty) ...[
                       PopupMenuItem(
@@ -4060,80 +3998,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                       const PopupMenuDivider(),
                     ],
-                    CheckedPopupMenuItem(
+                    PopupMenuItem(
+                      key: const ValueKey('list-grouping'),
                       height: PanelSpacing.target(context),
-                      key: const ValueKey('menu-group-date'),
-                      value: 'group_date',
-                      checked: groupMode == 'date',
-                      child: Text(lib.t('Group by date', 'Группировка по дате')),
+                      value: 'grouping',
+                      child: Row(children:[
+                        const Icon(Icons.sort_rounded,size:19),
+                        const SizedBox(width:10),
+                        Expanded(child:Text(lib.t('Grouping','Группировка'))),
+                      ]),
                     ),
-                    CheckedPopupMenuItem(
-                      height: PanelSpacing.target(context),
-                      key: const ValueKey('menu-group-tags'),
-                      value: 'group_tags',
-                      checked: groupMode == 'tags',
-                      child: Text(lib.t('Group by tags', 'Группировка по тегам')),
-                    ),
-                    CheckedPopupMenuItem(
-                      height: PanelSpacing.target(context),
-                      key: const ValueKey('menu-group-none'),
-                      value: 'group_none',
-                      checked: groupMode == 'none',
-                      child: Text(lib.t('No grouping', 'Без группировки')),
-                    ),
-                    const PopupMenuDivider(),
-                    for (final pair in [
-                      ('updated', lib.t('Date edited', 'Дата изменения')),
-                      ('created', lib.t('Date created', 'Дата создания')),
-                      ('title', lib.t('Title', 'Название')),
-                    ])
-                      CheckedPopupMenuItem(
-                        height: PanelSpacing.target(context),
-                        value: pair.$1,
-                        checked: sortCfg.by == pair.$1,
-                        child: Text(pair.$2),
-                      ),
-                    const PopupMenuDivider(),
-                    CheckedPopupMenuItem(
-                      height: PanelSpacing.target(context),
-                      value: 'desc',
-                      checked: !sortCfg.asc,
-                      child: Text(
-                        sortCfg.by == 'title'
-                            ? lib.t('Descending (Z → A)', 'По убыванию (Я → А)')
-                            : lib.t('Newest first', 'Сначала новые'),
-                      ),
-                    ),
-                    CheckedPopupMenuItem(
-                      height: PanelSpacing.target(context),
-                      value: 'asc',
-                      checked: sortCfg.asc,
-                      child: Text(
-                        sortCfg.by == 'title'
-                            ? lib.t('Ascending (A → Z)', 'По возрастанию (А → Я)')
-                            : lib.t('Oldest first', 'Сначала старые'),
-                      ),
-                    ),
-                    if (sortCfg.isCustom) ...[
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        height: PanelSpacing.target(context),
-                        value: 'reset_sort',
-                        child: Text(
-                          lib.t('Use default sort', 'Сортировка по умолчанию'),
-                        ),
-                      ),
-                      PopupMenuItem(
-                        height: PanelSpacing.target(context),
-                        value: 'make_default',
-                        child: Text(
-                          lib.t(
-                            'Apply as default for all folders',
-                            'Сделать сортировкой по умолчанию',
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
                 ),
@@ -4302,17 +4176,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       final n = notes[index];
                       final swipeSelected = selectedIds.contains(n.id);
                       final group = noteGroupLabel(n, groupMode);
+                      final groupKey = noteGroupKey(n,groupMode);
                       final showGroupHeaders = groupMode != 'none';
                       final start =
                           index == 0 ||
                           (showGroupHeaders &&
-                              noteGroupLabel(notes[index - 1], groupMode) !=
-                                  group);
+                              noteGroupKey(notes[index - 1], groupMode) !=
+                                  groupKey);
                       final end =
                           index == notes.length - 1 ||
                           (showGroupHeaders &&
-                              noteGroupLabel(notes[index + 1], groupMode) !=
-                                  group);
+                              noteGroupKey(notes[index + 1], groupMode) !=
+                                  groupKey);
                       final grouped = showGroupHeaders && group.isNotEmpty;
                       final paneBackground = phone ? cs.surface : cs.surfaceContainerLow;
                       // One continuous rounded card for each existing contiguous
@@ -4673,17 +4548,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget noteCard(Note n, List<Note> currentList, {Color? groupBackground}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final compact = lib.compactNoteList;
-    final thumbnailSize = compact ? 40.0 : 54.0;
+    // Legacy compactNoteList settings remain readable for older builds,
+    // but the current UI consistently uses the compact note layout.
+    const thumbnailSize = 40.0;
     final grouped = groupBackground != null;
-    final padY = grouped
-        ? (compact ? (phone ? 6.0 : 4.0) : (phone ? 9.0 : 7.0))
-        : (compact ? (phone ? 7.0 : 5.0) : (phone ? 13.0 : 10.0));
-    final gap = compact ? 1.0 : (grouped ? 2.0 : 3.0);
+    // Android's notes screen is denser while the three lines remain at the
+    // user's original text scale. Keep the 48dp hit target and group spacing.
+    final mobileDense = phone && Theme.of(context).platform == TargetPlatform.android;
+    final padY = mobileDense
+        ? (grouped ? 1.5 : 2.0)
+        : grouped ? (phone ? 6.0 : 4.0) : (phone ? 7.0 : 5.0);
+    final gap = mobileDense ? .5 : 1.0;
     final rowBackground = groupBackground ?? (phone ? cs.surface : cs.surfaceContainerLow);
     final date = DateTime.fromMillisecondsSinceEpoch(n.updated);
     final displayTitle = n.effectiveTitle;
-    final preview = n.locked ? '' : n.cardPreview;
+    final resultQuery = n.locked || n.deleted != null || n.purged
+        ? null : SearchQuery(query);
+    final preview = n.locked ? '' : (resultQuery?.snippet(
+        displayTitle, n.cardPreview, () => n.previewText) ?? n.cardPreview);
     final isMultiSelected = selectedIds.contains(n.id);
     final image = n.listImage;
     ImageProvider? thumbnail;
@@ -4769,7 +4651,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               const SizedBox(width: 4),
                             ],
                           Expanded(
-                            child: Text(
+                            child: searchHighlightedText(context,
                               n.locked
                                   ? lib.t(
                                       'Protected note',
@@ -4778,6 +4660,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   : displayTitle.isEmpty
                                   ? lib.t('New Note', 'Новая заметка')
                                   : displayTitle,
+                              displayTitle.isEmpty ? null : resultQuery,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -4789,16 +4672,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ],
                       ),
                        SizedBox(height: gap),
-                      Text(
+                      searchHighlightedText(context,
                         n.locked
                             ? lib.t('Locked', 'Заблокировано')
                             : preview.isEmpty
                             ? lib.t('No additional text', 'Нет дополнительного текста')
                             : preview,
+                        preview.isEmpty ? null : resultQuery,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                           fontSize: phone ? (compact ? 14 : 15) : (compact ? 12 : 13),
+                           fontSize: phone ? 14 : 12,
                           color: cs.onSurfaceVariant,
                         ),
                       ),
@@ -4868,7 +4752,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       children: [
          if (!concentrating)
         Container(
-          height: 55,
+          height: n.deleted == null ? 55 : (phone ? 48 : 44),
           padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
           color: cs.surface,
           child: Row(
@@ -4925,15 +4809,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.export, size: 20),
                 ),
               if (n.deleted != null) ...[
-                TextButton.icon(
+                IconButton(
+                  key: const ValueKey('trash-note-restore'),
+                  tooltip: lib.t('Restore', 'Восстановить'),
+                  constraints: BoxConstraints.tightFor(
+                    width: PanelSpacing.target(context),
+                    height: PanelSpacing.target(context),
+                  ),
                   onPressed: () {
                     lib.restore(n);
                     choose('all');
                   },
-                  icon: const Icon(AppIcons.restore, size: 17),
-                  label: Text(lib.t('Restore', 'Восстановить')),
+                  icon: const Icon(AppIcons.restore, size: 19),
                 ),
                 IconButton(
+                  key: const ValueKey('trash-note-purge'),
+                  constraints: BoxConstraints.tightFor(
+                    width: PanelSpacing.target(context),
+                    height: PanelSpacing.target(context),
+                  ),
                   tooltip: lib.t('Delete permanently', 'Удалить навсегда'),
                   onPressed: () => guard(() async {
                     if (await confirm(
@@ -4971,10 +4865,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         await lib.unprotect(n);
                       case 'duplicate':
                         duplicateNote(n);
-                      case 'copy':
-                        await copyToFolder(n);
-                       case 'share':
-                         await showExportNoteDialog(n, share: true);
                        case 'collaborate':
                          await _manageCollaboration(n);
                       case 'delete':
@@ -5075,18 +4965,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       const PopupMenuDivider(),
                       PopupMenuItem(
                         height: PanelSpacing.target(context),
-                        key: const ValueKey('note-share-action'),
-                        value: 'share',
-                        child: Row(
-                          children: [
-                            const Icon(AppIcons.share, size: 18),
-                            const SizedBox(width: 10),
-                            Flexible(child: Text(lib.t('Send a copy…', 'Отправить копию…'))),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        height: PanelSpacing.target(context),
                         value: 'collaborate',
                         child: Row(
                           children: [
@@ -5112,19 +4990,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             const Icon(AppIcons.duplicate, size: 18),
                             const SizedBox(width: 10),
                             Flexible(child: Text(lib.t('Duplicate', 'Дублировать'))),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        height: PanelSpacing.target(context),
-                        value: 'copy',
-                        child: Row(
-                          children: [
-                            const Icon(AppIcons.copy, size: 18),
-                            const SizedBox(width: 10),
-                            Flexible(child: Text(
-                              lib.t('Copy to folder…', 'Скопировать в папку…'),
-                            )),
                           ],
                         ),
                       ),
@@ -5231,6 +5096,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     onNavigateToNote: (id, {sectionBlockId}) =>
                         navigateToNote(id, sectionBlockId: sectionBlockId),
                     highlightSectionBlockId: _highlightSectionId,
+                    globalSearchQuery: !n.locked && n.deleted == null && !n.purged &&
+                        query.trim().isNotEmpty && SearchQuery(query).matches(n.plain)
+                        ? query : '',
                   ),
                 ),
         ),
@@ -5390,22 +5258,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ),
   );
 
-  String _tagGroupKey(Note note) {
-    if (note.locked) return '';
-    final sorted = note.tagSet.toList()..sort();
-    return sorted.isEmpty ? '' : sorted.first;
+  String noteGroupKey(Note note,String groupMode) {
+    if(groupMode=='folder') {
+      if(note.pinned) return 'pinned';
+      return 'folder:${noteGroupingFolder(note,lib.folders)?.id??''}';
+    }
+    return noteGroupLabel(note,groupMode);
   }
 
   String noteGroupLabel(Note note, String groupMode) {
-    if (groupMode == 'none') return '';
-    if (groupMode == 'tags') {
-      if (note.pinned && view != SystemFolders.recent) {
-        return lib.t('Pinned', 'Закреплённые');
-      }
-      final key = _tagGroupKey(note);
-      return key.isEmpty ? lib.t('Untagged', 'Без тегов') : key;
+    if(groupMode=='none') return '';
+    final criterion=explicitGrouping(groupMode);
+    if(note.pinned && (criterion!=null || view!=SystemFolders.recent)) {
+      return lib.t('Pinned','Закреплённые');
     }
-    return dateGroup(note);
+    if(groupMode=='tags' || criterion==NoteGroupingCriterion.tag) {
+      final tag=primaryNoteTag(note);
+      return tag.isEmpty?lib.t('Untagged','Без тегов'):tag;
+    }
+    if(criterion==NoteGroupingCriterion.title) {
+      final initial=noteInitial(note);
+      return initial.isEmpty?'#':initial;
+    }
+    if(criterion==NoteGroupingCriterion.folder) {
+      final f=noteGroupingFolder(note,lib.folders);
+      return f==null?lib.t('No folder','Без папки'):folderGroupingLabel(f,lib.folders);
+    }
+    return dateGroup(note,criterion:criterion);
   }
 
   Future<void> showExportNoteDialog(Note n, {bool share = false}) async {
@@ -5427,11 +5306,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         NoteExportFormat fmt,
         IconData icon,
         String title,
-        String subtitle,
+        String subtitle, {String? actionKey}
       ) => ListTile(
         minTileHeight: PanelSpacing.target(ctx),
         visualDensity: PanelSpacing.touch(ctx) ? VisualDensity.standard : VisualDensity.compact,
-        key: ValueKey('export-fmt-${fmt.name}'),
+        key: ValueKey(actionKey ?? 'export-fmt-${fmt.name}'),
         shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
         leading: Container(
           width: 38,
@@ -5486,6 +5365,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Icons.picture_as_pdf_rounded,
               'PDF (.pdf)',
               lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
+            ),
+            const Divider(height: 8),
+            option(
+              NoteExportFormat.clipboard,
+              AppIcons.share,
+              lib.t('Send a copy', 'Отправить копию'),
+              lib.t('Copy formatted text','Скопировать текст с оформлением'),
+              actionKey:'export-send-copy',
             ),
           ],
         ],
@@ -5579,7 +5466,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ],
             ),
           );
-    if (format == null || !mounted) return;
+    if (format == null || !mounted || n.locked || n.purged || n.deleted != null) return;
+    if (!share && format == NoteExportFormat.clipboard) {
+      await showExportNoteDialog(n,share:true);
+      return;
+    }
     await guard(() async {
       await lib.flush();
       await lib.ensureNoteAttachmentsLoaded(
@@ -5868,7 +5759,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 update(() {});
               },
             ),
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             Text(
               lib.t('Accent color', 'Акцентный цвет'),
               style: const TextStyle(fontWeight: FontWeight.w600),
@@ -6015,17 +5906,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ],
             const SizedBox(height: PanelSpacing.field),
-            SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-              dense: true,
-              visualDensity: PanelSpacing.touch(context)
-                  ? VisualDensity.standard
-                  : VisualDensity.compact,
-              contentPadding: EdgeInsets.zero,
+            CompactSettingsSwitch(
               title: Text(
                 lib.t(
                   'Open last note on startup',
-                  'Открывать последнюю заметку при запуске',
+                  'Последняя заметка при запуске',
                 ),
                 style: const TextStyle(fontSize: 13),
               ),
@@ -6035,17 +5920,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 update(() {});
               },
             ),
-            SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-              dense: true,
-              visualDensity: PanelSpacing.touch(context)
-                  ? VisualDensity.standard
-                  : VisualDensity.compact,
-              contentPadding: EdgeInsets.zero,
+            CompactSettingsSwitch(
               title: Text(
                 lib.t(
-                  'Automatically sort completed checklist items',
-                  'Автоматически перемещать выполненные задачи вниз',
+                  'Move completed tasks down',
+                  'Выполненные задачи вниз',
                 ),
                 style: const TextStyle(fontSize: 13),
               ),
@@ -6067,17 +5946,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: PanelSpacing.tight),
-              SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: PanelSpacing.touch(context)
-                    ? VisualDensity.standard
-                    : VisualDensity.compact,
+              CompactSettingsSwitch(
                 title: Text(
                   lib.t(
-                    'Keep Quick Note always on top',
-                    'Окно быстрой заметки поверх других окон',
+                    'Quick Note always on top',
+                    'Быстрая заметка поверх окон',
                   ),
                   style: const TextStyle(fontSize: 13),
                 ),
@@ -6088,17 +5961,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   update(() {});
                 },
               ),
-              SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: PanelSpacing.touch(context)
-                    ? VisualDensity.standard
-                    : VisualDensity.compact,
+              CompactSettingsSwitch(
                 title: Text(
                   lib.t(
                     'Continue last Quick Note',
-                    'Продолжать последнюю быструю заметку',
+                    'Продолжать быструю заметку',
                   ),
                   style: const TextStyle(fontSize: 13),
                 ),
@@ -6241,7 +6108,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               ),
             ],
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             const Divider(height: 1),
             const SizedBox(height: PanelSpacing.field),
             Text(
@@ -6251,10 +6118,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: PanelSpacing.item),
             Text(
               lib.t(
-                'Backups include notes and attachments. Protected notes can only be opened by this Windows account or Android installation.',
-                'Резервные копии включают заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
+                'Notes and attachments. Protected notes open only with this Windows account or Android installation.',
+                'Заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
               ),
-              style: const TextStyle(fontSize: 12, height: 1.6),
+              style: const TextStyle(fontSize: 12, height: 1.35),
             ),
             const SizedBox(height: PanelSpacing.item),
             Wrap(
@@ -6275,7 +6142,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               ],
             ),
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             const Divider(height: 1),
             const SizedBox(height: PanelSpacing.field),
             WebDavSettings(
@@ -6284,7 +6151,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (mounted) setState(() => selected = null);
               },
             ),
-            const SizedBox(height: PanelSpacing.bottom),
+            const SizedBox(height: PanelSpacing.section),
             Container(
               key: const ValueKey('settings-version-card'),
               padding: const EdgeInsets.symmetric(
@@ -6333,7 +6200,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: PanelSpacing.tight),
                   Text(
-                    '${lib.t('Native Flutter · Offline first', 'Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                    '${lib.portableMode ? lib.t('Portable', 'Портативная версия') : lib.t('Local storage', 'Локальное хранилище')}\n${lib.dataDirectory}',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 10.5,

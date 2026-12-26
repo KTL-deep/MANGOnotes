@@ -12,6 +12,7 @@ import '../lib/database.dart';
 import '../lib/data/attachment_store.dart';
 import '../lib/data/image_cache.dart';
 import '../lib/data/smart_folder_rules.dart';
+import '../lib/data/note_grouping.dart';
 import '../lib/library.dart';
 import '../lib/models.dart';
 import '../lib/editor.dart';
@@ -755,7 +756,7 @@ void main(List<String> args) async {
     rich.format('hl:pink');
     check(
       rich.marks.any((m) => m['s'] == 'hl:pink'),
-      'Pink highlight mark applies to selection',
+      'Legacy pink highlight mark remains compatible',
     );
     rich.format('hl:blue');
     check(
@@ -1521,8 +1522,8 @@ void main(List<String> args) async {
     tblState.resetTableWidths();
     // Verify default LinkDialogResult displayMode is compact
     check(
-      const LinkDialogResult().displayMode == LinkDisplayMode.compact,
-      'Links default to compact display mode instead of raw URL text',
+      const LinkDialogResult().displayMode == LinkDisplayMode.inline,
+      'Links default to a single inline display mode',
     );
     await lib.flush();
     await uiController.pump(const Duration(milliseconds: 350));
@@ -1613,27 +1614,28 @@ void main(List<String> args) async {
           ),
       'Exiting concentration mode restores the previous panels and editor',
     );
+    final densityRow = find.byKey(ValueKey('swipe-${n.id}'));
+    final rowHeight = uiController.getSize(densityRow).height;
     await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
-    await uiController.pump(const Duration(milliseconds: 500));
-    await uiController.tap(
-      find.byKey(const ValueKey('list-density-compact')).hitTestable(),
-    );
-    await uiController.pump(const Duration(milliseconds: 350));
+    await uiController.pump(const Duration(milliseconds: 400));
+    check(find.byKey(const ValueKey('list-density-compact')).evaluate().isEmpty &&
+      find.byKey(const ValueKey('list-density-standard')).evaluate().isEmpty,
+      'Obsolete note density choices are removed from the native list menu');
+    Navigator.of(uiController.element(find.byKey(const ValueKey('list-grouping')))).pop();
+    await uiController.pump(const Duration(milliseconds: 180));
+    await lib.preference('compactNoteList','true');
+    await uiController.pump(const Duration(milliseconds: 220));
     await lib.flush();
     final densityRead = Library();
     await densityRead.open(directory: path);
-    check(
-      lib.compactNoteList && densityRead.compactNoteList,
-      'Compact note density is applied and persists across reopening',
-    );
+    check(lib.compactNoteList && densityRead.compactNoteList &&
+      uiController.getSize(densityRow).height==rowHeight,
+      'Legacy compact preference is compatible but no longer changes list layout');
     densityRead.dispose();
-    await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
-    await uiController.pump(const Duration(milliseconds: 500));
-    await uiController.tap(
-      find.byKey(const ValueKey('list-density-standard')).hitTestable(),
-    );
-    await uiController.pump(const Duration(milliseconds: 350));
-    check(!lib.compactNoteList, 'Standard note list density can be restored');
+    await lib.preference('compactNoteList','false');
+    await uiController.pump(const Duration(milliseconds: 220));
+    check(!lib.compactNoteList && uiController.getSize(densityRow).height==rowHeight,
+      'Both legacy preference values use the same compact layout');
     check(
       find.byKey(const ValueKey('sidebar-divider')).evaluate().isNotEmpty &&
           find.byKey(const ValueKey('list-divider')).evaluate().isNotEmpty &&
@@ -2941,6 +2943,22 @@ tags: [работа, #план]
       'No grouping mode renders a flat note list without section headers',
     );
 
+    // New combined grouping and sort orders persist together. Legacy modes
+    // are still readable, including flat lists from older releases.
+    await lib.setGroupingForView(grpFolder.id,(criterion:NoteGroupingCriterion.title,ascending:false));
+    await lib.setGroupingForView(SystemFolders.recent,(criterion:NoteGroupingCriterion.created,ascending:true));
+    await lib.flush();
+    final groupingRead=Library();
+    await groupingRead.open(directory:path);
+    check(groupingRead.groupingForDialog(grpFolder.id)==(criterion:NoteGroupingCriterion.title,ascending:false) &&
+      groupingRead.groupingForDialog(SystemFolders.recent)==(criterion:NoteGroupingCriterion.created,ascending:true),
+      'Combined group criteria and direction survive native SQLite reopen for folder and system view');
+    groupingRead.dispose();
+    await lib.setGroupForView(grpFolder.id,'none');
+    await lib.setSortForView(grpFolder.id,resetToDefault:true);
+    await lib.setGroupForView(SystemFolders.recent,'date');
+    await lib.setSortForView(SystemFolders.recent,resetToDefault:true);
+    await uiController.pump(const Duration(milliseconds:160));
     // Double-click folder title to rename inline
     final headingFinder = find.byKey(const ValueKey('folder-heading-title'));
     await uiController.tap(headingFinder);
@@ -3259,12 +3277,12 @@ tags: [работа, #план]
       (b) => b['type'] == 'link' && b['display'] == 'compact',
     );
     check(
-      find.byKey(ValueKey('link-card-$hostCardBlkId')).evaluate().isNotEmpty &&
+      find.byKey(ValueKey('legacy-inline-link-$hostCardBlkId')).evaluate().isNotEmpty &&
           find
-              .byKey(ValueKey('link-compact-${compactBlk['id']}'))
+              .byKey(ValueKey('legacy-inline-link-${compactBlk['id']}'))
               .evaluate()
               .isNotEmpty,
-      'Link blocks render strictly in chosen display mode (Card vs Compact)',
+      'Legacy Card and Compact link blocks both render as inline links',
     );
     // Verify link insertion splits at caret position & drops cursor directly below the link
     final compactIdx = linkHostNote.blocks.indexOf(compactBlk);
@@ -3556,24 +3574,41 @@ tags: [работа, #план]
     linkHostNote.blocks.remove(quoteTestBlk);
     s6Editor.recordChange();
     await uiController.pump(const Duration(milliseconds: 100));
-    // Place cursor on inline link -> action chip appears -> navigate -> Back -> Forward
-    final hostCtrl = s6Editor.controller(linkHostNote.blocks.first);
-    s6Editor.active = hostCtrl;
-    s6Editor.activeId = hostLinkBlkId;
-    hostCtrl.selection = const TextSelection.collapsed(offset: 40);
-    await uiController.pump(const Duration(milliseconds: 150));
-    final internalChip = find.byKey(
-      ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'),
-    );
-    await uiController.ensureVisible(internalChip);
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(internalChip);
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(
-      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
-          linkTargetNote.id,
-      'Clicking an internal link navigates to the target note',
-    );
+    // Named internal link: click edits directly, Ctrl+click navigates.
+    final hostCtrl=s6Editor.controller(linkHostNote.blocks.first);
+    s6Editor.active=hostCtrl;
+    s6Editor.activeId=hostLinkBlkId;
+    hostCtrl.selection=const TextSelection.collapsed(offset:40);
+    await uiController.pump(const Duration(milliseconds:150));
+    final internalChip=find.byKey(ValueKey('link-chip-$hostLinkBlkId-35-${linkTargetNote.id}'));
+    check(internalChip.evaluate().isEmpty,'Named link no longer adds a floating action chip');
+    final hostField=find.byWidgetPredicate((w)=>w is TextField&&w.controller==hostCtrl);
+    await uiController.ensureVisible(hostField);
+    await uiController.pump(const Duration(milliseconds:100));
+    final hostLink=LinkUtils.extractBlockLinks(linkHostNote.blocks.first).firstWhere((l)=>l.isInternal);
+    Future<void> clickHost() async {
+      final hostRender=uiController.state<EditableTextState>(find.descendant(of:hostField,
+        matching:find.byType(EditableText))).renderEditable;
+      final hostBox=hostRender.getBoxesForSelection(TextSelection(
+        baseOffset:hostLink.start,extentOffset:hostLink.end)).first;
+      final hostPoint=hostRender.localToGlobal(hostBox.toRect().center);
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse);
+      await mouse.down(hostPoint);
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds:200));
+    }
+    await clickHost();
+    check(find.byKey(const ValueKey('link-dialog')).evaluate().isNotEmpty,
+      'Plain native Windows click opens named link editor directly');
+    Navigator.of(uiController.element(find.byKey(const ValueKey('link-dialog')))).pop();
+    await uiController.pump(const Duration(milliseconds:200));
+    await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:true);
+    try { await clickHost(); } finally {
+      await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:false);
+    }
+    await uiController.pump(const Duration(milliseconds:250));
+    check(uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id==linkTargetNote.id,
+      'Native Windows Ctrl+click navigates to the named internal link target');
     check(
       find.byKey(const ValueKey('nav-back')).evaluate().isEmpty &&
           find.byKey(const ValueKey('nav-forward')).evaluate().isEmpty,
@@ -3615,16 +3650,46 @@ tags: [работа, #план]
           linkTargetNote.id,
       'Alt+Right returns to the linked note in history',
     );
-    // Deleted target handling: trash target note -> host shows broken-link badge safely
+    // Deleted targets remain clearly distinguishable in the inline rendering.
     lib.trash(linkTargetNote);
     await historyShortcut(forward: false);
     await uiController.pump(const Duration(milliseconds: 200));
+    final brokenEditor=uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final brokenCtrl=brokenEditor.controller(linkHostNote.blocks.first);
+    final brokenField=find.byWidgetPredicate((w)=>w is TextField&&w.controller==brokenCtrl);
+    final brokenRender=uiController.state<EditableTextState>(find.descendant(
+      of:brokenField,matching:find.byType(EditableText))).renderEditable;
+    final brokenScheme=Theme.of(uiController.element(brokenField)).colorScheme;
+    bool brokenSpan=false;
+    (brokenRender.text as TextSpan).visitChildren((span) {
+      if(span is TextSpan &&
+          span.style?.decoration?.contains(TextDecoration.lineThrough)==true &&
+          span.style?.decorationColor==brokenScheme.error) brokenSpan=true;
+      return true;
+    });
     check(
-      uiController.state<NoteEditorState>(find.byType(NoteEditor)).note.id ==
-              linkHostNote.id &&
-          find.textContaining('deleted').evaluate().isNotEmpty,
-      'Links to deleted target notes display a clear broken-link indicator',
+      brokenEditor.note.id==linkHostNote.id && brokenSpan &&
+          LinkUtils.extractBlockLinks(linkHostNote.blocks.first)
+            .any((link)=>link.noteId==linkTargetNote.id),
+      'Links to deleted target notes display a clear inline broken-link indicator',
     );
+    final brokenLink=LinkUtils.extractBlockLinks(linkHostNote.blocks.first)
+      .firstWhere((link)=>link.noteId==linkTargetNote.id);
+    final brokenPoint=brokenRender.localToGlobal(brokenRender.getBoxesForSelection(
+      TextSelection(baseOffset:brokenLink.start,extentOffset:brokenLink.end)).first.toRect().center);
+    await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:true);
+    try {
+      final mouse=await uiController.createGesture(kind:ui.PointerDeviceKind.mouse);
+      await mouse.down(brokenPoint);
+      await mouse.up();
+      await uiController.pump(const Duration(milliseconds:200));
+    } finally {
+      await sendWindowsKey(PhysicalKeyboardKey.controlLeft,LogicalKeyboardKey.controlLeft,down:false);
+    }
+    check(find.text('Restore & Open').evaluate().isNotEmpty,
+      'Ctrl+click on broken inline link offers existing restore or remove actions');
+    Navigator.of(uiController.element(find.text('Restore & Open'))).pop();
+    await uiController.pump(const Duration(milliseconds:200));
     await historyShortcut(forward: true);
     await uiController.pump(const Duration(milliseconds: 200));
     check(
@@ -4061,6 +4126,62 @@ tags: [работа, #план]
     dropNote.locked = false;
     lib.notifyListeners();
     await uiController.pump(const Duration(milliseconds: 120));
+    // Exercise global search and explicit row picking in the actual Windows
+    // app surface using only this QA library. Input is injected through its
+    // real search field, then selection is driven with pointer gestures.
+    final pickNote = lib.create(n.folder)..title = 'QA Поиск ЁЖ NativePick';
+    pickNote.blocks = [
+      {'id':'qa-pick-first','type':'text','list':'number','text':'ЁЖ NativePick first',
+       'marks':[{'a':0,'b':2,'s':'bold'}]},
+      {'id':'qa-pick-keep','type':'check','done':true,'text':'Keep checked','marks':[]},
+      {'id':'qa-pick-last','type':'check','done':false,'text':'NativePick last','marks':[]},
+    ];
+    lib.changed(pickNote);
+    await uiController.pump(const Duration(milliseconds: 220));
+    final searchField = find.byKey(const ValueKey('focus-search'));
+    await uiController.tap(searchField);
+    final input = uiController.widget<TextField>(searchField);
+    input.controller!.text = 'ёж nativepick';
+    input.onChanged!('ёж nativepick');
+    await uiController.pump(const Duration(milliseconds: 220));
+    await selectDropNote(pickNote);
+    final pickEditor = uiController.state<NoteEditorState>(find.byType(NoteEditor));
+    final pickCtrl = pickEditor.controller(pickNote.blocks.first);
+    final pickField = find.byWidgetPredicate((w) => w is TextField && w.controller == pickCtrl);
+    final pickEditable = uiController.state<EditableTextState>(
+      find.descendant(of: pickField, matching: find.byType(EditableText))).renderEditable;
+    bool hasSearchPaint(RenderEditable r) => (r.text as TextSpan).children!.whereType<TextSpan>().any(
+      (s) => s.text == 'ЁЖ' && s.style?.backgroundColor != null &&
+          s.style?.fontWeight == FontWeight.w700);
+    check(hasSearchPaint(pickEditable),
+      'Native Windows global search highlights matched Cyrillic in bold note text');
+    input.controller!.clear();
+    input.onChanged!('');
+    await uiController.pump(const Duration(milliseconds: 180));
+    check(!hasSearchPaint(pickEditable), 'Clearing native global search removes transient text highlight');
+    final pickSnapshot = jsonEncode(pickNote.blocks);
+    final pickBox = pickEditable.getBoxesForSelection(
+      const TextSelection(baseOffset:0,extentOffset:2)).first;
+    final pickMouse = await uiController.createGesture(kind:ui.PointerDeviceKind.mouse, buttons:kSecondaryMouseButton);
+    await pickMouse.down(pickEditable.localToGlobal(pickBox.toRect().center));
+    await pickMouse.up();
+    await uiController.pump(const Duration(milliseconds:180));
+    final pickMenu = uiController.widget<AdaptiveTextSelectionToolbar>(find.byType(AdaptiveTextSelectionToolbar));
+    final pickAction = pickMenu.buttonItems!.where((i) => i.label=='Выбрать пункты…' || i.label=='Select items…').firstOrNull;
+    check(pickAction != null, 'Windows secondary menu offers explicit list-item selection');
+    pickAction?.onPressed?.call();
+    await uiController.pump(const Duration(milliseconds:180));
+    await uiController.tap(find.byKey(const ValueKey('pick-list-item-qa-pick-last')));
+    await uiController.pump(const Duration(milliseconds:120));
+    check(jsonEncode(pickNote.blocks)==pickSnapshot, 'Picking a checklist row does not toggle completion');
+    await uiController.tap(find.byKey(const ValueKey('delete-selected-list-items')));
+    await uiController.pump(const Duration(milliseconds:180));
+    check(pickNote.blocks.single['id']=='qa-pick-keep' && pickNote.blocks.single['done']==true,
+      'Native Windows deletes only explicitly picked nonadjacent list items');
+    pickEditor.undo();
+    await uiController.pump(const Duration(milliseconds:180));
+    check(jsonEncode(pickNote.blocks)==pickSnapshot, 'Native Windows undo restores picked items and formatting');
+
     // Windows COM spelling results through the actual editor secondary-click
     // route. No user library data is used; this Note is not added to lib.notes.
     final spellFixture = Note(id: 'native-spelling-menu', blocks: [

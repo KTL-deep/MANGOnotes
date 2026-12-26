@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:folio/editor.dart';
+import 'package:folio/editor/link_utils.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/platform.dart';
@@ -162,30 +163,17 @@ void main() {
     controller.selection = const TextSelection.collapsed(offset: 12);
     final edit = editor.insertOrEditLink(targetBlock: paragraph);
     await tester.pumpAndSettle();
-    expect(displayMode, findsOneWidget);
-    await tester.ensureVisible(find.text('Compact'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Compact'));
-    await tester.pumpAndSettle();
+    expect(displayMode, findsNothing);
     await tester.tap(find.byKey(const ValueKey('link-save-btn')));
     await tester.pumpAndSettle();
     await edit;
-    expect(paragraph['text'], 'Open this ');
-    expect(
-      paragraph['marks'],
-      isNot(contains(containsPair('s', 'note:target-note|auto'))),
-    );
-    final compact = note.blocks.singleWhere((block) => block['type'] == 'link');
-    expect(compact['display'], 'compact');
-    expect(compact['noteId'], 'target-note');
-    expect(compact['title'], 'Destination');
-    expect(compact['autoTitle'], isTrue);
-    destination.title = 'Renamed destination';
-    // The compact widget uses the target title even though its fallback is old.
-    editor.recordChange();
-    await tester.pumpAndSettle();
-    expect(find.text('Renamed destination'), findsOneWidget);
-    expect(compact['title'], 'Destination');
+    expect(paragraph['text'], 'Open this Destination');
+    expect(paragraph['marks'],contains(equals({'a':10,'b':21,'s':'note:target-note|auto'})));
+    expect(note.blocks.every((block)=>block['type']!='link'),isTrue);
+    destination.title='Renamed destination';
+    expect(LinkUtils.syncNoteLinkTitles(note,lib.notes),isTrue);
+    expect(note.blocks.first['text'],'Open this Renamed destination');
+
   });
 
   for (final phone in [false, true]) {

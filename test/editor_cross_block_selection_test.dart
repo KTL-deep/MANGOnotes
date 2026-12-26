@@ -284,7 +284,7 @@ void main() {
         const TextSelection(baseOffset: 0, extentOffset: 5));
   });
 
-  testWidgets('Select list context action copies only adjacent list items', (
+  testWidgets('Android selection menu keeps Copy and item selection, not Select list', (
     tester,
   ) async {
     final lib = Library()..autoCorrect = false;
@@ -308,18 +308,17 @@ void main() {
       ),
     );
     final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
-    await tester.longPress(fieldFor(editor, note.blocks[1]));
+    final field=fieldFor(editor,note.blocks[1]);
+    await tester.longPressAt(tester.getRect(field).centerLeft+const Offset(12,0));
     await tester.pumpAndSettle();
     final toolbar = tester.widget<AdaptiveTextSelectionToolbar>(
       find.byType(AdaptiveTextSelectionToolbar),
     );
-    toolbar.buttonItems!
-        .singleWhere((item) => item.label == 'Select list')
-        .onPressed!();
+    expect(toolbar.buttonItems!.any((item)=>item.label=='Select list'),isFalse);
+    expect(toolbar.buttonItems!.any((item)=>item.label=='Select items…'),isTrue);
+    toolbar.buttonItems!.singleWhere((item)=>item.type==ContextMenuButtonType.copy).onPressed!();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy selection'));
-    await tester.pumpAndSettle();
-    expect(copied(), '• First\n• Second');
+    expect(copied(),'First');
   });
 
   testWidgets('desktop right-click offers Select list at a caret', (
@@ -364,7 +363,7 @@ void main() {
     expect(copied(), '— First\n— Second');
   });
 
-  testWidgets('touch context offers Select list for an empty list item', (
+  testWidgets('Android empty list item retains explicit item picking', (
     tester,
   ) async {
     final lib = Library()..autoCorrect = false;
@@ -373,7 +372,6 @@ void main() {
       paragraph('one', '')..['list'] = 'bullet',
       paragraph('two', 'Second')..['list'] = 'bullet',
     ]);
-    final copied = captureClipboard(tester);
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData(platform: TargetPlatform.android),
       home: Scaffold(body: NoteEditor(note: note, lib: lib, changed: () {})),
@@ -384,13 +382,15 @@ void main() {
     final toolbar = tester.widget<AdaptiveTextSelectionToolbar>(
       find.byType(AdaptiveTextSelectionToolbar),
     );
-    toolbar.buttonItems!
-        .singleWhere((item) => item.label == 'Select list')
-        .onPressed!();
+    expect(toolbar.buttonItems!.any((item)=>item.label=='Select list'),isFalse);
+    toolbar.buttonItems!.singleWhere((item)=>item.label=='Select items…').onPressed!();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy selection'));
+    await tester.tap(find.byKey(const ValueKey('pick-list-item-two')));
     await tester.pumpAndSettle();
-    expect(copied(), '\n• Second');
+    await tester.tap(find.byKey(const ValueKey('delete-selected-list-items')));
+    await tester.pumpAndSettle();
+    expect(note.blocks.single['text'],'');
+    expect(note.blocks.single['list'],isNull);
   });
 
   testWidgets('Windows copies a dragged range with physical Ctrl+C', (
@@ -453,7 +453,7 @@ void main() {
     expect(copied(), 'Alpha');
   });
 
-  testWidgets('Android extends selection beyond the visible paragraphs', (
+  testWidgets('Android long selection menu omits Select through and retains Copy', (
     tester,
   ) async {
     final lib = Library()..autoCorrect = false;
@@ -482,17 +482,12 @@ void main() {
     final toolbar = tester.widget<AdaptiveTextSelectionToolbar>(
       find.byType(AdaptiveTextSelectionToolbar),
     );
-    toolbar.buttonItems!
-        .singleWhere((item) => item.label == 'Select through…')
-        .onPressed!();
+    expect(toolbar.buttonItems!.any((item)=>item.label=='Select through…'),isFalse);
+    expect(toolbar.buttonItems!.any((item)=>item.type==ContextMenuButtonType.share),isFalse);
+    expect(toolbar.buttonItems!.any((item)=>item.type==ContextMenuButtonType.copy),isTrue);
+    toolbar.buttonItems!.singleWhere((item)=>item.type==ContextMenuButtonType.copy).onPressed!();
     await tester.pumpAndSettle();
-    final last = fieldFor(editor, note.blocks.last);
-    await tester.ensureVisible(last);
-    await tester.pumpAndSettle();
-    await tester.tap(last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy selection'));
-    await tester.pumpAndSettle();
-    expect(copied(), List.generate(40, (i) => 'Paragraph $i').join('\n'));
+    expect(copied(),isNotEmpty);
+
   });
 }

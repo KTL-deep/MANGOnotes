@@ -33,6 +33,7 @@ class FocusToolbar extends StatefulWidget {
   final FocusTool paragraphStyle;
   final GlobalKey<PopupMenuButtonState<FocusTool>> paragraphMenuKey;
   final List<FocusTool> tools;
+  final VoidCallback? onBeforeTool;
 
   const FocusToolbar({
     super.key,
@@ -40,14 +41,106 @@ class FocusToolbar extends StatefulWidget {
     required this.paragraphStyle,
     required this.paragraphMenuKey,
     required this.tools,
+    this.onBeforeTool,
   });
 
   @override
-  State<FocusToolbar> createState() => _FocusToolbarState();
+  State<FocusToolbar> createState() => FocusToolbarState();
 }
 
-class _FocusToolbarState extends State<FocusToolbar> {
+class FocusToolbarState extends State<FocusToolbar> {
   final _scroll = ScrollController(keepScrollOffset: false);
+  final _paragraphAnchor=GlobalKey();
+  bool _phoneMenuOpen=false;
+
+  void showParagraphMenu() {
+    if(widget.phone) {
+      final anchor=_paragraphAnchor.currentContext;
+      if(anchor!=null) _openPhoneMenu(widget.paragraphStyle,anchor);
+    } else {
+      widget.paragraphMenuKey.currentState?.showButtonMenu();
+    }
+  }
+
+  Future<void> _openPhoneMenu(FocusTool tool,BuildContext anchorContext) async {
+    if(_phoneMenuOpen || !mounted)return;
+    final box=anchorContext.findRenderObject();
+    final overlay=Navigator.of(context,rootNavigator:true).overlay?.context.findRenderObject();
+    if(box is! RenderBox || overlay is! RenderBox || !box.hasSize)return;
+    final anchor=overlay.globalToLocal(box.localToGlobal(Offset.zero)) & box.size;
+    final screen=overlay.size;
+    final safe=MediaQuery.paddingOf(context);
+    final width=math.min(310.0,screen.width-safe.horizontal-12);
+    final left=(anchor.left+(anchor.width-width)/2).clamp(safe.left+6,
+        screen.width-safe.right-width-6).toDouble();
+    final available=math.max(44.0,anchor.top-safe.top-8);
+    final motion=AppMotion.duration(context,const Duration(milliseconds:180));
+    final cs=Theme.of(context).colorScheme;
+    widget.onBeforeTool?.call();
+    AppMotion.hapticSelection();
+    _phoneMenuOpen=true;
+    FocusTool? choice;
+    try {
+      choice=await showGeneralDialog<FocusTool>(
+        context:context,
+        barrierLabel:MaterialLocalizations.of(context).modalBarrierDismissLabel,
+        barrierDismissible:true,
+        barrierColor:Colors.transparent,
+        requestFocus:false,
+        transitionDuration:motion,
+        transitionBuilder:(_,a,b,child)=>child,
+        pageBuilder:(ctx,animation,_) {
+          final curved=CurvedAnimation(parent:animation,curve:AppMotion.enterCurve,
+              reverseCurve:AppMotion.exitCurve);
+          Widget menu=Material(
+            key:const ValueKey('bottom-up-format-menu'),
+            elevation:8,color:cs.surfaceContainer,
+            borderRadius:BorderRadius.circular(14),
+            clipBehavior:Clip.antiAlias,
+            child:ConstrainedBox(
+              constraints:BoxConstraints(maxHeight:available),
+              child:ListView(
+                primary:false,shrinkWrap:true,padding:const EdgeInsets.symmetric(vertical:6),
+                children:[
+                  for(final item in tool.choices)
+                    TextFieldTapRegion(child:InkWell(
+                      key:ValueKey(item.id),
+                      onTap:item.invoke==null?null:()=>Navigator.pop(ctx,item),
+                      child:ConstrainedBox(
+                        constraints:const BoxConstraints(minHeight:48),
+                        child:Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:5),
+                          child:Row(children:[
+                            Icon(item.icon,size:18,color:item.tint??cs.onSurfaceVariant),
+                            const SizedBox(width:10),
+                            Expanded(child:Text(item.label)),
+                            if(item.selected==true)...[
+                              const SizedBox(width:8),Icon(Icons.check_rounded,size:18,color:cs.primary),
+                            ],
+                          ])),
+                      ),
+                    )),
+                ],
+              ),
+            ),
+          );
+          if(motion!=Duration.zero) menu=FadeTransition(opacity:curved,
+            child:SlideTransition(
+              key:const ValueKey('format-menu-slide-up'),
+              position:Tween<Offset>(begin:const Offset(0,.15),end:Offset.zero).animate(curved),
+              child:menu,
+            ));
+          return Stack(children:[
+            Positioned(left:left,bottom:screen.height-anchor.top+4,width:width,child:menu),
+          ]);
+        },
+      );
+    } finally { _phoneMenuOpen=false; }
+    if(mounted && choice!=null) {
+      widget.onBeforeTool?.call();
+      choice.invoke?.call();
+    }
+  }
+
 
   @override
   void dispose() {
@@ -104,7 +197,10 @@ class _FocusToolbarState extends State<FocusToolbar> {
         child: IconButton(
           key: ValueKey(tool.id),
           tooltip: tool.label,
-          onPressed: tool.invoke,
+          onPressed: tool.invoke==null?null:() {
+            widget.onBeforeTool?.call();
+            tool.invoke?.call();
+          },
           isSelected: tool.selected,
           icon: glyph,
           style: IconButton.styleFrom(
@@ -133,6 +229,25 @@ class _FocusToolbarState extends State<FocusToolbar> {
       tool.choices.length * itemHeight + 16,
     );
     final isStyle = identical(tool, widget.paragraphStyle);
+    if(widget.phone) {
+      return KeyedSubtree(
+        key:ValueKey(tool.id),
+        child:Builder(builder:(anchorContext)=>Tooltip(
+          message:tool.label,
+          child:InkWell(
+            key:isStyle?_paragraphAnchor:null,
+            borderRadius:BorderRadius.circular(10),
+            onTap:()=>_openPhoneMenu(tool,anchorContext),
+            child:Semantics(button:true,selected:selected,child:Container(
+              width:slot,height:slot,alignment:Alignment.center,
+              decoration:BoxDecoration(color:selected?selectedFill:null,
+                borderRadius:BorderRadius.circular(10)),
+              child:glyph,
+            )),
+          ),
+        )),
+      );
+    }
     return KeyedSubtree(
       key: ValueKey(tool.id),
       child: PopupMenuButton<FocusTool>(
@@ -150,7 +265,10 @@ class _FocusToolbarState extends State<FocusToolbar> {
           maxHeight: maxMenuHeight,
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        onOpened: AppMotion.hapticSelection,
+        onOpened: () {
+          widget.onBeforeTool?.call();
+          AppMotion.hapticSelection();
+        },
         onSelected: (choice) {
           if (mounted) choice.invoke?.call();
         },

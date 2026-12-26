@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import '../data/tag_tone.dart';
+import '../data/search_query.dart';
+import 'search_highlight.dart';
 import '../library.dart';
 
 /// A null override uses a stable, automatically assigned tone.
@@ -68,6 +70,7 @@ class TagPill extends StatelessWidget {
   final void Function(TapDownDetails details)? onSecondaryTapDown;
   final void Function(LongPressStartDetails details)? onLongPressStart;
   final double fontSize;
+  final SearchQuery? searchQuery;
 
   const TagPill({
     super.key,
@@ -80,6 +83,7 @@ class TagPill extends StatelessWidget {
     this.onSecondaryTapDown,
     this.onLongPressStart,
     this.fontSize = 13,
+    this.searchQuery,
   });
 
   @override
@@ -90,7 +94,11 @@ class TagPill extends StatelessWidget {
       dark: dark,
       tone: TagColorScope.maybeOf(context)?.tagColorFor(tag),
     );
-    final labelText = tag.replaceFirst(RegExp(r'^#+'), '');
+    final bareTag = tag.replaceFirst(RegExp(r'^#+'), '');
+    // The global matcher includes the literal '#' prefix. Reveal that prefix
+    // only when it belongs to a search hit, so the exact matched text is visible.
+    final labelText = searchQuery?.ranges(tag).any((r) => r.start < tag.length - bareTag.length) == true
+        ? tag : bareTag;
     final dotSize = fontSize * .58;
     final content = Container(
       padding: EdgeInsets.fromLTRB(
@@ -121,8 +129,8 @@ class TagPill extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Flexible(
-            child: Text(
-              labelText,
+            child: searchHighlightedText(context,
+              labelText, searchQuery,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

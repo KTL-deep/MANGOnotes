@@ -3,13 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton, kSecondaryButton;
+import 'package:flutter/gestures.dart' show kLongPressTimeout, kPrimaryButton, kSecondaryButton, kDoubleTapTimeout, kDoubleTapSlop, kTouchSlop;
 import 'package:flutter/rendering.dart' show RenderEditable, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTextSelectionControls;
 import 'editor/note_find.dart';
+import 'data/search_query.dart';
+import 'ui/search_highlight.dart';
 import 'editor/note_find_bar.dart';
 import 'editor/focus_toolbar.dart';
+import 'editor/selection_menu.dart';
 import 'editor/file_drop_target.dart';
 import 'editor/inline_tag.dart';
 import 'data/image_cache.dart';
@@ -20,6 +23,7 @@ import 'drawing.dart';
 import 'io/markdown_importer.dart';
 import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
+import 'editor/link_title_lookup.dart';
 import 'editor/list_table_utils.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
@@ -37,7 +41,7 @@ import 'ui/theme.dart';
 
 /// A native editable text field with persisted formatting ranges,
 /// multi-color highlights, fonts/sizes/colors, rich paste, and spellcheck underlines.
-class MarkController extends TextEditingController {
+class MarkController extends SearchHighlightController {
   List<Map<String, dynamic>> marks;
   String previous;
   final pendingStyles = <String>{};
@@ -107,6 +111,8 @@ class MarkController extends TextEditingController {
 
   bool _suppressTransform = false;
   List<({int start, int end})> findHighlights = const [];
+  // Render-only status: never saved in a mark or synced to another device.
+  bool Function(String id)? isUnavailableLinkTarget;
   // A document selection is independent of the platform selection owned by a
   // single focused EditableText. It must paint in unfocused paragraphs, too.
   ({TextRange range, Color color})? _documentHighlight;
@@ -452,6 +458,19 @@ class MarkController extends TextEditingController {
     }
   }
 
+  /// Remove only marker ranges intersecting the explicit selection, never
+  /// text, links, fonts or other styles.
+  void removeHighlight({TextSelection? range}) {
+    final selected=range??selection;
+    if(!selected.isValid || selected.isCollapsed)return;
+    final a=selected.start.clamp(0,text.length);
+    final b=selected.end.clamp(a,text.length);
+    _removeGroupInRange(a,b,_isHighlight);
+    _mergeAdjacentMarks();
+    pendingStyles.removeWhere(_isHighlight);
+    notifyListeners();
+  }
+
   /// Clears all inline & paragraph formatting in selection (or current line).
   void clearFormatting() {
     int a = selection.start, b = selection.end;
@@ -547,7 +566,10 @@ class MarkController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    final cuts = <int>{0, text.length};
+    final searchHits = searchQuery?.ranges(text) ?? const <SearchRange>[];
+    final cuts = <int>{0, text.length,
+      for (final hit in searchHits) ...[hit.start, hit.end],
+    };
     final highlight = _documentHighlight;
     if (highlight != null) {
       cuts
@@ -578,7 +600,30 @@ class MarkController extends TextEditingController {
       cuts.add(u.start.clamp(0, text.length));
       cuts.add(u.end.clamp(0, text.length));
     }
-    final linkColor = Theme.of(context).colorScheme.primary;
+    final colors = Theme.of(context).colorScheme;
+    final linkColor = colors.primary;
+    final brokenRanges = [
+      for (final m in marks)
+        if (LinkUtils.parseMark(m, text) case final ParsedLink link)
+          if (link.noteId != null &&
+              isUnavailableLinkTarget?.call(link.noteId!) == true)
+            link,
+    ];
+    TextStyle decorateBroken(TextStyle original, int offset) {
+      if (!brokenRanges.any((l) => l.start <= offset && offset < l.end)) {
+        return original;
+      }
+      return original.copyWith(
+        color: SearchQuery.containsOffset(searchHits, offset)
+            ? original.color : colors.error,
+        decoration: TextDecoration.combine([
+          if (original.decoration != null) original.decoration!,
+          TextDecoration.underline,
+          TextDecoration.lineThrough,
+        ]),
+        decorationColor: colors.error,
+      );
+    }
     final sorted = cuts.toList()..sort();
     return TextSpan(
       style: style,
@@ -586,13 +631,15 @@ class MarkController extends TextEditingController {
         for (int i = 0; i < sorted.length - 1; i++)
           TextSpan(
             text: text.substring(sorted[i], sorted[i + 1]),
-            style: _style(sorted[i], style, linkColor, detectedUrls)
+            style: decorateBroken(_style(sorted[i], style, linkColor, detectedUrls)
                 .merge(_overlayStyle(sorted[i], withComposing))
                 .merge(
                   highlight != null &&
                           highlight.range.start <= sorted[i] &&
                           sorted[i] < highlight.range.end
                       ? TextStyle(backgroundColor: highlight.color)
+                      : SearchQuery.containsOffset(searchHits, sorted[i])
+                      ? searchHighlightStyle(context)
                       : findHighlights.any(
                           (m) => m.start <= sorted[i] && sorted[i] < m.end,
                         )
@@ -602,7 +649,7 @@ class MarkController extends TextEditingController {
                           ).colorScheme.tertiaryContainer,
                         )
                       : null,
-                ),
+                ), sorted[i]),
           ),
       ],
     );
@@ -727,6 +774,8 @@ class NoteEditor extends StatefulWidget {
 
   /// The desktop inspector may host tag controls outside the document.
   final bool showInlineTags;
+  final String globalSearchQuery;
+  final Future<String?> Function(String)? linkTitleLookup;
   const NoteEditor({
     super.key,
     required this.note,
@@ -737,6 +786,8 @@ class NoteEditor extends StatefulWidget {
     this.canReceiveFileDrop,
     this.highlightSectionBlockId,
     this.showInlineTags = true,
+    this.globalSearchQuery = '',
+    this.linkTitleLookup,
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -745,6 +796,8 @@ class NoteEditor extends StatefulWidget {
 typedef _ListPoint = ({String id, int offset});
 
 class NoteEditorState extends State<NoteEditor> {
+  SearchQuery? get _globalSearch => !note.locked && !note.purged && note.deleted == null &&
+      widget.globalSearchQuery.trim().isNotEmpty ? SearchQuery(widget.globalSearchQuery) : null;
   bool _findOpen = false;
   String _findQuery = '';
   int _findIndex = 0;
@@ -833,6 +886,102 @@ class NoteEditorState extends State<NoteEditor> {
   final List<String> _future = [];
   Timer? _spellTimer;
   ({String id, Offset position})? _spellMenuPointer;
+  ({int pointer, String id, ParsedLink link, String text, Offset position,
+      Duration time, bool second})? _namedLinkPress;
+  ({String id, ParsedLink link, String text, Offset position})? _namedLinkPending;
+  Timer? _namedLinkTimer;
+  bool _namedLinkOpening=false;
+
+  bool _sameLink(ParsedLink a,ParsedLink b) =>
+      a.start==b.start && a.end==b.end && a.displayText==b.displayText &&
+      a.url==b.url && a.noteId==b.noteId && a.sectionBlockId==b.sectionBlockId &&
+      a.rawMarkStyle==b.rawMarkStyle;
+
+  ParsedLink? _namedLinkAt(Map<String,dynamic> block,Offset global) {
+    final render=_renderEditableFor(block['id'] as String);
+    if(render==null) return null;
+    final local=render.globalToLocal(global);
+    for(final link in LinkUtils.extractBlockLinks(block)) {
+      if(render.getBoxesForSelection(TextSelection(baseOffset:link.start,extentOffset:link.end))
+        .any((box)=>box.toRect().contains(local))) return link;
+    }
+    return null;
+  }
+
+  void _cancelNamedLinkTap() {
+    _namedLinkTimer?.cancel();
+    _namedLinkTimer=null;
+    _namedLinkPending=null;
+    _namedLinkPress=null;
+  }
+
+  void _namedLinkDown(Map<String,dynamic> block,MarkController c,PointerDownEvent event) {
+    final targetPlatform=Theme.of(context).platform;
+    if(!_canFind || note.locked || _rangeAnchor!=null || _rangePick!=null ||
+        _pickedListItems!=null || event.buttons!=kPrimaryButton ||
+        !(targetPlatform==TargetPlatform.windows || targetPlatform==TargetPlatform.android)) {
+      _cancelNamedLinkTap();
+      return;
+    }
+    final hit=_namedLinkAt(block,event.position);
+    final id=block['id'] as String;
+    if(hit==null) {
+      _cancelNamedLinkTap();
+      return;
+    }
+    final pending=_namedLinkPending;
+    final second=targetPlatform==TargetPlatform.android && pending!=null &&
+        _namedLinkTimer?.isActive==true && pending.id==id && pending.text==c.text &&
+        _sameLink(pending.link,hit) && (pending.position-event.position).distance<=kDoubleTapSlop;
+    _cancelNamedLinkTap();
+    _namedLinkPress=(pointer:event.pointer,id:id,link:hit,text:c.text,
+        position:event.position,time:event.timeStamp,second:second);
+  }
+
+  void _namedLinkMove(PointerMoveEvent event) {
+    final press=_namedLinkPress;
+    if(press?.pointer==event.pointer && (press!.position-event.position).distance>kTouchSlop) {
+      _cancelNamedLinkTap();
+    }
+  }
+
+  void _namedLinkUp(Map<String,dynamic> block,MarkController c,PointerUpEvent event) {
+    final press=_namedLinkPress;
+    if(press==null || press.pointer!=event.pointer) return;
+    _namedLinkPress=null;
+    final hit=_namedLinkAt(block,event.position);
+    if(hit==null || !_sameLink(hit,press.link) || press.text!=c.text ||
+        event.timeStamp-press.time>=kLongPressTimeout ||
+        (press.position-event.position).distance>kTouchSlop ||
+        _rangeAnchor!=null || _rangePick!=null || _pickedListItems!=null) return;
+    final platform=Theme.of(context).platform;
+    final open=platform==TargetPlatform.windows
+        ? HardwareKeyboard.instance.isControlPressed : press.second;
+    void execute() {
+      if(!mounted || !_canFind || note.locked || !note.blocks.contains(block) ||
+          c.text!=press.text || !LinkUtils.extractBlockLinks(block).any((l)=>_sameLink(l,hit))) return;
+      _namedLinkPending=null;
+      _namedLinkTimer=null;
+      _namedLinkOpening=true;
+      final action=open ? _activateLink(block,hit)
+          : insertOrEditLink(targetBlock:block,existingLink:hit);
+      unawaited(action.whenComplete(()=>_namedLinkOpening=false));
+    }
+    if(platform==TargetPlatform.android && !press.second) {
+      _namedLinkPending=(id:press.id,link:hit,text:press.text,position:event.position);
+      _namedLinkTimer=Timer(kDoubleTapTimeout,execute);
+    } else {
+      // Let the EditableText handle this pointer before navigating or opening
+      // its link editor, so the click never acts on a stale active paragraph.
+      _namedLinkOpening=true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _namedLinkOpening=false;
+        execute();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
 
   String? _softBreakBlockId;
   ({String blockId, TextEditingValue value, int count})? _pendingQuoteEnter;
@@ -843,7 +992,10 @@ class NoteEditorState extends State<NoteEditor> {
     'blocks': note.blocks,
   });
 
+  int _atomicEditDepth=0;
+
   void recordChange() {
+    if(_atomicEditDepth>0)return;
     if (_backlinkHighlight != null) {
       _backlinkHighlight = null;
       _sectionJumpVersion++;
@@ -851,6 +1003,8 @@ class NoteEditorState extends State<NoteEditor> {
     }
     final snapshot = document();
     if (_history.isEmpty || _history.last != snapshot) {
+      _cancelNamedLinkTap();
+      _cancelItemSelection();
       _history.add(snapshot);
       if (_history.length > 150) _history.removeAt(0);
       _future.clear();
@@ -864,6 +1018,8 @@ class NoteEditorState extends State<NoteEditor> {
     _sectionJumpVersion++;
     _jumpingToSection = false;
     _pendingQuoteEnter = null;
+    _cancelNamedLinkTap();
+    _cancelItemSelection();
     _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
     final saved = jsonDecode(snapshot);
@@ -901,7 +1057,8 @@ class NoteEditorState extends State<NoteEditor> {
     restoreSnapshot(_history.last);
   }
 
-  late TextEditingController title, tags;
+  late SearchHighlightController title;
+  late TextEditingController tags;
   final TextEditingController _tagInput = TextEditingController();
   late final FocusNode titleFocus;
   final GlobalKey _titleKey = GlobalKey();
@@ -925,6 +1082,56 @@ class NoteEditorState extends State<NoteEditor> {
       !note.locked && !note.purged && note.deleted == null;
   double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
+  // Explicit whole-item mode supports non-contiguous rows without using
+  // EditableText's per-paragraph selection (or toggling task completion).
+  Set<String>? _pickedListItems;
+  final _itemSelectionFocus = FocusNode(debugLabel: 'list-item-selection');
+  bool get _canPickListItems => _canFind && !note.locked;
+
+  bool _isListItem(Map<String, dynamic> block) =>
+      block['type'] == 'check' || (block['type'] == 'text' && block['list'] != null);
+
+  void _startItemSelection(Map<String, dynamic> block) {
+    if (!_canPickListItems || !_isListItem(block) ||
+        !_editableVisibleBlocks().contains(block)) return;
+    if (controllers.values.any((c) => (c.value.isComposingRangeValid && !c.value.composing.isCollapsed))) return;
+    _clearBlockRange();
+    setState(() => _pickedListItems = {block['id'] as String});
+    _itemSelectionFocus.requestFocus();
+  }
+
+  void _togglePickedItem(Map<String, dynamic> block) {
+    if (!_canPickListItems || _pickedListItems == null || !_isListItem(block) ||
+        !_editableVisibleBlocks().contains(block)) return;
+    setState(() {
+      final id = block['id'] as String;
+      if (!_pickedListItems!.add(id)) _pickedListItems!.remove(id);
+    });
+    _itemSelectionFocus.requestFocus();
+  }
+
+  void _cancelItemSelection() {
+    if (_pickedListItems == null) return;
+    setState(() => _pickedListItems = null);
+    _itemSelectionFocus.unfocus();
+  }
+
+  void _deletePickedItems() {
+    if (!_canPickListItems || _pickedListItems == null) return;
+    final blocks = _editableVisibleBlocks();
+    final selected = _pickedListItems!;
+    final slices = {
+      for (final b in blocks)
+        if (_isListItem(b) && selected.contains(b['id']))
+          b['id'] as String: (start: 0, end: controller(b).text.length, wholeItem: true),
+    };
+    if (slices.isEmpty || slices.length != selected.length) {
+      _cancelItemSelection();
+      return;
+    }
+    _deleteSlices(blocks, slices);
+  }
+
   ({String id, int offset})? _rangeAnchor;
   ({String id, int offset})? _rangeExtent;
   bool _includeEmptyRangeEnd = false;
@@ -1037,7 +1244,7 @@ class NoteEditorState extends State<NoteEditor> {
       },
     );
     LinkUtils.syncNoteLinkTitles(note, lib.notes);
-    title = TextEditingController(text: note.title);
+    title = SearchHighlightController(text: note.title);
     tags = TextEditingController(text: note.tags);
     _history.add(document());
     if (widget.highlightSectionBlockId != null) {
@@ -1054,6 +1261,8 @@ class NoteEditorState extends State<NoteEditor> {
     if (!identical(oldWidget.note, note) ||
         (oldWidget.onActiveSectionChanged == null &&
             widget.onActiveSectionChanged != null)) {
+      _cancelNamedLinkTap();
+      _pickedListItems = null;
       _reportedOutlineNote = null;
       _outlineJumpId = null;
       _jumpingToSection = false;
@@ -1355,7 +1564,8 @@ class NoteEditorState extends State<NoteEditor> {
   MarkController controller(Map<String, dynamic> block) {
     final id = block['id'] as String;
     return controllers.putIfAbsent(id, () {
-      final c = MarkController(block['text'] ?? '', block['marks'] ?? []);
+      final c = MarkController(block['text'] ?? '', block['marks'] ?? [])
+        ..isUnavailableLinkTarget = _isUnavailableLinkTarget;
       c.addListener(() {
         final pending = _pendingQuoteEnter;
         if (pending?.blockId == id && pending?.value != c.value) {
@@ -1527,7 +1737,6 @@ class NoteEditorState extends State<NoteEditor> {
     final b = activeBlock;
     final c = active;
     if (b == null || c == null) return;
-    final savedBlockId = b['id'] as String;
     final savedSelection = c.selection;
 
     ParsedLink? editLink = existingLink;
@@ -1557,10 +1766,8 @@ class NoteEditorState extends State<NoteEditor> {
       initialUrl: editLink?.url,
       initialNoteId: editLink?.noteId,
       initialSectionId: editLink?.sectionBlockId,
-      initialDisplayMode: editLink != null || hasSelection
-          ? LinkDisplayMode.inline
-          : LinkDisplayMode.compact,
-      editing: editLink != null && !editLink.isAutoDetected,
+      editing: editLink != null,
+      allowRemove: editLink?.isAutoDetected != true,
     );
     if (result == null ||
         !mounted ||
@@ -1577,36 +1784,6 @@ class NoteEditorState extends State<NoteEditor> {
     final targetNoteId = _resolveLinkNoteId(result);
     if (result.isInternal && targetNoteId == null) return;
 
-    if (result.displayMode != LinkDisplayMode.inline) {
-      final linkSelection = editLink == null
-          ? savedSelection
-          : TextSelection(
-              baseOffset: editLink.start,
-              extentOffset: editLink.end,
-            );
-      final modeStr = result.displayMode == LinkDisplayMode.compact
-          ? 'compact'
-          : 'card';
-      if (targetNoteId != null) {
-        addInternalLinkBlock(
-          targetNoteId,
-          sectionBlockId: result.sectionBlockId,
-          displayMode: modeStr,
-          atBlockId: savedBlockId,
-          atSelection: linkSelection,
-        );
-      } else if (result.url != null) {
-        await addLinkPreviewCard(
-          result.url!,
-          customTitle: result.displayText,
-          displayMode: modeStr,
-          atBlockId: savedBlockId,
-          atSelection: linkSelection,
-        );
-      }
-      return;
-    }
-
     final markStyle = result.isInternal
         ? LinkUtils.encodeNoteLink(
             targetNoteId!,
@@ -1622,6 +1799,22 @@ class NoteEditorState extends State<NoteEditor> {
         ? editLink.end
         : (savedSelection.isValid ? savedSelection.end : c.text.length);
 
+    final keepMarks=editLink==null && result.displayText!=initialText
+        ? const <Map<String,dynamic>>[] : _sliceMarks(c.marks,start,end)
+            .where((m)=>!LinkUtils.isLinkStyle(m['s'] as String) &&
+                !MarkController._isParagraphStyle(m['s'] as String)).toList();
+    int remap(int offset) {
+      final oldLength=end-start;
+      if(oldLength<=0)return 0;
+      var at=offset*result.displayText.length~/oldLength;
+      if(at>0 && at<result.displayText.length) {
+        final u=result.displayText.codeUnitAt(at);
+        if(u>=0xdc00 && u<=0xdfff) at++;
+      }
+      return at;
+    }
+    _atomicEditDepth++;
+    try {
     c.selection = TextSelection(
       baseOffset: start.clamp(0, c.text.length),
       extentOffset: end.clamp(0, c.text.length),
@@ -1629,17 +1822,15 @@ class NoteEditorState extends State<NoteEditor> {
     c.insertTextWithMode(
       result.displayText,
       insertedMarks: [
-        if (result.displayText == initialText)
-          ..._sliceMarks(c.marks, start, end).where((mark) {
-            final style = mark['s'] as String;
-            return !LinkUtils.isLinkStyle(style) &&
-                !MarkController._isParagraphStyle(style);
-          }),
+        for(final m in keepMarks)
+          if(remap(m['a'] as int)<remap(m['b'] as int))
+            {...m,'a':remap(m['a'] as int),'b':remap(m['b'] as int)},
         {'a': 0, 'b': result.displayText.length, 's': markStyle},
       ],
     );
     b['text'] = c.text;
     b['marks'] = c.marks;
+    } finally { _atomicEditDepth--; }
     recordChange();
     focus(b['id'] as String).requestFocus();
   }
@@ -1875,52 +2066,6 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
-  /// Inserts a website link block in either `'compact'` or `'card'` display mode.
-  Future<void> addLinkPreviewCard(
-    String rawUrl, {
-    String? customTitle,
-    String displayMode = 'card',
-    String? atBlockId,
-    TextSelection? atSelection,
-  }) async {
-    final cleanUrl = LinkUtils.normalizeExternalUrl(rawUrl);
-    if (cleanUrl.isEmpty) return;
-    final card = <String, dynamic>{
-      'id': uid(),
-      'type': 'link',
-      'display': displayMode == 'compact' ? 'compact' : 'card',
-      'url': cleanUrl,
-      'host': LinkUtils.hostOf(cleanUrl),
-      'title': (customTitle != null &&
-              customTitle.trim().isNotEmpty &&
-              customTitle.trim() != cleanUrl)
-          ? customTitle.trim()
-          : LinkUtils.hostOf(cleanUrl),
-      'description': '',
-    };
-    _insertLinkBlockAtCursor(
-      card,
-      atBlockId: atBlockId,
-      atSelection: atSelection,
-    );
-    if (cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')) {
-      final meta = await Native.fetchLinkPreview(cleanUrl);
-      if (!mounted) return;
-      final fetchedTitle = (meta['title'] as String?)?.trim() ?? '';
-      final fetchedDesc = (meta['description'] as String?)?.trim() ?? '';
-      final fetchedHost = (meta['host'] as String?)?.trim() ?? '';
-      if (fetchedTitle.isNotEmpty &&
-          (customTitle == null ||
-              customTitle.trim().isEmpty ||
-              customTitle.trim() == cleanUrl)) {
-        card['title'] = fetchedTitle;
-      }
-      if (fetchedDesc.isNotEmpty) card['description'] = fetchedDesc;
-      if (fetchedHost.isNotEmpty) card['host'] = fetchedHost;
-      recordChange();
-    }
-  }
-
   /// Inserts an internal note/section link block in `'compact'` or `'card'` display mode.
   void addInternalLinkBlock(
     String noteId, {
@@ -2050,18 +2195,11 @@ class NoteEditorState extends State<NoteEditor> {
       final pastedFile = await pasteClipboardAttachment();
       if (pastedFile || !stillTarget()) return;
     }
-    // If clipboard holds a standalone URL, insert it as a compact link pill (without showing raw URL text).
-    final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!stillTarget()) return;
-    final raw = (clip?.text ?? '').trim();
-    if (raw.isNotEmpty &&
-        !raw.contains(RegExp(r'\s')) &&
-        RegExp(r'^https?://[^\s]+$', caseSensitive: false).hasMatch(raw)) {
-      await addLinkPreviewCard(raw, displayMode: 'compact');
-      return;
-    }
     await pasteWithMode('original', targetBlock: b);
   }
+
+  bool _isUnavailableLinkTarget(String id) =>
+      !lib.notes.any((n) => n.id == id && !n.purged && n.deleted == null);
 
   Future<void> _activateLink(Map<String, dynamic> b, ParsedLink link) async {
     if (!link.isInternal) {
@@ -2617,7 +2755,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   List<Map<String, dynamic>> _editableVisibleBlocks() {
-    final hidden = SectionTree.compute(note.blocks).hiddenIds;
+    final hidden = _globalSearch == null ? SectionTree.compute(note.blocks).hiddenIds : const <String>{};
     return [
       for (final b in note.blocks)
         if ((b['type'] == 'text' || b['type'] == 'check') &&
@@ -2802,7 +2940,8 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _selectionPointerDown(PointerDownEvent event) {
-    if (_rangePick != null ||
+    if(_namedLinkPending!=null && _namedLinkPress?.pointer!=event.pointer) _cancelNamedLinkTap();
+    if (_pickedListItems != null || _rangePick != null ||
         _dragPointer != null ||
         (event.kind != PointerDeviceKind.touch &&
             (event.kind != PointerDeviceKind.mouse ||
@@ -3002,7 +3141,12 @@ class NoteEditorState extends State<NoteEditor> {
     if (!_canFind) return;
     final blocks = _selectedBlocks();
     if (blocks.isEmpty || _rangeSlices.isEmpty) return;
-    final slices = _rangeSlices;
+    _deleteSlices(blocks, _rangeSlices);
+  }
+
+  void _deleteSlices(List<Map<String, dynamic>> blocks,
+      Map<String, ({int start, int end, bool wholeItem})> slices) {
+    if (!_canFind || slices.isEmpty) return;
     final firstId = slices.keys.first;
     final originalIndex = note.blocks.indexWhere((b) => b['id'] == firstId);
     if (originalIndex < 0) return;
@@ -3033,6 +3177,7 @@ class NoteEditorState extends State<NoteEditor> {
         );
       }
     }
+    _cancelItemSelection();
     _clearBlockRange();
     if (removed.isEmpty && replacements.isEmpty) return;
     for (final block in blocks) {
@@ -3848,6 +3993,34 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  void removeActiveHighlight() {
+    if(!_canFind)return;
+    if(_rangeAnchor!=null && _rangeSlices.isNotEmpty) {
+      _atomicEditDepth++;
+      try {
+        for(final block in _editableVisibleBlocks()) {
+          final slice=_rangeSlices[block['id']];
+          if(slice==null || slice.start==slice.end)continue;
+          final c=controller(block);
+          c.removeHighlight(range:TextSelection(baseOffset:slice.start,extentOffset:slice.end));
+          block['marks']=c.marks;
+        }
+      } finally { _atomicEditDepth--; }
+      recordChange();
+      return;
+    }
+    final c=active;
+    final id=activeId;
+    if(c==null || id==null)return;
+    final selected=c.selection.isValid?c.selection:c.lastValidSelection;
+    if(!selected.isValid || selected.isCollapsed)return;
+    c.removeHighlight(range:selected);
+    final block=activeBlock;
+    if(block!=null)block['marks']=c.marks;
+    recordChange();
+    _restoreFocusAndSelection(id,selected);
+  }
+
   void clearActiveFormatting() {
     _ensureActiveTextBlock();
     final savedId = activeId;
@@ -4049,6 +4222,86 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  Future<void> _pasteBareLink(Map<String,dynamic> block, MarkController c,
+      String url,List<Map<String,dynamic>> incoming) async {
+    final targetNote=note;
+    final start=c.selection.isValid?c.selection.start:c.text.length;
+    final end=c.selection.isValid?c.selection.end:c.text.length;
+    if(!_canFind || _hasComposition(c.value)) return;
+    final style=LinkUtils.encodeExternal(url);
+    final rich=incoming.where((m)=>!LinkUtils.isLinkStyle(m['s'] as String)).toList();
+    // Inherit formatting at the insertion point for a plain standalone URL,
+    // without accidentally inheriting another hyperlink's target.
+    if(rich.isEmpty) {
+      final current=c.marks.where((m)=>(m['a'] as int)<=start &&
+          (m['b'] as int)>=end && !LinkUtils.isLinkStyle(m['s'] as String) &&
+          !MarkController._isParagraphStyle(m['s'] as String));
+      for(final mark in current) {
+        rich.add({'a':0,'b':url.length,'s':mark['s']});
+      }
+    }
+    void insert(String label,List<Map<String,dynamic>> marks) {
+      _atomicEditDepth++;
+      try {
+        c.insertTextWithMode(label,insertedMarks:[
+          ...marks,{'a':0,'b':label.length,'s':style},
+        ]);
+        block['text']=c.text;
+        block['marks']=c.marks;
+      } finally { _atomicEditDepth--; }
+    }
+    final documentBefore=document();
+    insert(url,rich);
+    recordChange();
+    focus(block['id'] as String).requestFocus();
+    final initialValue=c.value;
+    final snapshot=document();
+    final version=_restoreVersion;
+    final historyLength=_history.length;
+    // Do not request metadata for a protected note, even while unlocked.
+    if(targetNote.locked || targetNote.deleted!=null || targetNote.purged) return;
+    String? title;
+    try {
+      title=await (widget.linkTitleLookup??resolvePublicLinkTitle)(url);
+    } catch (_) {
+      return; // the URL already exists as a valid clickable inline link
+    }
+    final label=title?.trim()??'';
+    if(label.isEmpty || label==url || !mounted || !identical(note,targetNote) ||
+        targetNote.locked || !_canFind || _restoreVersion!=version ||
+        !note.blocks.contains(block) || activeId!=block['id'] ||
+        c.value!=initialValue || _history.length!=historyLength ||
+        _history.last!=snapshot || document()!=snapshot) return;
+    final mark=LinkUtils.extractBlockLinks(block).where((l)=>l.start==start &&
+        l.end==start+url.length && l.url==url && l.displayText==url).firstOrNull;
+    if(mark==null)return;
+    final kept=_sliceMarks(c.marks,start,start+url.length)
+        .where((m)=>!LinkUtils.isLinkStyle(m['s'] as String) &&
+            !MarkController._isParagraphStyle(m['s'] as String)).toList();
+    int remap(int offset) {
+      var at=offset*label.length~/url.length;
+      if(at>0 && at<label.length) {
+        final code=label.codeUnitAt(at);
+        if(code>=0xdc00 && code<=0xdfff) at++;
+      }
+      return at;
+    }
+    c.selection=TextSelection(baseOffset:start,extentOffset:start+url.length);
+    insert(label,[
+      for(final m in kept)
+        if(remap(m['a'] as int)<remap(m['b'] as int))
+          {...m,'a':remap(m['a'] as int),'b':remap(m['b'] as int)},
+    ]);
+    // This is the completion of the same paste, not another user edit.
+    if(snapshot!=documentBefore) {
+      _history[_history.length-1]=document();
+      widget.changed();
+      if(mounted)setState((){});
+    } else {
+      recordChange();
+    }
+  }
+
   Future<void> pasteWithMode(
     String mode, {
     Map<String, dynamic>? targetBlock,
@@ -4067,6 +4320,8 @@ class NoteEditorState extends State<NoteEditor> {
         !note.blocks.contains(b) || c.value != savedValue ||
         _hasComposition(savedValue)) return;
     if (clip.text.isEmpty && (clip.html == null || clip.html!.isEmpty)) return;
+    active=c;
+    activeId=b['id'] as String;
     var text = clip.text;
     var marks = <Map<String, dynamic>>[];
     if (mode == 'original') {
@@ -4103,6 +4358,14 @@ class NoteEditorState extends State<NoteEditor> {
           marks = parsed.marks;
         }
       }
+    }
+    final raw=clip.text.trim();
+    if(mode=='original' && text.trim()==raw &&
+        RegExp(r'^https?://[^\s]+$',caseSensitive:false).hasMatch(raw) &&
+        !marks.any((m)=>LinkUtils.isLinkStyle(m['s'] as String) &&
+          m['s']!=LinkUtils.encodeExternal(raw))) {
+      await _pasteBareLink(b,c,raw,marks);
+      return;
     }
     if (mode == 'original' &&
         Theme.of(context).platform == TargetPlatform.android &&
@@ -5158,6 +5421,22 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   final _paragraphMenuKey = GlobalKey<PopupMenuButtonState<FocusTool>>();
+  final _focusToolbarKey = GlobalKey<FocusToolbarState>();
+
+  // Dismiss only the floating selection UI. Do not unfocus EditableText or
+  // collapse its selection: formatting still targets the original range.
+  void _hideEditorSelectionToolbar() {
+    if(Theme.of(context).platform!=TargetPlatform.android)return;
+    void visit(Element element) {
+      if(element is StatefulElement && element.state is EditableTextState) {
+        (element.state as EditableTextState).hideToolbar();
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+    context.visitChildElements(visit);
+  }
+
 
   Widget editingToolbar({required bool phone}) {
     // Listen only to selection changes on the active controller. Moving the
@@ -5204,6 +5483,8 @@ class NoteEditorState extends State<NoteEditor> {
         );
 
         return FocusToolbar(
+          key:_focusToolbarKey,
+          onBeforeTool:_hideEditorSelectionToolbar,
           phone: phone,
           paragraphMenuKey: _paragraphMenuKey,
           paragraphStyle: FocusTool(
@@ -5330,6 +5611,12 @@ class NoteEditorState extends State<NoteEditor> {
                     Icons.circle,
                     tint: hl.swatch,
                   ),
+                FocusTool(
+                  'remove-highlight',
+                  lib.t('Remove highlight','Убрать выделение'),
+                  Icons.format_color_reset_rounded,
+                  removeActiveHighlight,
+                ),
               ],
             ),
             mark(
@@ -5958,7 +6245,7 @@ class NoteEditorState extends State<NoteEditor> {
                     contextMenuBuilder: (_, editable) =>
                         AdaptiveTextSelectionToolbar.buttonItems(
                           anchors: editable.contextMenuAnchors,
-                          buttonItems: editable.contextMenuButtonItems.map((item) {
+                          buttonItems: documentSelectionItems(context,editable.contextMenuButtonItems).map((item) {
                             final action = switch (item.type) {
                               ContextMenuButtonType.copy => () => copy(),
                               ContextMenuButtonType.cut => () => copy(cut: true),
@@ -6103,7 +6390,7 @@ class NoteEditorState extends State<NoteEditor> {
     bind('fmtLink', insertOrEditLink);
     bind('fmtTable', () => add('table'));
     bind('fmtClear', clearActiveFormatting);
-    bind('fmtPanel', () => _paragraphMenuKey.currentState?.showButtonMenu());
+    bind('fmtPanel', () => _focusToolbarKey.currentState?.showParagraphMenu());
     return map;
   }
 
@@ -6121,6 +6408,7 @@ class NoteEditorState extends State<NoteEditor> {
           ]
         : const [];
     _scheduleOutlineUpdate();
+    title.searchQuery = _globalSearch;
     final hits = _findHits;
     _renderFindHits = {};
     for (final hit in hits) {
@@ -6129,7 +6417,7 @@ class NoteEditorState extends State<NoteEditor> {
     final findIndex = hits.isEmpty ? 0 : _findIndex.clamp(0, hits.length - 1);
     final findHit = hits.isEmpty ? null : hits[findIndex];
     // Searching can reveal a hidden match without changing stored fold state.
-    final hiddenIds = hits.isEmpty ? sections.hiddenIds : const <String>{};
+    final hiddenIds = hits.isEmpty && _globalSearch == null ? sections.hiddenIds : const <String>{};
     final editor = CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
       child: LayoutBuilder(
@@ -6140,7 +6428,43 @@ class NoteEditorState extends State<NoteEditor> {
           final panelHeight = (size.maxHeight * .56).clamp(0.0, 340.0);
           return Column(
             children: [
-              if (!phone) editingToolbar(phone: false),
+              if (_pickedListItems != null)
+                Focus(
+                  focusNode: _itemSelectionFocus,
+                  onKeyEvent: (_, event) {
+                    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                    if (event.logicalKey == LogicalKeyboardKey.escape) {
+                      _cancelItemSelection();
+                    } else if (event.logicalKey == LogicalKeyboardKey.delete ||
+                        event.logicalKey == LogicalKeyboardKey.backspace) {
+                      _deletePickedItems();
+                    } else {
+                      return KeyEventResult.ignored;
+                    }
+                    return KeyEventResult.handled;
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(children: [
+                      Expanded(child: Text(lib.t(
+                        'Selected: ${_pickedListItems!.length}',
+                        'Выбрано: ${_pickedListItems!.length}',
+                      ), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      IconButton(
+                        key: const ValueKey('delete-selected-list-items'),
+                        tooltip: lib.t('Delete selected items', 'Удалить выбранные пункты'),
+                        onPressed: _pickedListItems!.isEmpty ? null : _deletePickedItems,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                      IconButton(
+                        tooltip: lib.t('Clear selection', 'Снять выделение'),
+                        onPressed: _cancelItemSelection,
+                        icon: const Icon(AppIcons.close),
+                      ),
+                    ]),
+                  ),
+                )
+              else if (!phone) editingToolbar(phone: false),
               if (_findOpen && _canFind)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: panelHeight),
@@ -6265,6 +6589,8 @@ class NoteEditorState extends State<NoteEditor> {
                                   child: TextField(
                                     key: _titleKey,
                                     controller: title,
+                                    contextMenuBuilder: documentSelectionToolbar,
+                                    readOnly: _pickedListItems != null,
                                     focusNode: titleFocus,
                                     inputFormatters: const [TitleCapitalizationFormatter()],
                                     textCapitalization: TextCapitalization.sentences,
@@ -6438,45 +6764,55 @@ class NoteEditorState extends State<NoteEditor> {
                   },
                 ),
               ),
-              if (_rangePick != null ||
-                  (_rangeAnchor != null &&
-                      Theme.of(context).platform == TargetPlatform.android))
+              if (_rangePick != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(
-                    children: [
-                      if (_rangePick != null)
-                        Expanded(
-                          child: Text(
-                            lib.t(
-                              'Scroll and tap the end of the selection.',
-                              'Прокрутите и коснитесь конца выделения.',
-                            ),
-                          ),
-                        )
-                      else ...[
-                        const Spacer(),
+                  child: Row(children: [
+                    Expanded(child: Text(lib.t(
+                      'Scroll and tap the end of the selection.',
+                      'Прокрутите и коснитесь конца выделения.',
+                    ))),
+                    IconButton(
+                      tooltip: lib.t('Clear selection', 'Снять выделение'),
+                      onPressed: _clearBlockRange,
+                      icon: const Icon(AppIcons.close),
+                    ),
+                  ]),
+                )
+              else if (_rangeAnchor != null &&
+                  Theme.of(context).platform == TargetPlatform.android)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.end,
+                      children: [
                         TextButton.icon(
                           onPressed: _copyBlockRange,
                           icon: const Icon(AppIcons.copy, size: 18),
-                          label: Text(
-                            lib.t('Copy selection', 'Скопировать выделенное'),
-                          ),
+                          label: Text(lib.t('Copy selection', 'Скопировать выделенное')),
                         ),
                         TextButton(
                           onPressed: _cutBlockRange,
                           child: Text(lib.t('Cut', 'Вырезать')),
                         ),
+                        IconButton(
+                          tooltip: lib.t('Delete selection', 'Удалить выделенное'),
+                          onPressed: _deleteBlockRange,
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                        IconButton(
+                          tooltip: lib.t('Clear selection', 'Снять выделение'),
+                          onPressed: _clearBlockRange,
+                          icon: const Icon(AppIcons.close),
+                        ),
                       ],
-                      IconButton(
-                        tooltip: lib.t('Clear selection', 'Снять выделение'),
-                        onPressed: _clearBlockRange,
-                        icon: const Icon(AppIcons.close),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              if (phone)
+              if (phone && _pickedListItems == null)
                 SafeArea(top: false, child: editingToolbar(phone: true)),
             ],
           );
@@ -6641,6 +6977,7 @@ class NoteEditorState extends State<NoteEditor> {
         ),
       );
     }
+    _cancelItemSelection();
     _clearBlockRange();
     _history.add(snapshot);
     if (_history.length > 150) _history.removeAt(0);
@@ -6782,6 +7119,7 @@ class NoteEditorState extends State<NoteEditor> {
                 TagPill(
                   key: ValueKey('editor-tag-$tag'),
                   tag: tag,
+                  searchQuery: _globalSearch,
                   onRemove: () => _removeTag(tag),
                   onSecondaryTapDown: (d) =>
                       _showEditorTagMenu(tag, d.globalPosition),
@@ -6898,6 +7236,7 @@ class NoteEditorState extends State<NoteEditor> {
       case 'text':
       case 'check':
         final c = controller(b);
+        c.searchQuery = _globalSearch;
         final blockIndex = note.blocks.indexOf(b);
         final backlink = _backlinkHighlight;
         final highlightedLink = backlink != null && _outlineAvailable &&
@@ -6914,7 +7253,8 @@ class NoteEditorState extends State<NoteEditor> {
         final isQuote = b['quote'] == true;
         final isRtl = b['dir'] == 'rtl';
         final isListOrCheck = b['type'] == 'check' || b['list'] != null;
-        final range = _rangeSlices[b['id']];
+        final picked = _pickedListItems?.contains(b['id']) == true;
+        final range = picked ? (start: 0, end: c.text.length, wholeItem: true) : _rangeSlices[b['id']];
         final selectionTheme = TextSelectionTheme.of(context);
         final highlightColor = selectionTheme.selectionColor ??
             cs.primary.withValues(alpha: cs.brightness == Brightness.dark ? .38 : .32);
@@ -6935,20 +7275,12 @@ class NoteEditorState extends State<NoteEditor> {
               return isQuote ? _formatQuoteInput(b, c, old, next) : next;
             }),
           ],
-          readOnly: _rangeAnchor != null,
+          readOnly: _rangeAnchor != null || _pickedListItems != null,
           onTap: () {
             _preferredCaretX = -1;
             if (_rangePick != null && c.selection.isValid) {
               _pickBlockRangeEnd(b['id'] as String, c.selection.extentOffset);
               return;
-            }
-            if (HardwareKeyboard.instance.isControlPressed &&
-                c.selection.isValid) {
-              final pos = c.selection.baseOffset;
-              final hit = LinkUtils.extractBlockLinks(b)
-                  .where((l) => pos >= l.start && pos <= l.end)
-                  .firstOrNull;
-              if (hit != null) _activateLink(b, hit);
             }
           },
           onChanged: (v) {
@@ -6979,6 +7311,7 @@ class NoteEditorState extends State<NoteEditor> {
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
           contextMenuBuilder: (ctx, editableTextState) {
+            if(_namedLinkOpening) return const SizedBox.shrink();
             // A linked paragraph may rebuild its toolbar during selection.
             // Keep the mouse anchor until the next input, not just first build.
             final pointer = _spellMenuPointer;
@@ -7004,7 +7337,7 @@ class NoteEditorState extends State<NoteEditor> {
                  ],
                );
             }
-            final items = editableTextState.contextMenuButtonItems.map((item) {
+            final items = documentSelectionItems(ctx,editableTextState.contextMenuButtonItems).map((item) {
               if (item.type == ContextMenuButtonType.paste) {
                 return ContextMenuButtonItem(
                   type: item.type,
@@ -7040,7 +7373,16 @@ class NoteEditorState extends State<NoteEditor> {
              final copyIndex = items.indexWhere(
                (item) => item.type == ContextMenuButtonType.copy,
              );
-             if (isListOrCheck) {
+             if (isListOrCheck && _canPickListItems) {
+               items.insert(copyIndex + 1, ContextMenuButtonItem(
+                 label: lib.t('Select items…', 'Выбрать пункты…'),
+                 onPressed: () {
+                   editableTextState.hideToolbar();
+                   _startItemSelection(b);
+                 },
+               ));
+             }
+             if (isListOrCheck && Theme.of(ctx).platform != TargetPlatform.android) {
                items.insert(
                  copyIndex + 1,
                  ContextMenuButtonItem(
@@ -7063,19 +7405,7 @@ class NoteEditorState extends State<NoteEditor> {
                   },
                 ),
               );
-              if (Theme.of(ctx).platform == TargetPlatform.android) {
-                items.add(ContextMenuButtonItem(
-                  label: lib.t('Select through…', 'Выделить до…'),
-                  onPressed: () {
-                    final selection = c.selection;
-                    editableTextState.hideToolbar();
-                    setState(() {
-                      _rangePick = (id: b['id'] as String, selection: selection);
-                    });
-                    FocusManager.instance.primaryFocus?.unfocus();
-                  },
-                ));
-              }
+
             }
             if (Theme.of(ctx).platform == TargetPlatform.windows &&
                 _canFind && !note.locked && pointer?.id == b['id'] &&
@@ -7152,12 +7482,19 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
 
-        if (Theme.of(context).platform == TargetPlatform.windows) {
+        if (Theme.of(context).platform == TargetPlatform.windows ||
+            Theme.of(context).platform == TargetPlatform.android) {
           field = Listener(
             onPointerDown: (event) {
-              _spellMenuPointer = event.buttons == kSecondaryButton
-                  ? (id: b['id'] as String, position: event.position) : null;
+              if(Theme.of(context).platform==TargetPlatform.windows) {
+                _spellMenuPointer = event.buttons == kSecondaryButton
+                    ? (id: b['id'] as String, position: event.position) : null;
+              }
+              _namedLinkDown(b,c,event);
             },
+            onPointerMove: _namedLinkMove,
+            onPointerUp: (event)=>_namedLinkUp(b,c,event),
+            onPointerCancel: (_)=>_cancelNamedLinkTap(),
             child: field,
           );
         }
@@ -7285,18 +7622,6 @@ class NoteEditorState extends State<NoteEditor> {
           );
         }
 
-        final blockLinks = LinkUtils.extractBlockLinks(b);
-        final visibleLinks = blockLinks.where((l) {
-          if (l.isInternal && l.noteId != null) {
-            final t = lib.notes.where((n) => n.id == l.noteId).firstOrNull;
-            if (t == null || t.purged || t.deleted != null) return true;
-          }
-          if (activeId == b['id'] && c.selection.isValid) {
-            final pos = c.selection.baseOffset;
-            return pos >= l.start && pos <= l.end;
-          }
-          return false;
-        }).toList();
         final blockKey = _blockKeys.putIfAbsent(
           b['id'] as String,
           () => GlobalKey(),
@@ -7307,22 +7632,33 @@ class NoteEditorState extends State<NoteEditor> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               contentRow,
-              if (visibleLinks.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, bottom: 2),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final link in visibleLinks)
-                        _buildLinkChip(b, link, cs),
-                    ],
-                  ),
-                ),
             ],
           ),
         );
 
+        if (_pickedListItems != null) {
+          if (!isListOrCheck) return AbsorbPointer(child: blockSurface);
+          return Semantics(
+            button: true, selected: picked,
+            child: GestureDetector(
+              key: ValueKey('pick-list-item-${b['id']}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _togglePickedItem(b),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: picked ? highlightColor.withValues(alpha: .13) : null,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Row(children: [
+                  Padding(padding: const EdgeInsets.only(right: 6),
+                    child: Icon(picked ? AppIcons.checkCircle : AppIcons.uncheckedCircle,
+                        size: 20, color: picked ? cs.primary : cs.onSurfaceVariant)),
+                  Expanded(child: AbsorbPointer(child: blockSurface)),
+                ]),
+              ),
+            ),
+          );
+        }
         return DragTarget<_TextSnippetDrag>(
           onWillAcceptWithDetails: (d) => d.data.sourceBlockId != b['id'],
           onAcceptWithDetails: (d) {
@@ -7379,7 +7715,13 @@ class NoteEditorState extends State<NoteEditor> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: cs.primary, width: 2),
             ) : null,
-            child: _buildLinkPreviewCard(b, cs),
+            child: _globalSearch?.ranges((b['url'] ?? '').toString()).isNotEmpty != true
+                ? _buildLinkPreviewCard(b, cs)
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    _buildLinkPreviewCard(b, cs),
+                    searchHighlightedText(context, (b['url'] ?? '').toString(), _globalSearch,
+                        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  ]),
           ),
         );
       case 'table':
@@ -7387,6 +7729,7 @@ class NoteEditorState extends State<NoteEditor> {
         final hits = _renderFindHits[index] ?? const <NoteFindHit>[];
         return TableBlockWidget(
           key: _findTableKeys.putIfAbsent(b['id'] as String, () => GlobalKey<TableBlockWidgetState>()),
+          globalSearch: _globalSearch,
           findCells: {
             for (final m in hits)
               if (m.block == index && m.row != null) (m.row!, m.col!),
@@ -7462,7 +7805,7 @@ class NoteEditorState extends State<NoteEditor> {
 
           final fullWidthImage =
               Platform.isAndroid || MediaQuery.sizeOf(context).width < 600;
-          return Align(
+          final preview = Align(
             alignment: Alignment.centerLeft,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(14),
@@ -7605,6 +7948,12 @@ class NoteEditorState extends State<NoteEditor> {
               ),
             ),
           );
+          if (_globalSearch?.ranges(name).isNotEmpty != true) return preview;
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            searchHighlightedText(context, name, _globalSearch,
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            preview,
+          ]);
         }
         if (!note.locked &&
             !note.purged &&
@@ -7613,6 +7962,7 @@ class NoteEditorState extends State<NoteEditor> {
           return PdfAttachmentPreview(
             key: ValueKey((note.id, b['id'], cacheHint)),
             name: name,
+            globalSearch: _globalSearch,
             translate: lib.t,
             loadData: () async {
               if (rawData.isNotEmpty) return rawData;
@@ -7636,7 +7986,7 @@ class NoteEditorState extends State<NoteEditor> {
                   : Icons.insert_drive_file_outlined,
               color: cs.primary,
             ),
-            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: searchHighlightedText(context, name, _globalSearch, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(
               '${(bytes.length / 1024).toStringAsFixed(0)} KB · ${lib.t('Click to open', 'Нажмите, чтобы открыть')}',
               style: const TextStyle(fontSize: 11),
@@ -7656,436 +8006,80 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
-  Widget _buildLinkChip(
-    Map<String, dynamic> b,
-    ParsedLink link,
-    ColorScheme cs,
-  ) {
-    final targetNote = link.isInternal && link.noteId != null
-        ? lib.notes.where((n) => n.id == link.noteId).firstOrNull
-        : null;
-    final broken = link.isInternal &&
-        (targetNote == null || targetNote.purged || targetNote.deleted != null);
-    final label = link.isInternal
-        ? (broken
-              ? '${link.displayText} (${lib.t('deleted', 'удалена')})'
-              : link.displayText)
-        : (link.displayText.length > 36
-              ? '${link.displayText.substring(0, 34)}…'
-              : link.displayText);
-
-    return Container(
-      key: ValueKey(
-        'link-chip-${b['id']}-${link.start}-${link.isInternal ? link.noteId : link.url}',
-      ),
-      padding: const EdgeInsets.fromLTRB(8, 3, 4, 3),
-      decoration: BoxDecoration(
-        color: broken
-            ? cs.errorContainer.withValues(alpha: .35)
-            : cs.primary.withValues(alpha: .1),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: broken
-              ? cs.error.withValues(alpha: .5)
-              : cs.primary.withValues(alpha: .35),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () => _activateLink(b, link),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    broken
-                        ? Icons.link_off
-                        : link.isInternal
-                        ? Icons.description_outlined
-                        : Icons.open_in_new,
-                    size: 13.5,
-                    color: broken ? cs.error : cs.primary,
-                  ),
-                  const SizedBox(width: 5),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: broken ? cs.error : cs.primary,
-                        decoration: broken ? TextDecoration.lineThrough : null,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (!link.isInternal &&
-              link.url != null &&
-              (link.url!.startsWith('http://') ||
-                  link.url!.startsWith('https://')))
-            Tooltip(
-              message: lib.t('Insert preview card', 'Карточка предпросмотра'),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => addLinkPreviewCard(link.url!),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: Icon(
-                    Icons.web_outlined,
-                    size: 13.5,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ),
-          if (!link.isAutoDetected)
-            Tooltip(
-              message: lib.t('Edit link', 'Редактировать ссылку'),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => insertOrEditLink(targetBlock: b, existingLink: link),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: Icon(
-                    Icons.edit_outlined,
-                    size: 13,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLinkPreviewCard(Map<String, dynamic> b, ColorScheme cs) {
-    final isInternal = b['noteId'] is String && (b['noteId'] as String).isNotEmpty;
-    final noteId = b['noteId'] as String?;
-    final sectionId = b['sectionBlockId'] as String?;
-    final url = (b['url'] as String?) ?? '';
-    final isCompact = b['display'] == 'compact';
-
-    final targetNote = isInternal
-        ? lib.notes.where((n) => n.id == noteId).firstOrNull
-        : null;
-    final broken = isInternal &&
-        (targetNote == null || targetNote.purged || targetNote.deleted != null);
-
-    final host = isInternal
-        ? (broken
-              ? lib.t('Deleted note', 'Заметка удалена')
-              : lib.t('Note link', 'Ссылка на заметку'))
-        : ((b['host'] as String?) ?? LinkUtils.hostOf(url));
-    final cardTitle = isInternal && b['autoTitle'] == true && !broken
-        ? (LinkUtils.resolveTargetLabel(
-                lib.notes,
-                noteId!,
-                sectionBlockId: sectionId,
-              ) ??
-              (b['title'] as String? ?? host))
-        : ((b['title'] as String?)?.trim().isNotEmpty == true
-              ? b['title'] as String
-              : host);
-    final desc = (b['description'] as String?)?.trim() ?? '';
-
-    Future<void> openBlockLink() async {
-      if (isInternal) {
-        await _activateLink(
-          b,
-          ParsedLink(
-            start: 0,
-            end: cardTitle.length,
-            displayText: cardTitle,
-            isInternal: true,
-            noteId: noteId,
-            sectionBlockId: sectionId,
-          ),
-        );
-      } else {
-        try {
-          await Native.openUrl(url);
-        } catch (e) {
-          error(e);
-        }
-      }
-    }
-
-    Future<void> editBlockLink() async {
-      final res = await showLinkDialog(
-        context: context,
-        lib: lib,
-        currentNoteId: note.id,
-        initialText: cardTitle,
-        initialUrl: isInternal ? null : url,
-        initialNoteId: noteId,
-        initialSectionId: sectionId,
-        initialDisplayMode:
-            isCompact ? LinkDisplayMode.compact : LinkDisplayMode.card,
-        editing: true,
-      );
-      if (res == null || !mounted || !note.blocks.contains(b)) return;
-      if (res.removed) {
-        setState(() => note.blocks.remove(b));
+  Widget _buildLinkPreviewCard(Map<String,dynamic> block,ColorScheme cs) {
+    final targetId=block['noteId'] as String?;
+    final sectionId=block['sectionBlockId'] as String?;
+    final url=(block['url']??'').toString();
+    final storedLabel=(block['title']??'').toString();
+    final fallback=storedLabel.trim().isNotEmpty?storedLabel:
+        (url.isNotEmpty?url:lib.t('Note','Заметка'));
+    final label=targetId!=null && block['autoTitle']==true
+        ? LinkUtils.resolveTargetLabel(lib.notes,targetId,sectionBlockId:sectionId)??fallback
+        : fallback;
+    final link=ParsedLink(start:0,end:label.length,displayText:label,
+      isInternal:targetId!=null,noteId:targetId,sectionBlockId:sectionId,
+      url:targetId==null?url:null);
+    Future<void> edit() async {
+      if(note.locked || !_canFind)return;
+      final result=await showLinkDialog(context:context,lib:lib,currentNoteId:note.id,
+        initialText:label,initialUrl:link.url,initialNoteId:targetId,
+        initialSectionId:sectionId,editing:true);
+      if(result==null || !mounted || !_canFind || !note.blocks.contains(block))return;
+      if(result.removed) {
+        setState(()=>note.blocks.remove(block));
         recordChange();
         return;
       }
-      final targetNoteId = _resolveLinkNoteId(res);
-      if (res.isInternal && targetNoteId == null) return;
-      if (res.displayMode == LinkDisplayMode.inline) {
-        final idx = note.blocks.indexOf(b);
-        if (idx >= 0) {
-          final markStyle = res.isInternal
-              ? LinkUtils.encodeNoteLink(
-                  targetNoteId!,
-                  sectionBlockId: res.sectionBlockId,
-                  autoTitle: true,
-                )
-              : LinkUtils.encodeExternal(res.url!);
-          setState(() {
-            note.blocks[idx] = {
-              'id': uid(),
-              'type': 'text',
-              'text': res.displayText,
-              'marks': [
-                {'a': 0, 'b': res.displayText.length, 's': markStyle},
-              ],
-            };
-          });
-          recordChange();
-        }
-        return;
-      }
-      b['display'] =
-          res.displayMode == LinkDisplayMode.compact ? 'compact' : 'card';
-      if (targetNoteId != null) {
-        b.remove('url');
-        b['noteId'] = targetNoteId;
-        b['sectionBlockId'] = res.sectionBlockId;
-        b['autoTitle'] = true;
-        b['title'] = res.displayText;
-        b['host'] = lib.t('Note link', 'Ссылка на заметку');
-      } else if (res.url != null) {
-        b.remove('noteId');
-        b.remove('sectionBlockId');
-        b.remove('autoTitle');
-        b['url'] = res.url!;
-        b['host'] = LinkUtils.hostOf(res.url!);
-        b['title'] = res.displayText;
-      }
+      final target=_resolveLinkNoteId(result);
+      if(result.isInternal && target==null)return;
+      final style=result.isInternal
+          ? LinkUtils.encodeNoteLink(target!,sectionBlockId:result.sectionBlockId,autoTitle:true)
+          : LinkUtils.encodeExternal(result.url!);
+      final index=note.blocks.indexOf(block);
+      // A user-confirmed edit converts this single old card to one inline
+      // block, retaining its original block identity.
+      setState(()=>note.blocks[index]={
+        'id':block['id'],'type':'text','text':result.displayText,
+        'marks':[{'a':0,'b':result.displayText.length,'s':style}],
+        if((block['description']??'').toString().trim().isNotEmpty)
+          'description':block['description'],
+      });
       recordChange();
     }
-
-    if (isCompact) {
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: Container(
-          key: ValueKey('link-compact-${b['id']}'),
-          margin: const EdgeInsets.symmetric(vertical: 2),
-          decoration: BoxDecoration(
-            color: broken
-                ? cs.errorContainer.withValues(alpha: .35)
-                : cs.primary.withValues(alpha: .11),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: broken
-                  ? cs.error.withValues(alpha: .5)
-                  : cs.primary.withValues(alpha: .35),
-            ),
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: openBlockLink,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    broken
-                        ? Icons.link_off
-                        : isInternal
-                        ? Icons.description_outlined
-                        : Icons.public,
-                    size: 15,
-                    color: broken ? cs.error : cs.primary,
-                  ),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: Text(
-                      cardTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: broken ? cs.error : cs.primary,
-                        decoration: broken ? TextDecoration.lineThrough : null,
-                      ),
-                    ),
-                  ),
-                  if (host.isNotEmpty && host != cardTitle) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      '· $host',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 6),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () {
-                      setState(() => b['display'] = 'card');
-                      recordChange();
-                    },
-                    child: Tooltip(
-                      message: lib.t('Expand to card', 'Развернуть в карточку'),
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(
-                          Icons.web_outlined,
-                          size: 14,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: editBlockLink,
-                    child: Tooltip(
-                      message: lib.t('Edit link', 'Редактировать ссылку'),
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(
-                          Icons.edit_outlined,
-                          size: 14,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      key: ValueKey('link-card-${b['id']}'),
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: broken
-              ? cs.error.withValues(alpha: .5)
-              : cs.outlineVariant.withValues(alpha: .7),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: openBlockLink,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 11, 10, 11),
-          child: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: (broken ? cs.error : cs.primary).withValues(alpha: .14),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  broken
-                      ? Icons.link_off
-                      : isInternal
-                      ? Icons.description_outlined
-                      : Icons.public,
-                  size: 22,
-                  color: broken ? cs.error : cs.primary,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      cardTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                        decoration: broken ? TextDecoration.lineThrough : null,
-                      ),
-                    ),
-                    if (desc.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          desc,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 3),
-                    Text(
-                      host,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: broken ? cs.error : cs.primary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: lib.t('Compact view', 'Компактный вид'),
-                visualDensity: VisualDensity.compact,
-                onPressed: () {
-                  setState(() => b['display'] = 'compact');
-                  recordChange();
-                },
-                icon: const Icon(Icons.label_outline, size: 17),
-              ),
-              IconButton(
-                tooltip: lib.t('Edit link', 'Изменить адрес'),
-                visualDensity: VisualDensity.compact,
-                onPressed: editBlockLink,
-                icon: const Icon(Icons.edit_outlined, size: 17),
-              ),
-              const Icon(Icons.open_in_new, size: 17),
-            ],
-          ),
-        ),
+    final platform=Theme.of(context).platform;
+    final mobile=platform==TargetPlatform.android;
+    return Align(
+      alignment:AlignmentDirectional.centerStart,
+      child:InkWell(
+        key:ValueKey('legacy-inline-link-${block['id']}'),
+        onTap:() {
+          if(note.locked || !_canFind)return;
+          if(platform==TargetPlatform.windows && HardwareKeyboard.instance.isControlPressed ||
+              (!mobile && platform!=TargetPlatform.windows)) {
+            unawaited(_activateLink(block,link));
+          } else {
+            unawaited(edit());
+          }
+        },
+        onDoubleTap:mobile?() {
+          if(!note.locked && _canFind) unawaited(_activateLink(block,link));
+        }:null,
+        child:Padding(padding:const EdgeInsets.symmetric(vertical:3),
+          child:searchHighlightedText(context,label, label==block['title']?_globalSearch:null,
+            style:TextStyle(
+              color:targetId!=null && _isUnavailableLinkTarget(targetId)
+                  ? cs.error : cs.primary,
+              decoration:targetId!=null && _isUnavailableLinkTarget(targetId)
+                  ? TextDecoration.combine([TextDecoration.underline,TextDecoration.lineThrough])
+                  : TextDecoration.underline))),
       ),
     );
   }
 
   @override
   void dispose() {
+    _cancelNamedLinkTap();
+    _itemSelectionFocus.dispose();
     _spellTimer?.cancel();
     _scrollController.dispose();
     title.dispose();
