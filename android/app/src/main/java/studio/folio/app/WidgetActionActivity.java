@@ -16,11 +16,9 @@ import java.util.UUID;
  */
 public class WidgetActionActivity extends Activity {
   static final String ACTION="studio.folio.app.WIDGET_EVENT";
-  private static String token;
-  private static JSONObject pending;
+  private static final java.util.LinkedHashMap<String,JSONObject> pending=new java.util.LinkedHashMap<>();
   static JSONObject consume(String supplied) {
-    if(supplied==null||!supplied.equals(token)) return null;
-    JSONObject event=pending; token=null; pending=null; return event;
+    return supplied==null?null:pending.remove(supplied);
   }
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
@@ -49,7 +47,9 @@ public class WidgetActionActivity extends Activity {
           } else if(!"open".equals(action)) {finish();return;}
         }
       }
-      token=UUID.randomUUID().toString(); pending=event;
+      String token=UUID.randomUUID().toString();
+      if(pending.size()>=16) pending.remove(pending.keySet().iterator().next());
+      pending.put(token,event);
       Intent i=new Intent(this,MainActivity.class).setAction(ACTION)
           .putExtra("capability",token)
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);

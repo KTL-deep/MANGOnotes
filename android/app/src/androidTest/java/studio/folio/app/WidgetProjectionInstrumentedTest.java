@@ -33,6 +33,10 @@ public final class WidgetProjectionInstrumentedTest {
     assertNull(WidgetNotes.project(fixture().put("deleted",1)));
     assertNull(WidgetNotes.project(fixture().put("cipher","opaque")));
     assertEquals("😀…",WidgetNotes.bounded("😀😀",1));
+    JSONObject metadata=WidgetNotes.accessFields(fixture().put("locked",true).toString());
+    assertFalse(metadata.has("title"));
+    assertFalse(metadata.has("blocks"));
+    assertFalse(WidgetNotes.eligible(metadata));
   }
   @Test public void layoutsInflateWithNoCachedText() {
     Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();

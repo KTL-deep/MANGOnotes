@@ -3,6 +3,9 @@ package studio.folio.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.util.JsonReader;
+import android.util.JsonToken;
+import java.io.StringReader;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,12 +52,39 @@ final class WidgetNotes implements AutoCloseable {
         && j.isNull("deleted") && j.optString("cipher", "").isEmpty()
         && !j.optString("id", "").isEmpty() && !"deleted".equals(j.optString("folder"));
   }
+  /** Read only access-control fields first. Skip (do not parse into a
+   * tree or retain) all title/body/tag/attachment data until permitted. */
+  static JSONObject accessFields(String raw) throws Exception {
+    JSONObject meta=new JSONObject();
+    try(JsonReader r=new JsonReader(new StringReader(raw))) {
+      r.beginObject();
+      while(r.hasNext()) {
+        String key=r.nextName();
+        if(java.util.Arrays.asList("id","folder","cipher").contains(key)) {
+          if(r.peek()==JsonToken.STRING) {
+            String value=r.nextString();
+            // The cipher itself is not needed, only whether it exists.
+            meta.put(key,"cipher".equals(key)&&!value.isEmpty()?"present":value);
+          } else if(r.peek()==JsonToken.NULL) { r.nextNull(); }
+          else { throw new IllegalArgumentException("Invalid note metadata"); }
+        } else if("locked".equals(key)||"purged".equals(key)) {
+          if(r.peek()!=JsonToken.BOOLEAN) throw new IllegalArgumentException("Invalid note metadata");
+          meta.put(key,r.nextBoolean());
+        } else if("deleted".equals(key)) {
+          if(r.peek()==JsonToken.NULL) r.nextNull();
+          else { r.skipValue(); meta.put(key,true); }
+        } else r.skipValue();
+      }
+      r.endObject();
+    }
+    return meta;
+  }
   static Note project(JSONObject j) {
     if (!eligible(j)) return null;
     String title=bounded(j.optString("title",""), 120);
     StringBuilder preview=new StringBuilder();
     List<Item> items=new ArrayList<>();
-    HashSet<String> ids=new HashSet<>();
+    HashSet<String> ids=new HashSet<>(), duplicates=new HashSet<>();
     JSONArray blocks=j.optJSONArray("blocks");
     if (blocks != null) {
       for (int i=0;i<blocks.length();i++) {
@@ -63,12 +93,15 @@ final class WidgetNotes implements AutoCloseable {
         String type=b.optString("type"), id=b.optString("id");
         if (!"text".equals(type) && !"check".equals(type)) continue;
         String text=bounded(b.optString("text",""),160);
-        if ("check".equals(type) && !id.isEmpty() && ids.add(id))
-          items.add(new Item(id,text,b.optBoolean("done")));
+        if ("check".equals(type) && !id.isEmpty()) {
+          if(ids.add(id)) items.add(new Item(id,text,b.optBoolean("done")));
+          else duplicates.add(id);
+        }
         if (title.isEmpty() && !text.isEmpty()) title=bounded(text,120);
         else if (preview.length()<240 && !text.isEmpty()) preview.append(text).append(' ');
       }
     }
+    items.removeIf(item->duplicates.contains(item.id));
     return new Note(j.optString("id"),title,bounded(preview.toString(),240),
         j.optLong("updated"),items);
   }
@@ -86,8 +119,8 @@ final class WidgetNotes implements AutoCloseable {
     if (db==null || id==null || id.isEmpty()) return null;
     try (Cursor c=db.rawQuery("SELECT payload FROM records WHERE kind='note' AND id=?",new String[]{id})) {
       if (c.moveToFirst()) {
-        JSONObject j=new JSONObject(c.getString(0));
-        if (accessible(j)) return project(j);
+        String raw=c.getString(0);
+        if (accessible(accessFields(raw))) return project(new JSONObject(raw));
       }
     } catch (Exception ignored) {}
     return null;
@@ -97,9 +130,9 @@ final class WidgetNotes implements AutoCloseable {
     if (db==null) return notes;
     try (Cursor c=db.rawQuery("SELECT payload FROM records WHERE kind='note'", null)) {
       while(c.moveToNext()) {
-        JSONObject j=new JSONObject(c.getString(0));
-        if (!accessible(j)) continue;
-        Note n=project(j);
+        String raw=c.getString(0);
+        if (!accessible(accessFields(raw))) continue;
+        Note n=project(new JSONObject(raw));
         if (n!=null && (!checklist || !n.items.isEmpty()))
           notes.add(new Note(n.id,n.title,"",n.updated,java.util.Collections.emptyList()));
       }

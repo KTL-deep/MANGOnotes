@@ -1064,9 +1064,11 @@ class Library extends ChangeNotifier {
 
   /// A widget never writes the database itself. Resolve the current live
   /// object and compare the checkbox state from the rendered revision.
+  final Set<String> _widgetInvalidating = {};
+
   Note? widgetNote(String id) {
     final note = notes.where((n) => n.id == id).firstOrNull;
-    if (note == null || !_isLinkable(note) || note.cipher.isNotEmpty)
+    if (_widgetInvalidating.contains(id) || note == null || !_isLinkable(note) || note.cipher.isNotEmpty)
       return null;
     final folder = note.folder;
     if (!SystemFolders.writableSystemFolders.contains(folder) &&
@@ -1085,7 +1087,7 @@ class Library extends ChangeNotifier {
     void Function(Map<String, dynamic> block, bool value)? editorToggle,
   }) {
     final note = widgetNote(noteId);
-    if (note == null || blockId.isEmpty || saveFailed) return false;
+    if (note == null || blockId.isEmpty || saveFailed || _applyingRemoteMerge) return false;
     final blocks = note.blocks;
     final matches = blocks.where((b) => b['id'] == blockId).toList();
     if (matches.length != 1) return false;
@@ -1735,6 +1737,7 @@ class Library extends ChangeNotifier {
     }
     await _enqueue(() async {
       if (n.locked || n.purged) return;
+      _widgetInvalidating.add(n.id);
       await Native.hideWidgetNote(n.id);
       await _hydrateAttachments(n, requireBytes: true);
       final stamp = DateTime.now().millisecondsSinceEpoch;
@@ -1759,6 +1762,7 @@ class Library extends ChangeNotifier {
       await db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
       await db.execute('VACUUM');
       await Native.notifyChanged(noteId: n.id);
+      _widgetInvalidating.remove(n.id);
     });
   }
 
@@ -1772,6 +1776,7 @@ class Library extends ChangeNotifier {
     if (!unlocked.contains(n.id)) await unlock(n);
     n.locked = false;
     n.cipher = '';
+    _widgetInvalidating.remove(n.id);
     changed(n);
   }
 
