@@ -85,6 +85,33 @@ class LinkTitleLookup {
   static bool _hasRawUserInfo(String raw) =>
       _authority.firstMatch(raw)?.group(1)?.contains('@') ?? false;
 
+  // Signed web links and URLs with explicit authentication parameters still
+  // remain clickable, but the automatic lookup must not replay credentials.
+  static const _credentialQueryKeys = {
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'token',
+    'password',
+    'passwd',
+    'pwd',
+    'api_key',
+    'apikey',
+    'authorization',
+    'auth_token',
+    'session_id',
+    'sessionid',
+    'signature',
+    'sig',
+    'x-amz-signature',
+    'x-amz-credential',
+    'x-amz-security-token',
+    'x-goog-signature',
+    'x-goog-credential',
+    'x-oss-signature',
+    'x-oss-credential',
+  };
+
   static Uri? _publicUri(String raw) {
     if (raw.isEmpty ||
         raw.length > 4096 ||
@@ -101,6 +128,10 @@ class LinkTitleLookup {
         uri.authority.contains('@')) {
       return null;
     }
+    if (uri.queryParametersAll.keys.any(
+      (key) => _credentialQueryKeys.contains(key.trim().toLowerCase()),
+    ))
+      return null;
     // A title preview is not a request to arbitrary HTTP services/ports.
     final defaultPort = uri.scheme == 'https' ? 443 : 80;
     if (uri.port != defaultPort) return null;

@@ -124,6 +124,10 @@ void main() {
         'folio://note/123',
         'https://alice:secret@public.example/',
         'https://@public.example/',
+        'https://public.example/?access_token=secret',
+        'https://public.example/?API_KEY=secret',
+        'https://public.example/?%74oken=secret',
+        'https://public.example/?X-Amz-Signature=secret',
         'https://localhost/',
         'https://localhost./',
         'https://router/',
@@ -222,6 +226,7 @@ void main() {
       for (final target in [
         'http://public.example/downgrade',
         'https://user@public.example/path',
+        'https://public.example/path?password=secret',
         'https://@public.example/path',
         '//@public.example/path',
         'https://public.example/${List.filled(4100, 'a').join()}',
