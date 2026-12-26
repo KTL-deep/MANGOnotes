@@ -153,7 +153,7 @@ public class MainActivity extends FlutterActivity {
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;
           case "widgetReady": widgetReady = true; scheduleWidgetRefresh(); ok(reply, true); break;
           case "widgetHide": HomeWidgetProvider.clearNote(this, a.getString("noteId")); ok(reply,true); break;
-          case "notifyChanged": if(a.has("noteId") && a.optBoolean("widgetAllow",false)) HomeWidgetProvider.unhide(this,a.getString("noteId")); HomeWidgetProvider.refresh(this); ok(reply,true); break;
+          case "notifyChanged": if(a.has("noteId") && a.optBoolean("widgetAllow",false)) HomeWidgetProvider.unhide(this,a.getString("noteId")); scheduleWidgetRefresh(); ok(reply,true); break;
           case "consumePendingIntent": {
             JSONObject ev = pendingHostEvents.pollFirst();
             ok(reply, ev == null ? JSONObject.NULL : ev);

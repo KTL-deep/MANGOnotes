@@ -96,6 +96,14 @@ public final class WidgetFlowInstrumentedTest {
       manager.updateAppWidgetOptions(id,options);
       config=choose(id);
       final Activity selector=config;
+      waitUntil("Chooser built list",()->{
+        AtomicReference<Boolean> found=new AtomicReference<>(false);
+        ins.runOnMainSync(()->{
+          ListView list=findList(selector.getWindow().getDecorView());
+          found.set(list!=null&&list.getAdapter()!=null);
+        });
+        return found.get();
+      });
       ins.runOnMainSync(()->{
         ListView list=findList(selector.getWindow().getDecorView());
         assertNotNull(list);

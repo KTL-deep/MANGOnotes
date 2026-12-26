@@ -71,6 +71,7 @@ public class HomeWidgetProvider extends AppWidgetProvider {
     AppWidgetManager m=AppWidgetManager.getInstance(c);
     for(Class<?> type:new Class<?>[]{QuickNoteWidgetProvider.class,PinnedNoteWidgetProvider.class,ChecklistWidgetProvider.class})
       for(int id:m.getAppWidgetIds(new ComponentName(c,type))) render(c,id);
+    WidgetConfigActivity.refreshOpen();
   }
   static boolean hidden(Context c,String id) { return prefs(c).getBoolean("hidden:"+id,false); }
   static void unhide(Context c,String id) { prefs(c).edit().remove("hidden:"+id).apply(); }
@@ -79,6 +80,7 @@ public class HomeWidgetProvider extends AppWidgetProvider {
     AppWidgetManager m=AppWidgetManager.getInstance(c);
     for(Class<?> type:new Class<?>[]{PinnedNoteWidgetProvider.class,ChecklistWidgetProvider.class})
       for(int id:m.getAppWidgetIds(new ComponentName(c,type))) if(noteId.equals(selected(c,id))) render(c,id,true);
+    WidgetConfigActivity.refreshOpen();
   }
   static void render(Context c,int id) { render(c,id,false); }
   static void render(Context c,int id,boolean hide) {
