@@ -862,6 +862,7 @@ class NoteEditorState extends State<NoteEditor> {
     }
     final snapshot = document();
     if (_history.isEmpty || _history.last != snapshot) {
+      _cancelItemSelection();
       _history.add(snapshot);
       if (_history.length > 150) _history.removeAt(0);
       _future.clear();
@@ -875,6 +876,7 @@ class NoteEditorState extends State<NoteEditor> {
     _sectionJumpVersion++;
     _jumpingToSection = false;
     _pendingQuoteEnter = null;
+    _cancelItemSelection();
     _clearBlockRange();
     FocusManager.instance.primaryFocus?.unfocus();
     final saved = jsonDecode(snapshot);
@@ -937,6 +939,56 @@ class NoteEditorState extends State<NoteEditor> {
       !note.locked && !note.purged && note.deleted == null;
   double _lastBottomInset = 0;
   final Map<String, GlobalKey> _blockKeys = {};
+  // Explicit whole-item mode supports non-contiguous rows without using
+  // EditableText's per-paragraph selection (or toggling task completion).
+  Set<String>? _pickedListItems;
+  final _itemSelectionFocus = FocusNode(debugLabel: 'list-item-selection');
+  bool get _canPickListItems => _canFind && !note.locked;
+
+  bool _isListItem(Map<String, dynamic> block) =>
+      block['type'] == 'check' || (block['type'] == 'text' && block['list'] != null);
+
+  void _startItemSelection(Map<String, dynamic> block) {
+    if (!_canPickListItems || !_isListItem(block) ||
+        !_editableVisibleBlocks().contains(block)) return;
+    if (controllers.values.any((c) => (c.value.isComposingRangeValid && !c.value.composing.isCollapsed))) return;
+    _clearBlockRange();
+    setState(() => _pickedListItems = {block['id'] as String});
+    _itemSelectionFocus.requestFocus();
+  }
+
+  void _togglePickedItem(Map<String, dynamic> block) {
+    if (!_canPickListItems || _pickedListItems == null || !_isListItem(block) ||
+        !_editableVisibleBlocks().contains(block)) return;
+    setState(() {
+      final id = block['id'] as String;
+      if (!_pickedListItems!.add(id)) _pickedListItems!.remove(id);
+    });
+    _itemSelectionFocus.requestFocus();
+  }
+
+  void _cancelItemSelection() {
+    if (_pickedListItems == null) return;
+    setState(() => _pickedListItems = null);
+    _itemSelectionFocus.unfocus();
+  }
+
+  void _deletePickedItems() {
+    if (!_canPickListItems || _pickedListItems == null) return;
+    final blocks = _editableVisibleBlocks();
+    final selected = _pickedListItems!;
+    final slices = {
+      for (final b in blocks)
+        if (_isListItem(b) && selected.contains(b['id']))
+          b['id'] as String: (start: 0, end: controller(b).text.length, wholeItem: true),
+    };
+    if (slices.isEmpty || slices.length != selected.length) {
+      _cancelItemSelection();
+      return;
+    }
+    _deleteSlices(blocks, slices);
+  }
+
   ({String id, int offset})? _rangeAnchor;
   ({String id, int offset})? _rangeExtent;
   bool _includeEmptyRangeEnd = false;
@@ -1066,6 +1118,7 @@ class NoteEditorState extends State<NoteEditor> {
     if (!identical(oldWidget.note, note) ||
         (oldWidget.onActiveSectionChanged == null &&
             widget.onActiveSectionChanged != null)) {
+      _pickedListItems = null;
       _reportedOutlineNote = null;
       _outlineJumpId = null;
       _jumpingToSection = false;
@@ -2629,7 +2682,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   List<Map<String, dynamic>> _editableVisibleBlocks() {
-    final hidden = SectionTree.compute(note.blocks).hiddenIds;
+    final hidden = _globalSearch == null ? SectionTree.compute(note.blocks).hiddenIds : const <String>{};
     return [
       for (final b in note.blocks)
         if ((b['type'] == 'text' || b['type'] == 'check') &&
@@ -2814,7 +2867,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _selectionPointerDown(PointerDownEvent event) {
-    if (_rangePick != null ||
+    if (_pickedListItems != null || _rangePick != null ||
         _dragPointer != null ||
         (event.kind != PointerDeviceKind.touch &&
             (event.kind != PointerDeviceKind.mouse ||
@@ -3014,7 +3067,12 @@ class NoteEditorState extends State<NoteEditor> {
     if (!_canFind) return;
     final blocks = _selectedBlocks();
     if (blocks.isEmpty || _rangeSlices.isEmpty) return;
-    final slices = _rangeSlices;
+    _deleteSlices(blocks, _rangeSlices);
+  }
+
+  void _deleteSlices(List<Map<String, dynamic>> blocks,
+      Map<String, ({int start, int end, bool wholeItem})> slices) {
+    if (!_canFind || slices.isEmpty) return;
     final firstId = slices.keys.first;
     final originalIndex = note.blocks.indexWhere((b) => b['id'] == firstId);
     if (originalIndex < 0) return;
@@ -3045,6 +3103,7 @@ class NoteEditorState extends State<NoteEditor> {
         );
       }
     }
+    _cancelItemSelection();
     _clearBlockRange();
     if (removed.isEmpty && replacements.isEmpty) return;
     for (final block in blocks) {
@@ -6153,7 +6212,43 @@ class NoteEditorState extends State<NoteEditor> {
           final panelHeight = (size.maxHeight * .56).clamp(0.0, 340.0);
           return Column(
             children: [
-              if (!phone) editingToolbar(phone: false),
+              if (_pickedListItems != null)
+                Focus(
+                  focusNode: _itemSelectionFocus,
+                  onKeyEvent: (_, event) {
+                    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                    if (event.logicalKey == LogicalKeyboardKey.escape) {
+                      _cancelItemSelection();
+                    } else if (event.logicalKey == LogicalKeyboardKey.delete ||
+                        event.logicalKey == LogicalKeyboardKey.backspace) {
+                      _deletePickedItems();
+                    } else {
+                      return KeyEventResult.ignored;
+                    }
+                    return KeyEventResult.handled;
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(children: [
+                      Expanded(child: Text(lib.t(
+                        'Selected: ${_pickedListItems!.length}',
+                        'Выбрано: ${_pickedListItems!.length}',
+                      ), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      IconButton(
+                        key: const ValueKey('delete-selected-list-items'),
+                        tooltip: lib.t('Delete selected items', 'Удалить выбранные пункты'),
+                        onPressed: _pickedListItems!.isEmpty ? null : _deletePickedItems,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                      IconButton(
+                        tooltip: lib.t('Clear selection', 'Снять выделение'),
+                        onPressed: _cancelItemSelection,
+                        icon: const Icon(AppIcons.close),
+                      ),
+                    ]),
+                  ),
+                )
+              else if (!phone) editingToolbar(phone: false),
               if (_findOpen && _canFind)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: panelHeight),
@@ -6278,6 +6373,7 @@ class NoteEditorState extends State<NoteEditor> {
                                   child: TextField(
                                     key: _titleKey,
                                     controller: title,
+                                    readOnly: _pickedListItems != null,
                                     focusNode: titleFocus,
                                     inputFormatters: const [TitleCapitalizationFormatter()],
                                     textCapitalization: TextCapitalization.sentences,
@@ -6480,6 +6576,8 @@ class NoteEditorState extends State<NoteEditor> {
                           onPressed: _cutBlockRange,
                           child: Text(lib.t('Cut', 'Вырезать')),
                         ),
+                        IconButton(tooltip: lib.t('Delete selection', 'Удалить выделенное'),
+                            onPressed: _deleteBlockRange, icon: const Icon(Icons.delete_outline)),
                       ],
                       IconButton(
                         tooltip: lib.t('Clear selection', 'Снять выделение'),
@@ -6489,7 +6587,7 @@ class NoteEditorState extends State<NoteEditor> {
                     ],
                   ),
                 ),
-              if (phone)
+              if (phone && _pickedListItems == null)
                 SafeArea(top: false, child: editingToolbar(phone: true)),
             ],
           );
@@ -6929,7 +7027,8 @@ class NoteEditorState extends State<NoteEditor> {
         final isQuote = b['quote'] == true;
         final isRtl = b['dir'] == 'rtl';
         final isListOrCheck = b['type'] == 'check' || b['list'] != null;
-        final range = _rangeSlices[b['id']];
+        final picked = _pickedListItems?.contains(b['id']) == true;
+        final range = picked ? (start: 0, end: c.text.length, wholeItem: true) : _rangeSlices[b['id']];
         final selectionTheme = TextSelectionTheme.of(context);
         final highlightColor = selectionTheme.selectionColor ??
             cs.primary.withValues(alpha: cs.brightness == Brightness.dark ? .38 : .32);
@@ -6950,7 +7049,7 @@ class NoteEditorState extends State<NoteEditor> {
               return isQuote ? _formatQuoteInput(b, c, old, next) : next;
             }),
           ],
-          readOnly: _rangeAnchor != null,
+          readOnly: _rangeAnchor != null || _pickedListItems != null,
           onTap: () {
             _preferredCaretX = -1;
             if (_rangePick != null && c.selection.isValid) {
@@ -7055,6 +7154,15 @@ class NoteEditorState extends State<NoteEditor> {
              final copyIndex = items.indexWhere(
                (item) => item.type == ContextMenuButtonType.copy,
              );
+             if (isListOrCheck && _canPickListItems) {
+               items.insert(copyIndex + 1, ContextMenuButtonItem(
+                 label: lib.t('Select items…', 'Выбрать пункты…'),
+                 onPressed: () {
+                   editableTextState.hideToolbar();
+                   _startItemSelection(b);
+                 },
+               ));
+             }
              if (isListOrCheck) {
                items.insert(
                  copyIndex + 1,
@@ -7338,6 +7446,29 @@ class NoteEditorState extends State<NoteEditor> {
           ),
         );
 
+        if (_pickedListItems != null) {
+          if (!isListOrCheck) return AbsorbPointer(child: blockSurface);
+          return Semantics(
+            button: true, selected: picked,
+            child: GestureDetector(
+              key: ValueKey('pick-list-item-${b['id']}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _togglePickedItem(b),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: picked ? highlightColor.withValues(alpha: .13) : null,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Row(children: [
+                  Padding(padding: const EdgeInsets.only(right: 6),
+                    child: Icon(picked ? AppIcons.checkCircle : AppIcons.uncheckedCircle,
+                        size: 20, color: picked ? cs.primary : cs.onSurfaceVariant)),
+                  Expanded(child: AbsorbPointer(child: blockSurface)),
+                ]),
+              ),
+            ),
+          );
+        }
         return DragTarget<_TextSnippetDrag>(
           onWillAcceptWithDetails: (d) => d.data.sourceBlockId != b['id'],
           onAcceptWithDetails: (d) {
@@ -8115,6 +8246,7 @@ class NoteEditorState extends State<NoteEditor> {
 
   @override
   void dispose() {
+    _itemSelectionFocus.dispose();
     _spellTimer?.cancel();
     _scrollController.dispose();
     title.dispose();
