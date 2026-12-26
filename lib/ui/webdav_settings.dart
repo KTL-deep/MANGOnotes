@@ -1,3 +1,4 @@
+import 'compact_settings_switch.dart';
 import 'theme.dart';
 import 'package:flutter/material.dart';
 
@@ -281,18 +282,15 @@ class _WebDavSettingsState extends State<WebDavSettings> {
     final last = _lib.lastSyncedAt;
     if (last == null) {
       return _lib.t(
-        'No successful sync in this session',
-        'В этом сеансе успешного обмена не было',
+        'Not synced this session',
+        'В этом сеансе обмена ещё не было',
       );
     }
     final value = DateTime.fromMillisecondsSinceEpoch(last);
     final when = MaterialLocalizations.of(
       context,
     ).formatTimeOfDay(TimeOfDay.fromDateTime(value));
-    return _lib.t(
-      'Last successful sync: $when',
-      'Последний успешный обмен: $when',
-    );
+    return _lib.t('Last successful sync: $when', 'Последний обмен: $when');
   }
 
   @override
@@ -316,18 +314,19 @@ class _WebDavSettingsState extends State<WebDavSettings> {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: PanelSpacing.item),
-          Text(_localStatus(), key: const ValueKey('webdav-local-status')),
+          if (_lib.saveFailed || _lib.saving)
+            Text(_localStatus(), key: const ValueKey('webdav-local-status')),
           if (_lib.hasWebDavConfig) ...[
             Text(
-              '${_lib.t('Connected mode', 'Подключённый режим')}: ${_mode(Library.isIncrementalWebDavEndpoint(_lib.webDavUrl))}',
+              '${_lib.t('Mode', 'Режим')}: ${_mode(Library.isIncrementalWebDavEndpoint(_lib.webDavUrl))}',
               key: const ValueKey('webdav-active-mode'),
             ),
             Text(_remoteStatus(), key: const ValueKey('webdav-remote-status')),
             if (_lib.webDavConflictCount > 0)
               Text(
                 _lib.t(
-                  'Conflicting versions are kept as separate notes: ${_lib.webDavConflictCount}. Open the copies from your notes list.',
-                  'Версии при конфликте сохранены отдельно: ${_lib.webDavConflictCount}. Найдите их по словам «конфликт синхронизации».',
+                  'Conflict copies: ${_lib.webDavConflictCount}. Find them in the notes list.',
+                  'Копии конфликтов: ${_lib.webDavConflictCount}. Ищите «конфликт синхронизации».',
                 ),
                 key: const ValueKey('webdav-conflict-status'),
               ),
@@ -335,8 +334,8 @@ class _WebDavSettingsState extends State<WebDavSettings> {
           const SizedBox(height: 12),
           Text(
             _lib.t(
-              'Enter the HTTPS folder or file address and the app password. Testing or closing Settings does not change the active connection. Protected notes stay local.',
-              'Укажите HTTPS-адрес папки или файла и пароль приложения. Проверка и закрытие настроек не меняют действующее подключение. Защищённые заметки остаются на устройстве.',
+              'Folder or file address; use an app password. Testing or closing does not change the connection. Protected notes stay local.',
+              'Адрес папки или файла; нужен пароль приложения. Проверка и закрытие не меняют подключение. Защищённые заметки остаются локально.',
             ),
           ),
           SizedBox(height: fieldGap),
@@ -373,15 +372,16 @@ class _WebDavSettingsState extends State<WebDavSettings> {
           ),
           const SizedBox(height: 12),
           if (_resolved.isNotEmpty) ...[
-            Text(
-              '${_mode(_v2)}: $_resolved',
-              key: const ValueKey('webdav-resolved-url'),
-            ),
+            if (!_matchesSaved || _resolved != _url.text.trim())
+              Text(
+                '${_mode(_v2)}: $_resolved',
+                key: const ValueKey('webdav-resolved-url'),
+              ),
             if (!_v2)
               Text(
                 _lib.t(
-                  'Compatibility mode shares a whole library snapshot. Simultaneous edits to one note can replace each other.',
-                  'Режим совместимости обменивается целым снимком библиотеки. Одновременные правки одной заметки могут заменить друг друга.',
+                  'Compatibility: full-library sync; simultaneous edits may overwrite each other.',
+                  'Совместимость: обмен всей базой; одновременные правки могут заменить друг друга.',
                 ),
               ),
             if (!_v2 && Library.incrementalWebDavEndpoint(_resolved) != null)
@@ -403,48 +403,33 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                   ),
                 ),
               ),
-            const SizedBox(height: PanelSpacing.item),
+            if (!_matchesSaved || _resolved != _url.text.trim() || !_v2)
+              const SizedBox(height: PanelSpacing.item),
           ],
           Text(
             _matchesSaved
                 ? _lib.t(
-                    'Automatic sync preferences are saved here, without syncing.',
-                    'Настройки автосинхронизации сохраняются сразу, без запуска обмена.',
+                    'Auto-sync settings save without syncing.',
+                    'Настройки сохраняются без обмена.',
                   )
                 : _lib.t(
-                    'Automatic sync preferences apply only after connecting this draft.',
-                    'Настройки автосинхронизации для черновика применятся только после подключения.',
+                    'Auto-sync settings apply after connecting.',
+                    'Настройки вступят в силу после подключения.',
                   ),
+            key: const ValueKey('webdav-auto-pref-explanation'),
           ),
-          SwitchListTile(
-            minTileHeight: PanelSpacing.target(context),
-            visualDensity: PanelSpacing.touch(context)
-                ? VisualDensity.standard
-                : VisualDensity.compact,
+          CompactSettingsSwitch(
             key: const ValueKey('webdav-sync-startup'),
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            title: Text(
-              _lib.t('Sync on startup', 'Синхронизировать при запуске'),
-            ),
+            title: Text(_lib.t('Sync on startup', 'Обмен при запуске')),
             value: _startup,
             onChanged: enabled
                 ? (value) => _setSyncPreference(startup: value)
                 : null,
           ),
-          SwitchListTile(
-            minTileHeight: PanelSpacing.target(context),
-            visualDensity: PanelSpacing.touch(context)
-                ? VisualDensity.standard
-                : VisualDensity.compact,
+          CompactSettingsSwitch(
             key: const ValueKey('webdav-sync-edit'),
-            contentPadding: EdgeInsets.zero,
-            dense: true,
             title: Text(
-              _lib.t(
-                'Sync after editing',
-                'Синхронизировать после редактирования',
-              ),
+              _lib.t('Sync after editing', 'Обмен после редактирования'),
             ),
             value: _onEdit,
             onChanged: enabled
@@ -465,10 +450,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
                 onPressed: canConnect ? _apply : null,
                 child: Text(
                   _matchesSaved
-                      ? _lib.t(
-                          'Sync and save settings',
-                          'Синхронизировать и сохранить настройки',
-                        )
+                      ? _lib.t('Save and sync', 'Сохранить и синхронизировать')
                       : _lib.t(
                           'Connect and sync',
                           'Подключить и синхронизировать',

@@ -1,3 +1,4 @@
+import 'package:folio/ui/compact_settings_switch.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -86,7 +87,7 @@ void main() {
     }
 
     final edit = button('webdav-sync-edit'), startup = button('webdav-sync-startup');
-    bool checked(Finder target) => tester.widget<SwitchListTile>(target).value;
+    bool checked(Finder target) => tester.widget<CompactSettingsSwitch>(target).value;
 
     await tester.runAsync(() async {
       dir = await Directory.systemTemp.createTemp('folio-auto-pref');
@@ -108,7 +109,7 @@ void main() {
       await tester.tap(startup);
       await tester.pump();
       expect(checked(startup), false);
-      expect(tester.widget<SwitchListTile>(startup).onChanged, isNull);
+      expect(tester.widget<CompactSettingsSwitch>(startup).onChanged, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       blockPreferenceWrite.complete();
       blockPreferenceWrite = null;

@@ -35,6 +35,7 @@ import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
+import 'ui/compact_settings_switch.dart';
 import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
@@ -987,7 +988,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       maxHeightFactor: 0.78,
       builder: (ctx) => SingleChildScrollView(
         physics: AppMotion.scrollPhysics(ctx, alwaysScrollable: false),
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, PanelSpacing.bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1018,8 +1019,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: PanelSpacing.tight),
             ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
               key: const ValueKey('folder-sheet-rename'),
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
               leading: const Icon(AppIcons.rename),
@@ -1028,6 +1031,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
             if (folder.rule != null)
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.smartFolder),
                 title: Text(
@@ -1037,12 +1042,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             if (folder.rule == null) ...[
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.newFolder),
                 title: Text(lib.t('Add subfolder', 'Добавить подпапку')),
                 onTap: () => Navigator.pop(ctx, 'nested'),
               ),
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(AppIcons.smartFolder),
                 title: Text(
@@ -1056,6 +1065,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ],
             if (folder.parent != null && folder.rule == null)
               ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
                 shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
                 leading: const Icon(Icons.drive_file_move_rtl_rounded),
                 title: Text(
@@ -1063,8 +1074,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
                 onTap: () => Navigator.pop(ctx, 'move_root'),
               ),
-            const Divider(),
+            const Divider(height: 1),
             ListTile(
+                minTileHeight: PanelSpacing.target(ctx),
+                minVerticalPadding: PanelSpacing.tight,
               key: const ValueKey('folder-sheet-delete'),
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brMd),
               leading: Icon(AppIcons.trash, color: cs.error),
@@ -1845,6 +1858,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           title: Text(title),
           content: Text(body),
           actions: [
@@ -4868,7 +4885,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       children: [
          if (!concentrating)
         Container(
-          height: 55,
+          height: n.deleted == null ? 55 : (phone ? 48 : 44),
           padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
           color: cs.surface,
           child: Row(
@@ -4925,15 +4942,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(AppIcons.export, size: 20),
                 ),
               if (n.deleted != null) ...[
-                TextButton.icon(
+                IconButton(
+                  key: const ValueKey('trash-note-restore'),
+                  tooltip: lib.t('Restore', 'Восстановить'),
+                  constraints: BoxConstraints.tightFor(
+                    width: PanelSpacing.target(context),
+                    height: PanelSpacing.target(context),
+                  ),
                   onPressed: () {
                     lib.restore(n);
                     choose('all');
                   },
-                  icon: const Icon(AppIcons.restore, size: 17),
-                  label: Text(lib.t('Restore', 'Восстановить')),
+                  icon: const Icon(AppIcons.restore, size: 19),
                 ),
                 IconButton(
+                  key: const ValueKey('trash-note-purge'),
+                  constraints: BoxConstraints.tightFor(
+                    width: PanelSpacing.target(context),
+                    height: PanelSpacing.target(context),
+                  ),
                   tooltip: lib.t('Delete permanently', 'Удалить навсегда'),
                   onPressed: () => guard(() async {
                     if (await confirm(
@@ -5868,7 +5895,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 update(() {});
               },
             ),
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             Text(
               lib.t('Accent color', 'Акцентный цвет'),
               style: const TextStyle(fontWeight: FontWeight.w600),
@@ -6015,17 +6042,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ],
             const SizedBox(height: PanelSpacing.field),
-            SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-              dense: true,
-              visualDensity: PanelSpacing.touch(context)
-                  ? VisualDensity.standard
-                  : VisualDensity.compact,
-              contentPadding: EdgeInsets.zero,
+            CompactSettingsSwitch(
               title: Text(
                 lib.t(
                   'Open last note on startup',
-                  'Открывать последнюю заметку при запуске',
+                  'Последняя заметка при запуске',
                 ),
                 style: const TextStyle(fontSize: 13),
               ),
@@ -6035,17 +6056,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 update(() {});
               },
             ),
-            SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-              dense: true,
-              visualDensity: PanelSpacing.touch(context)
-                  ? VisualDensity.standard
-                  : VisualDensity.compact,
-              contentPadding: EdgeInsets.zero,
+            CompactSettingsSwitch(
               title: Text(
                 lib.t(
-                  'Automatically sort completed checklist items',
-                  'Автоматически перемещать выполненные задачи вниз',
+                  'Move completed tasks down',
+                  'Выполненные задачи вниз',
                 ),
                 style: const TextStyle(fontSize: 13),
               ),
@@ -6067,17 +6082,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: PanelSpacing.tight),
-              SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: PanelSpacing.touch(context)
-                    ? VisualDensity.standard
-                    : VisualDensity.compact,
+              CompactSettingsSwitch(
                 title: Text(
                   lib.t(
-                    'Keep Quick Note always on top',
-                    'Окно быстрой заметки поверх других окон',
+                    'Quick Note always on top',
+                    'Быстрая заметка поверх окон',
                   ),
                   style: const TextStyle(fontSize: 13),
                 ),
@@ -6088,17 +6097,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   update(() {});
                 },
               ),
-              SwitchListTile(
-              minTileHeight: PanelSpacing.target(context),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                visualDensity: PanelSpacing.touch(context)
-                    ? VisualDensity.standard
-                    : VisualDensity.compact,
+              CompactSettingsSwitch(
                 title: Text(
                   lib.t(
                     'Continue last Quick Note',
-                    'Продолжать последнюю быструю заметку',
+                    'Продолжать быструю заметку',
                   ),
                   style: const TextStyle(fontSize: 13),
                 ),
@@ -6241,7 +6244,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               ),
             ],
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             const Divider(height: 1),
             const SizedBox(height: PanelSpacing.field),
             Text(
@@ -6251,10 +6254,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: PanelSpacing.item),
             Text(
               lib.t(
-                'Backups include notes and attachments. Protected notes can only be opened by this Windows account or Android installation.',
-                'Резервные копии включают заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
+                'Notes and attachments. Protected notes open only with this Windows account or Android installation.',
+                'Заметки и вложения. Защищённые заметки открываются только в этой учётной записи Windows или установке Android.',
               ),
-              style: const TextStyle(fontSize: 12, height: 1.6),
+              style: const TextStyle(fontSize: 12, height: 1.35),
             ),
             const SizedBox(height: PanelSpacing.item),
             Wrap(
@@ -6275,7 +6278,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               ],
             ),
-            const SizedBox(height: PanelSpacing.section),
+            const SizedBox(height: PanelSpacing.field),
             const Divider(height: 1),
             const SizedBox(height: PanelSpacing.field),
             WebDavSettings(
@@ -6284,7 +6287,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (mounted) setState(() => selected = null);
               },
             ),
-            const SizedBox(height: PanelSpacing.bottom),
+            const SizedBox(height: PanelSpacing.section),
             Container(
               key: const ValueKey('settings-version-card'),
               padding: const EdgeInsets.symmetric(
@@ -6333,7 +6336,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: PanelSpacing.tight),
                   Text(
-                    '${lib.t('Native Flutter · Offline first', 'Flutter · Работа без сети')} · SQLite v${lib.schemaVersion} · ${lib.portableMode ? lib.t('Portable', 'Портативный') : lib.t('Standard', 'Стандартный')}\n${lib.dataDirectory}',
+                    '${lib.portableMode ? lib.t('Portable', 'Портативная версия') : lib.t('Local storage', 'Локальное хранилище')}\n${lib.dataDirectory}',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 10.5,

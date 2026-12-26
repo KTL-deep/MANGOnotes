@@ -1,3 +1,4 @@
+import 'package:folio/ui/compact_settings_switch.dart';
 import 'package:folio/library.dart';
 import 'package:folio/ui/webdav_settings.dart';
 import 'package:flutter/material.dart';
@@ -83,7 +84,7 @@ void main() {
         final startup = button('webdav-sync-startup'),
             edit = button('webdav-sync-edit');
         bool checked(Finder target) =>
-            tester.widget<SwitchListTile>(target).value;
+            tester.widget<CompactSettingsSwitch>(target).value;
         expect(checked(startup), true);
         expect(checked(edit), true);
         expect(lib.webDavSyncOnStartup, false);
@@ -187,12 +188,12 @@ void main() {
     await tester.enterText(button('webdav-password-input'), 'draft-pass');
     await tester.pumpAndSettle();
     await tap(tester, edit);
-    expect(tester.widget<SwitchListTile>(edit).value, true);
+    expect(tester.widget<CompactSettingsSwitch>(edit).value, true);
     expect(lib.webDavSyncOnEdit, false);
     expect(lib.writes, 0);
     await tester.enterText(button('webdav-password-input'), 'saved-pass');
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(edit).value, false);
+    expect(tester.widget<CompactSettingsSwitch>(edit).value, false);
     expect(lib.webDavPassword, 'saved-pass');
     expect(lib.writes, 0);
     expect(lib.verified, 0);
