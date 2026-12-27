@@ -35,6 +35,7 @@ class GoogleDriveSettings extends StatefulWidget {
     required this.onSync,
     required this.onPreferences,
     this.syncError = '',
+    this.openUrl = Native.openUrl,
   });
   final bool russian,
       active,
@@ -48,6 +49,7 @@ class GoogleDriveSettings extends StatefulWidget {
   final Future<void> Function() onDisconnect, onActivate, onSync;
   final DrivePreferencesAction onPreferences;
   final String syncError;
+  final Future<bool> Function(String) openUrl;
 
   @override
   State<GoogleDriveSettings> createState() => _GoogleDriveSettingsState();
@@ -275,6 +277,22 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
     DriveAuthAvailabilityReason.ready => '',
   };
 
+  Future<void> _openPrivacyPolicy() async {
+    const url = 'https://ktl-deep.github.io/MANGOnotes/privacy.html';
+    try {
+      if (await widget.openUrl(url)) return;
+    } catch (_) {
+      // No raw platform exception is displayed.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(t(
+        'Could not open the privacy policy. $url',
+        'Не удалось открыть политику конфиденциальности. $url',
+      ))),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<DriveAuthAvailability>(
     future: _availability,
@@ -295,6 +313,18 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
             t(
               'Sync in the $_rootName folder. Only files managed by this app are accessible.',
               'Обмен через папку $_rootName. Доступ только к файлам, которыми управляет приложение.',
+            ),
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              key: const ValueKey('drive-privacy-policy'),
+              onPressed: _openPrivacyPolicy,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(t('Privacy policy', 'Политика конфиденциальности')),
             ),
           ),
           if (_qa)
