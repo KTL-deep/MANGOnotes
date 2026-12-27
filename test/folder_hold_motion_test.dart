@@ -67,7 +67,7 @@ Future<_Folders> open(
 
 Future<void> hold(WidgetTester tester, Finder finder) async {
   final g = await tester.startGesture(tester.getCenter(finder));
-  await tester.pump(const Duration(milliseconds: 410));
+  await tester.pump(const Duration(milliseconds: 810));
   await tester.pumpAndSettle();
   await g.up();
 }
@@ -104,7 +104,7 @@ void main() {
   const android = TargetPlatformVariant({TargetPlatform.android});
   for (final (scale, dpr) in [(1.0, 1.0), (1.5, 1.5), (2.0, 2.0)]) {
     testWidgets(
-      '260ms arm, 400ms menu while held, jitter and aligned counters ($scale, $dpr)',
+      '400ms arm, 800ms menu while held, jitter and aligned counters ($scale, $dpr)',
       (tester) async {
         final lib = await open(tester, scale: scale, dpr: dpr, russian: true);
         await tester.ensureVisible(row('parent'));
@@ -127,19 +127,19 @@ void main() {
         await g.cancel();
         await tester.pumpAndSettle();
         expect(key('folder-sheet-delete'), findsNothing);
-        // Movement before 260ms is a scroll, not a folder drag/menu.
+        // Movement before 400ms is a scroll, not a folder drag/menu.
         g = await tester.startGesture(tester.getCenter(row('parent')));
-        await tester.pump(const Duration(milliseconds: 259));
+        await tester.pump(const Duration(milliseconds: 399));
         await g.moveBy(const Offset(0, -38));
-        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 500));
         await g.up();
         await tester.pumpAndSettle();
         expect(key('folder-sheet-delete'), findsNothing);
         expect(key('folder-reorder-indicator'), findsNothing);
         await tester.ensureVisible(row('parent'));
         await tester.pumpAndSettle();
-        // Releasing or cancelling after arming but before 400ms is a no-op.
-        for (final (ms, cancel) in [(260, false), (399, false), (399, true)]) {
+        // Releasing or cancelling after arming but before 800ms is a no-op.
+        for (final (ms, cancel) in [(400, false), (799, false), (799, true)]) {
           g = await tester.startGesture(tester.getCenter(row('parent')));
           await tester.pump(Duration(milliseconds: ms));
           expect(key('folder-sheet-delete'), findsNothing);
@@ -154,16 +154,16 @@ void main() {
           expect(key('folder-sheet-delete'), findsNothing);
           expect(row('parent'), findsOneWidget);
         }
-        // Open exactly at the 400ms deadline despite minor pre/post-arm jitter.
+        // Open exactly at the 800ms deadline despite minor pre/post-arm jitter.
         g = await tester.startGesture(tester.getCenter(row('parent')));
-        await tester.pump(const Duration(milliseconds: 259));
+        await tester.pump(const Duration(milliseconds: 399));
         expect(key('folder-sheet-delete'), findsNothing);
         await g.moveBy(const Offset(2, 1));
         await tester.pump(const Duration(milliseconds: 1));
         expect(key('folder-sheet-delete'), findsNothing);
         expect(key('folder-reorder-indicator'), findsNothing);
         await g.moveBy(const Offset(3, 2));
-        await tester.pump(const Duration(milliseconds: 139));
+        await tester.pump(const Duration(milliseconds: 399));
         expect(key('folder-sheet-delete'), findsNothing);
         await tester.pump(const Duration(milliseconds: 1));
         expect(key('folder-sheet-delete'), findsOneWidget);
@@ -203,11 +203,11 @@ void main() {
         final gap = tester.getRect(slot('root', 1));
         expect(gap.height, 10);
         expect(key('folder-drag-handle-child'), findsNothing);
-        // Start an intentional motion from the body at the 260ms deadline.
+        // Start an intentional motion from the body at the 400ms deadline.
         var g = await tester.startGesture(tester.getCenter(row('child')));
-        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 400));
         await g.moveBy(const Offset(-35, 0));
-        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 500));
         expect(key('folder-sheet-delete'), findsNothing);
         await tester.pumpAndSettle();
         for (final id in initial.keys) {
@@ -220,7 +220,7 @@ void main() {
         expect(tester.getRect(slot('root', 1)), gap);
         // Hover the target center: nesting border must not add padding.
         await g.moveTo(tester.getCenter(row('target')));
-        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 500));
         expect(key('folder-sheet-delete'), findsNothing);
         await tester.pumpAndSettle();
         for (final id in initial.keys) {
@@ -237,7 +237,7 @@ void main() {
         expect(key('folder-sheet-delete'), findsNothing);
 
         g = await tester.startGesture(tester.getCenter(row('child')));
-        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 400));
         await g.moveBy(const Offset(-35, 0));
         await tester.pumpAndSettle();
         await g.moveTo(tester.getCenter(row('target')));
@@ -250,7 +250,7 @@ void main() {
         // Reorder ordinary root siblings through a real overlay insertion target.
         final target = lib.folders.firstWhere((f) => f.id == 'target');
         g = await tester.startGesture(tester.getCenter(row('target')));
-        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 400));
         await g.moveBy(const Offset(-35, 0));
         await tester.pumpAndSettle();
         final root0 = tester.getRect(slot('root', 0));
@@ -268,7 +268,7 @@ void main() {
         expect(key('folder-reorder-indicator'), findsNothing);
         // A folder cannot be nested inside its own descendant.
         g = await tester.startGesture(tester.getCenter(row('target')));
-        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 400));
         await g.moveBy(const Offset(-35, 0));
         await tester.pumpAndSettle();
         await g.moveTo(tester.getCenter(row('child')));
@@ -281,7 +281,7 @@ void main() {
         await tester.ensureVisible(row('smart'));
         await tester.pumpAndSettle();
         g = await tester.startGesture(tester.getCenter(row('target')));
-        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 400));
         await g.moveBy(const Offset(-35, 0));
         await tester.pumpAndSettle();
         await g.moveTo(tester.getCenter(slot('root', 3)));
