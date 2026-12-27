@@ -3851,7 +3851,10 @@ tags: [работа, #план]
       if (folderTextFinder.evaluate().isNotEmpty) {
         await uiController.ensureVisible(folderTextFinder.first);
         await uiController.pump(const Duration(milliseconds: 120));
-        await uiController.longPress(folderTextFinder.first);
+        final heldFolder = await uiController.startGesture(
+          uiController.getCenter(folderTextFinder.first),
+        );
+        await uiController.pump(const Duration(milliseconds: 450));
         await uiController.pump(const Duration(milliseconds: 350));
         final hasSheet =
             find
@@ -3864,8 +3867,9 @@ tags: [работа, #план]
                 .isNotEmpty;
         check(
           hasSheet,
-          'Long-pressing a folder on mobile opens the folder settings bottom sheet',
+          'Holding a folder on mobile opens the settings bottom sheet before release',
         );
+        await heldFolder.up();
         if (hasSheet) {
           Navigator.of(uiController.element(find.byType(app.Home))).pop();
           await uiController.pump(const Duration(milliseconds: 300));
