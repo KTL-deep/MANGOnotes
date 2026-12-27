@@ -17,6 +17,8 @@ final class VoiceAudio {
   static final int REQUEST_MIC = 0x564f;
   static final int LIMIT_BYTES = 25 * 1024 * 1024;
   private static final int MAX_MS = 20 * 60 * 1000;
+  private static final java.util.concurrent.atomic.AtomicBoolean CACHE_SWEPT = new java.util.concurrent.atomic.AtomicBoolean();
+  private final Runnable stopAtLimit = this::stopCapture;
   private final MainActivity host;
   private MediaRecorder recorder;
   private String captureToken;
@@ -40,6 +42,8 @@ final class VoiceAudio {
   // The host is singleTop. Remove only files made by this component, never
   // the actual attachment store or other preview/cache files.
   void clearOldCache() {
+    // Another Activity of this same process may still own an audio file.
+    if (!CACHE_SWEPT.compareAndSet(false, true)) return;
     try {
       File[] files = dir().listFiles();
       if (files != null) for (File file : files) if (file.isFile()
@@ -108,7 +112,9 @@ final class VoiceAudio {
       next.setAudioChannels(1);
       next.setAudioSamplingRate(44100);
       next.setAudioEncodingBitRate(64000);
-      next.setMaxDuration(MAX_MS);
+      // Explicitly stop below the native safety cap, while the muxer is
+      // still in its RECORDING state. Some devices auto-stop at the cap.
+      next.setMaxDuration(MAX_MS + 30000);
       // Leave space for the muxer's final metadata.
       next.setMaxFileSize(LIMIT_BYTES - 128 * 1024);
       next.setOutputFile(captureFile.getAbsolutePath());
@@ -120,12 +126,14 @@ final class VoiceAudio {
       next.prepare();
       next.start();
       captureStarted = SystemClock.elapsedRealtime();
+      host.handler.postDelayed(stopAtLimit, MAX_MS);
     } catch (Exception e) { discardCapture(); throw e; }
   }
   private int elapsed() { return recorder != null ? (int)Math.min(MAX_MS, Math.max(0, SystemClock.elapsedRealtime() - captureStarted)) : capturedMs; }
   // Retain a finalized partial recording after interruption. Saving requires
   // explicit confirmation in the note; the microphone is no longer active.
   private void stopCapture() {
+    host.handler.removeCallbacks(stopAtLimit);
     MediaRecorder current = recorder;
     if (current == null) return;
     capturedMs = elapsed();
@@ -138,6 +146,7 @@ final class VoiceAudio {
     if (!ready) discardCapture();
   }
   private void discardCapture() {
+    host.handler.removeCallbacks(stopAtLimit);
     MediaRecorder current = recorder;
     recorder = null;
     if (current != null) {
