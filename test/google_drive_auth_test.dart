@@ -330,94 +330,108 @@ void main() {
     },
   );
 
-  test(
-    'Desktop OAuth PKCE, loopback state/host, no embedded secret and silent refresh',
-    () async {
-      Uri? opened;
-      Map<String, String>? exchange;
-      int posts = 0, browsers = 0;
-      final backend = DesktopDriveAuthBackend(
-        clientId: '123-test.apps.googleusercontent.com',
-        http: (method, uri, headers, form) async {
-          expect(method, 'POST');
-          expect(uri.toString(), 'https://oauth2.googleapis.com/token');
-          expect(form!.containsKey('client_secret'), false);
-          expect(uri.query, isEmpty);
-          exchange = form;
-          posts++;
-          return {
-            'access_token': 'synthetic-access',
-            'expires_in': 3600,
-            'scope': driveFileScope,
-            'token_type': 'Bearer',
-            'refresh_token': 'synthetic-refresh',
-          };
-        },
-        browser: (url) async {
-          browsers++;
-          opened = url;
-          final query = url.queryParameters;
-          final redirect = Uri.parse(query['redirect_uri']!);
-          expect(redirect.host, '127.0.0.1');
-          expect(query['scope'], driveFileScope);
-          expect(query['code_challenge_method'], 'S256');
-          expect(query['prompt'], contains('select_account'));
-          expect(query['state']!.length, greaterThan(32));
-          final client = HttpClient();
-          Future<int> callback(Map<String, String> p) async {
-            final req = await client.getUrl(
-              redirect.replace(queryParameters: p),
-            );
-            final response = await req.close();
-            await response.drain<void>();
-            return response.statusCode;
-          }
-
-          try {
-            expect(await callback({'state': 'forged', 'code': 'forged'}), 400);
+  for (final credential in ['', 'synthetic-installed-client']) {
+    test(
+      'Desktop OAuth PKCE, loopback state/host and silent refresh (configured: ${credential.isNotEmpty})',
+      () async {
+        Uri? opened;
+        Map<String, String>? exchange;
+        int posts = 0, browsers = 0;
+        final local = _Store()..value = 'corrupted stale local configuration';
+        final backend = DesktopDriveAuthBackend(
+          installedClientCredential: credential,
+          clientConfigStore: credential.isEmpty ? null : local,
+          clientId: '123-test.apps.googleusercontent.com',
+          http: (method, uri, headers, form) async {
+            expect(method, 'POST');
+            expect(uri.toString(), 'https://oauth2.googleapis.com/token');
             expect(
-              await callback({
-                'state': query['state']!,
-                'code': 'approved-code',
-              }),
-              200,
+              form!['client_secret'],
+              credential.isEmpty ? null : credential,
             );
-          } finally {
-            client.close(force: true);
-          }
-          return true;
-        },
-        timeout: const Duration(seconds: 3),
-      );
-      final result = await backend.request(
-        interactive: true,
-        chooseAccount: true,
-      );
-      expect(result?.refreshToken, 'synthetic-refresh');
-      expect(exchange!['code'], 'approved-code');
-      final challenge = base64Url
-          .encode(
-            sha256.convert(utf8.encode(exchange!['code_verifier']!)).bytes,
-          )
-          .replaceAll('=', '');
-      expect(challenge, opened!.queryParameters['code_challenge']);
-      expect(
-        exchange!['redirect_uri'],
-        opened!.queryParameters['redirect_uri'],
-      );
-      final refreshed = await backend.request(
-        interactive: false,
-        chooseAccount: false,
-        email: 'a@example.test',
-        refreshToken: 'synthetic-refresh',
-      );
-      expect(refreshed?.accessToken, 'synthetic-access');
-      expect(exchange!['grant_type'], 'refresh_token');
-      expect(exchange!['refresh_token'], 'synthetic-refresh');
-      expect(posts, 2);
-      expect(browsers, 1);
-    },
-  );
+            expect(uri.query, isEmpty);
+            exchange = form;
+            posts++;
+            return {
+              'access_token': 'synthetic-access',
+              'expires_in': 3600,
+              'scope': driveFileScope,
+              'token_type': 'Bearer',
+              'refresh_token': 'synthetic-refresh',
+            };
+          },
+          browser: (url) async {
+            browsers++;
+            opened = url;
+            final query = url.queryParameters;
+            expect(query.containsKey('client_secret'), false);
+            if (credential.isNotEmpty) {
+              expect(url.toString(), isNot(contains(credential)));
+            }
+            final redirect = Uri.parse(query['redirect_uri']!);
+            expect(redirect.host, '127.0.0.1');
+            expect(query['scope'], driveFileScope);
+            expect(query['code_challenge_method'], 'S256');
+            expect(query['prompt'], contains('select_account'));
+            expect(query['state']!.length, greaterThan(32));
+            final client = HttpClient();
+            Future<int> callback(Map<String, String> p) async {
+              final req = await client.getUrl(
+                redirect.replace(queryParameters: p),
+              );
+              final response = await req.close();
+              await response.drain<void>();
+              return response.statusCode;
+            }
+
+            try {
+              expect(await callback({'state': 'forged', 'code': 'forged'}), 400);
+              expect(
+                await callback({
+                  'state': query['state']!,
+                  'code': 'approved-code',
+                }),
+                200,
+              );
+            } finally {
+              client.close(force: true);
+            }
+            return true;
+          },
+          timeout: const Duration(seconds: 3),
+        );
+        final result = await backend.request(
+          interactive: true,
+          chooseAccount: true,
+        );
+        expect(result?.refreshToken, 'synthetic-refresh');
+        expect(exchange!['code'], 'approved-code');
+        final challenge = base64Url
+            .encode(
+              sha256.convert(utf8.encode(exchange!['code_verifier']!)).bytes,
+            )
+            .replaceAll('=', '');
+        expect(challenge, opened!.queryParameters['code_challenge']);
+        expect(
+          exchange!['redirect_uri'],
+          opened!.queryParameters['redirect_uri'],
+        );
+        final refreshed = await backend.request(
+          interactive: false,
+          chooseAccount: false,
+          email: 'a@example.test',
+          refreshToken: 'synthetic-refresh',
+        );
+        expect(refreshed?.accessToken, 'synthetic-access');
+        expect(exchange!['grant_type'], 'refresh_token');
+        expect(exchange!['refresh_token'], 'synthetic-refresh');
+        expect(posts, 2);
+        expect(browsers, 1);
+        expect(local.reads, 0);
+        expect(backend.supportsLocalSecret, false);
+      },
+    );
+  }
 
   test(
     'Desktop deny and invalid grant fail without token or account fallback',
@@ -650,6 +664,46 @@ void main() {
       );
     },
   );
+
+  test('Rejected installed credential does not prompt or use local fallback', () async {
+    final local = _Store()..value = 'stale local configuration';
+    final backend = DesktopDriveAuthBackend(
+      clientId: '123-qa.apps.googleusercontent.com',
+      installedClientCredential: 'synthetic-build-credential',
+      clientConfigStore: local,
+      http: (method, uri, headers, form) async {
+        expect(form!['client_secret'], 'synthetic-build-credential');
+        return {
+          'error': 'invalid_client',
+          'error_description': 'synthetic-build-credential',
+          '_mangoHttpStatus': 401,
+        };
+      },
+    );
+    final auth = GoogleDriveAuth(
+      backend: backend,
+      store: _Store(),
+      identity: identity,
+    );
+    expect(auth.supportsDesktopClientSecret, false);
+    await expectLater(
+      backend.request(interactive: false, chooseAccount: false,
+        email: 'a@example.test', refreshToken: 'synthetic-refresh'),
+      throwsA(isA<DriveAuthException>()
+        .having((e) => e.code, 'code', DriveAuthCode.desktopBuildConfig)
+        .having((e) => e.requiresReauth, 'pauses automatic sync', true)
+        .having((e) => e.safeDiagnostic, 'diagnostic',
+          'tokenExchange · HTTP 401 · invalidClient')
+        .having((e) => e.toString(), 'redacted',
+          isNot(contains('synthetic-build-credential')))),
+    );
+    expect(local.reads, 0);
+    await expectLater(
+      auth.saveDesktopClientSecret('synthetic-fallback'),
+      throwsA(isA<DriveAuthException>()),
+    );
+    expect(local.writes, 0);
+  });
 
   test(
     'Import rejects wrong Desktop client, web client and malformed file without replacing config',

@@ -109,6 +109,10 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
                   'Google requires the registered Windows Desktop client secret. Configure it locally, then connect again.',
                   'Google требует Client secret зарегистрированного Windows Desktop клиента. Настройте его на этом устройстве, затем подключитесь снова.',
                 ),
+        DriveAuthCode.desktopBuildConfig => t(
+          'Google rejected this Windows app configuration. Update MANGOnotes or contact support.',
+          'Google отклонил конфигурацию приложения Windows. Обновите MANGOnotes или обратитесь в поддержку.',
+        ),
         DriveAuthCode.busy => t(
           'Authorization is already in progress.',
           'Авторизация уже выполняется.',

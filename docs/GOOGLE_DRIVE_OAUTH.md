@@ -32,14 +32,14 @@ Drive, use of a service account, or access to a user's Google password.
    app uses the documented installed-app system-browser loopback flow with
    a random localhost port and PKCE S256 (no custom URI, OOB, or WebView).
    Google's current desktop documentation describes `client_secret`
-   as optional for the token/refresh endpoint; the app does not compile a
-   secret into binaries. If that client returns `invalid_client` or the explicit `client_secret is missing` response, the Windows app offers
-   a local Desktop OAuth configuration dialog. The project owner can choose the
-   downloaded Desktop JSON (the installed client ID must match this build) or enters the
-   Desktop client secret directly in the obscured field on their device;
-   it is stored with Windows DPAPI for that client ID and sent only to
-   Google's HTTPS token endpoint. This is not a Google password, never
-   required on Android, and must not be sent in chat or committed.
+   as optional, but the registered Desktop client actually requires it.
+   For a distributable native build, use the installed-app credential
+   via the protected release build input described below. It is an
+   extractable public OAuth client credential, not a confidential app
+   secret or a user credential. This allows users to sign in with Google
+   without manually configuring OAuth. Local Desktop JSON/DPAPI setup
+   remains an optional developer fallback only in builds without the
+   installed credential.
 
 The same-project requirement is important for cross-platform access to files
 managed by this app. A folder with the same spelling that was created by a
@@ -59,10 +59,10 @@ External Testing audience, one consenting test account, and the sole
 The draft provider PR builds a separate signed QA Android APK and Windows QA portable package
 with these *public* settings scoped only to its pull-request workflow. It
 does not enable OAuth for unrelated production builds. Google registration
-can take several minutes or hours to propagate. No secret is required or
-embedded; the end user completes Google consent explicitly.
+can take several minutes or hours to propagate. The end user completes
+Google consent explicitly.
 
-## Build flags (public config only)
+## Build configuration
 
 Set `MANGO_GOOGLE_ANDROID_ENABLED=true` only after the actual Android app
 registration is complete and verified. Build via `build-android.ps1` or
@@ -73,7 +73,16 @@ Set `MANGO_GOOGLE_DESKTOP_CLIENT_ID` to the actual desktop OAuth client ID
 ending in `.apps.googleusercontent.com`, then use `build-windows.ps1`.
 The custom Windows AOT build forwards this public value to the compiler.
 CI can use project-owned repository variables for these public flags/ID;
-they are not user credentials. Do not set real IDs until the owner has
+they are not user credentials. For normal one-click Windows sign-in, supply
+the matching **Desktop installed-app** credential through the protected
+Actions secret `MANGO_GOOGLE_DESKTOP_CLIENT_SECRET`. The Windows build
+forwards it to the same-named Dart compile-time value. Do not expose it
+in workflow logs or plaintext config artifacts; do not use a Web OAuth
+client credential, API service account, or user's tokens/password.
+The compiled credential is inherently extractable from a distributed
+installed application; do not treat it as an authentication or security
+boundary. Developer-local builds without this input retain the optional
+DPAPI configuration fallback. Do not set real IDs until the owner has
 created and approved the project. Never store a Google password, access
 token, refresh token, or web-server client secret in Git, logs, or CI variables.
 
@@ -156,19 +165,42 @@ MANGOnotes, **not** that token exchange or Drive connection succeeded yet.
 Some registered Desktop clients require their Desktop client secret even with
 PKCE. For this configured client, an unauthenticated synthetic request proved
 that Google returns HTTP 400 `invalid_request` with the exact missing-client-
-secret description when the field is omitted. The app maps that known subtype
-to the local configuration dialog. Choose the matching Desktop OAuth JSON or
-enter only its client secret locally, then connect again. The imported JSON is
+secret description when the field is omitted. If the installed-app credential is built in, the app sends it only in
+the HTTPS token exchange/refresh form (not in the browser URL, logs or
+diagnostics); stale local configuration is ignored. A rejected build
+configuration prompts the user to update/contact support, not to supply
+developer credentials. In builds without a credential, that known error
+subtype opens the optional locally encrypted developer configuration
+dialog. Choose the matching Desktop OAuth JSON or enter only its client
+secret locally, then reconnect. The imported JSON is
 not copied or retained; only the validated client configuration is encrypted
 with DPAPI. An unrelated error description never activates this prompt and
 is never shown in logs/UI. Authorization errors expose only fixed phase names,
 HTTP status and allowlisted OAuth reason identifiers.
 
-For public distribution, a seamless desktop authorization flow requires a
-deliberate developer choice: installed-app credentials are extractable from
-a distributed binary, so no attempt should be made to pass a confidential
-web-client secret through the native application. If distributing the
-installed-client credential is not acceptable, retain the local owner
-configuration approach or design a separately authorized and properly
-secured server-backed OAuth service; do not silently substitute a web OAuth
-client into the desktop loopback flow.
+## Public distribution and branding
+
+Set the OAuth application Audience to External / In production only after
+the public homepage and privacy policy are published and the verified
+owner has confirmed branding, contact and scope configuration. The
+`drive.file` scope is non-sensitive; do not add broader scopes to avoid a
+setup problem. Google may require brand/identity verification to show the
+app name or logo. Follow the actual Verification Center requirements.
+Testing mode is limited to listed test users and may expire grants after
+seven days.
+
+Proposed GitHub Pages site: `https://ktl-deep.github.io/MANGOnotes/` and
+`https://ktl-deep.github.io/MANGOnotes/privacy.html` (deploy main/docs after
+owner review, not the QA build). Confirm that the Auth Platform accepts
+the owner-controlled authorized domain before entering URLs. Search
+Console supports a URL-prefix property with the exact Pages URL and
+Google-provided HTML verification file or meta tag. A URL-prefix property
+does not guarantee authorized-domain verification; if Google requires a
+base domain, verify the owner-controlled user Pages site or use an owned
+custom domain and DNS verification. Never invent verification strings.
+
+For distribution, see [Google installed apps](https://developers.google.com/identity/protocols/oauth2/native-app),
+[OAuth app audience](https://support.google.com/cloud/answer/15549945),
+[Brand verification](https://support.google.com/cloud/answer/13463073),
+[Search Console site ownership](https://support.google.com/webmasters/answer/9008080)
+and [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy).

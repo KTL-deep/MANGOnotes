@@ -32,6 +32,7 @@ enum DriveAuthCode {
   network,
   invalidResponse,
   desktopClientSecret,
+  desktopBuildConfig,
   busy,
 }
 
@@ -92,7 +93,8 @@ class DriveAuthException implements Exception {
   bool get requiresReauth =>
       code == DriveAuthCode.reauthRequired ||
       code == DriveAuthCode.accountMismatch ||
-      code == DriveAuthCode.desktopClientSecret;
+      code == DriveAuthCode.desktopClientSecret ||
+      code == DriveAuthCode.desktopBuildConfig;
   @override
   String toString() => switch (code) {
     DriveAuthCode.unavailable => 'Google Drive authorization is unavailable.',
@@ -109,6 +111,8 @@ class DriveAuthException implements Exception {
       'Google Drive authorization returned an invalid response.',
     DriveAuthCode.desktopClientSecret =>
       'The registered desktop OAuth client requires local configuration.',
+    DriveAuthCode.desktopBuildConfig =>
+      'The registered Desktop OAuth build configuration was rejected.',
     DriveAuthCode.busy => 'Google Drive authorization is already in progress.',
   };
 }
@@ -532,6 +536,9 @@ DriveAuthBackend _nativeBackend() {
     }
     return DesktopDriveAuthBackend(
       clientId: clientId,
+      installedClientCredential: const String.fromEnvironment(
+        'MANGO_GOOGLE_DESKTOP_CLIENT_SECRET',
+      ),
       clientConfigStore: _SecureDriveStore('.google-drive-desktop-client.enc'),
     );
   }
@@ -628,30 +635,37 @@ String _randomUrl(int bytes) {
 }
 
 /// Windows installed-app OAuth2. No embedded webview or Android loopback.
-/// The client ID is public. Google's current desktop documentation makes
-/// client_secret optional; we never embed a project secret or a user token.
+/// The installed-app client ID and distributed credential identify a public
+/// OAuth client; the credential is extractable and must not be a confidential
+/// web-server secret. PKCE and state remain mandatory. No user token is built in.
 class DesktopDriveAuthBackend implements DriveAuthBackend {
   DesktopDriveAuthBackend({
     required this.clientId,
+    String installedClientCredential = '',
     DriveHttp? http,
     DriveBrowser? browser,
     DriveAuthStore? clientConfigStore,
     Duration timeout = const Duration(minutes: 3),
-  }) : _http = http ?? _googleHttp,
+  }) : _installedClientCredential = installedClientCredential.trim(),
+       _http = http ?? _googleHttp,
        _browser = browser ?? ((url) => Native.openUrl(url.toString())),
        _clientConfigStore = clientConfigStore,
        _timeout = timeout;
   final String clientId;
+  final String _installedClientCredential;
   final DriveHttp _http;
   final DriveBrowser _browser;
   final DriveAuthStore? _clientConfigStore;
   final Duration _timeout;
 
-  bool get supportsLocalSecret => _clientConfigStore != null;
+  /// A distributed credential takes precedence over stale developer-local
+  /// configuration, even if the build credential is rejected by Google.
+  bool get supportsLocalSecret =>
+      _installedClientCredential.isEmpty && _clientConfigStore != null;
 
   Future<void> saveLocalSecret(String secret) async {
     final store = _clientConfigStore;
-    if (store == null)
+    if (store == null || !supportsLocalSecret)
       throw const DriveAuthException(DriveAuthCode.unavailable);
     final value = secret.trim();
     if (!RegExp(r'^[A-Za-z0-9._~-]{8,512}$').hasMatch(value)) {
@@ -666,6 +680,9 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
   /// Read Google's downloaded Desktop JSON in memory only. Do not copy its
   /// endpoints, store the document, or accept a different application's ID.
   Future<void> importLocalConfiguration(String contents) async {
+    if (!supportsLocalSecret) {
+      throw const DriveAuthException(DriveAuthCode.unavailable);
+    }
     String value;
     try {
       if (contents.length > 32768) throw const FormatException();
@@ -839,14 +856,30 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
     Map<String, String> fields, {
     required bool refresh,
   }) async {
-    final localSecret = await _readLocalSecret();
+    final String? clientCredential;
+    if (_installedClientCredential.isNotEmpty) {
+      if (!RegExp(r'^[A-Za-z0-9._~-]{8,512}$').hasMatch(
+        _installedClientCredential,
+      )) {
+        throw const DriveAuthException(
+          DriveAuthCode.desktopBuildConfig,
+          phase: DriveAuthPhase.tokenExchange,
+        );
+      }
+      clientCredential = _installedClientCredential;
+    } else {
+      clientCredential = await _readLocalSecret();
+    }
     Map<String, dynamic> json;
     try {
       json = await _http(
         'POST',
         Uri.https('oauth2.googleapis.com', '/token'),
         {'Content-Type': 'application/x-www-form-urlencoded'},
-        {...fields, if (localSecret != null) 'client_secret': localSecret},
+        {
+          ...fields,
+          if (clientCredential != null) 'client_secret': clientCredential,
+        },
       );
     } on DriveAuthException catch (error) {
       throw error.inPhase(DriveAuthPhase.tokenExchange);
@@ -888,6 +921,9 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
       throw DriveAuthException(
         error == 'invalid_grant'
             ? DriveAuthCode.reauthRequired
+            : _installedClientCredential.isNotEmpty &&
+                  (missingSecret || error == 'invalid_client')
+            ? DriveAuthCode.desktopBuildConfig
             : supportsLocalSecret &&
                   (missingSecret || error == 'invalid_client')
             ? DriveAuthCode.desktopClientSecret
