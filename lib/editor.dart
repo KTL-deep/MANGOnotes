@@ -17,6 +17,7 @@ import 'editor/file_drop_target.dart';
 import 'editor/inline_tag.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
+import 'ui/voice_note.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
@@ -776,6 +777,7 @@ class NoteEditor extends StatefulWidget {
   final bool showInlineTags;
   final String globalSearchQuery;
   final Future<String?> Function(String)? linkTitleLookup;
+  final VoiceAudioBackend? voiceAudioBackend;
   const NoteEditor({
     super.key,
     required this.note,
@@ -788,6 +790,7 @@ class NoteEditor extends StatefulWidget {
     this.showInlineTags = true,
     this.globalSearchQuery = '',
     this.linkTitleLookup,
+    this.voiceAudioBackend,
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -796,6 +799,8 @@ class NoteEditor extends StatefulWidget {
 typedef _ListPoint = ({String id, int offset});
 
 class NoteEditorState extends State<NoteEditor> {
+  late final VoiceAudioBackend _voiceAudio = widget.voiceAudioBackend ?? NativeVoiceAudio();
+  bool _voiceDialogOpen = false;
   SearchQuery? get _globalSearch => !note.locked && !note.purged && note.deleted == null &&
       widget.globalSearchQuery.trim().isNotEmpty ? SearchQuery(widget.globalSearchQuery) : null;
   bool _findOpen = false;
@@ -2186,7 +2191,8 @@ class NoteEditorState extends State<NoteEditor> {
     );
   }
 
-  void _insertAttachments(List<DroppedAttachment> files, {required int index}) {
+  void _insertAttachments(List<DroppedAttachment> files, {required int index,
+      Map<String, dynamic> voiceMetadata = const {}}) {
     final targetNote = note;
     final after = index < note.blocks.length ? note.blocks[index] : null;
     final reuseParagraph =
@@ -2212,6 +2218,7 @@ class NoteEditorState extends State<NoteEditor> {
             'type': 'file',
             'name': file.name,
             'data': file.data,
+            ...voiceMetadata,
           },
       ]);
       if (!reuseParagraph) note.blocks.insert(index + files.length, paragraph);
@@ -4799,6 +4806,32 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  Future<void> recordVoiceNote() async {
+    if (_voiceDialogOpen || !_voiceAudio.supported || note.locked || !_canFind) return;
+    final targetNote = note;
+    final targetBlock = activeId;
+    bool allowed() => mounted && identical(note, targetNote) &&
+        !targetNote.locked && !targetNote.purged && targetNote.deleted == null;
+    _voiceDialogOpen = true;
+    VoiceClip? clip;
+    try {
+      clip = await showDialog<VoiceClip>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => VoiceRecorderDialog(backend: _voiceAudio,
+          translate: lib.t, isAllowed: allowed),
+      );
+    } finally { _voiceDialogOpen = false; }
+    if (clip == null || !allowed()) return;
+    final timestamp = DateTime.now().toIso8601String().substring(0, 19)
+        .replaceAll('T', ' ').replaceAll(':', '-');
+    final name = '${lib.t('Voice note', 'Голосовая заметка')} $timestamp.m4a';
+    final index = targetNote.blocks.indexWhere((b) => b['id'] == targetBlock);
+    _insertAttachments([(name: name, data: clip.data)],
+        index: index < 0 ? targetNote.blocks.length : index + 1,
+        voiceMetadata: {'voiceDurationMs': clip.durationMs});
+  }
+
   Future<void> attach() async {
     try {
       final file = await Native.pick();
@@ -5674,9 +5707,17 @@ class NoteEditorState extends State<NoteEditor> {
             ),
             FocusTool(
               'focus-attach',
-              lib.t('Attach a file', 'Прикрепить файл'),
+              _voiceAudio.supported && !note.locked
+                  ? lib.t('Attachments','Вложения')
+                  : lib.t('Attach a file', 'Прикрепить файл'),
               AppIcons.attachments,
-              attach,
+              _voiceAudio.supported && !note.locked ? null : attach,
+              choices: _voiceAudio.supported && !note.locked ? [
+                FocusTool('focus-attach-file', lib.t('Attach a file','Прикрепить файл'),
+                    AppIcons.attachments, attach),
+                FocusTool('focus-voice-note', lib.t('Record voice note','Голосовая заметка'),
+                    Icons.mic_none, recordVoiceNote),
+              ] : const [],
             ),
             FocusTool(
               'focus-highlight',
@@ -8062,6 +8103,45 @@ class NoteEditorState extends State<NoteEditor> {
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
             preview,
           ]);
+        }
+        if (_voiceAudio.supported && !note.locked && !note.purged &&
+            note.deleted == null && RegExp(r'\.(m4a|mp3|wav|ogg)$',
+                caseSensitive: false).hasMatch(name)) {
+          final owner = note;
+          bool allowed() => mounted && identical(note, owner) && !owner.locked &&
+              !owner.purged && owner.deleted == null &&
+              owner.blocks.any((block) => identical(block, b));
+          Future<String> loadAudio() async {
+            if (!allowed()) return '';
+            if (rawData.isNotEmpty) return rawData;
+            final path = b['relPath'] as String?;
+            if (path == null) return '';
+            final data = await lib.attachments.readBase64(path) ?? '';
+            return allowed() ? data : '';
+          }
+          Future<void> openAudio(bool save) async {
+            try {
+              final data = await loadAudio();
+              if (!allowed() || data.isEmpty) return;
+              if (save) {
+                await Native.saveToDownloads(name, data);
+              } else {
+                await Native.open(name, data);
+              }
+            } catch (e) { error(e); }
+          }
+          return VoiceAttachmentPlayer(
+            key: ValueKey((owner.id, b['id'], cacheHint)),
+            backend: _voiceAudio, name: name, loadData: loadAudio,
+            translate: lib.t, isAllowed: allowed, globalSearch: _globalSearch,
+            durationMs: (b['voiceDurationMs'] as num?)?.toInt() ?? 0,
+            onOpen: () => openAudio(false), onSave: () => openAudio(true),
+            onDelete: () {
+              if (!allowed()) return;
+              setState(() => owner.blocks.remove(b));
+              recordChange();
+            },
+          );
         }
         if (!note.locked &&
             !note.purged &&
