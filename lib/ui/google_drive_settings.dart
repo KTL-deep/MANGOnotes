@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../sync/google_drive_auth.dart';
+import '../platform.dart';
 import '../data/google_drive_diagnostics.dart';
 import 'compact_settings_switch.dart';
 import 'theme.dart';
@@ -79,7 +82,7 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
 
   String _failure(Object e) {
     if (e is DriveAuthException) {
-      return switch (e.code) {
+      final message = switch (e.code) {
         DriveAuthCode.reauthRequired || DriveAuthCode.accountMismatch => t(
           'Reconnect the saved Google account.',
           'Подключите сохранённый аккаунт Google заново.',
@@ -96,10 +99,16 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
           'Could not securely save the connection.',
           'Не удалось безопасно сохранить подключение.',
         ),
-        DriveAuthCode.desktopClientSecret => t(
-          'Google requires the desktop OAuth client configuration. Enter it locally.',
-          'Google требует настройки настольного OAuth-клиента. Введите её на этом устройстве.',
-        ),
+        DriveAuthCode.desktopClientSecret =>
+          e.phase == DriveAuthPhase.localClientConfig
+              ? t(
+                  'Choose a valid Desktop OAuth JSON for this MANGOnotes client, or enter its client secret locally.',
+                  'Выберите правильный Desktop OAuth JSON для этого клиента MANGOnotes или введите Client secret на устройстве.',
+                )
+              : t(
+                  'Google requires the registered Windows Desktop client secret. Configure it locally, then connect again.',
+                  'Google требует Client secret зарегистрированного Windows Desktop клиента. Настройте его на этом устройстве, затем подключитесь снова.',
+                ),
         DriveAuthCode.busy => t(
           'Authorization is already in progress.',
           'Авторизация уже выполняется.',
@@ -113,6 +122,8 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
           'Не удалось подключиться к Google Drive. Повторите попытку.',
         ),
       };
+      final detail = e.safeDiagnostic;
+      return detail.isEmpty ? message : '$message [$detail]';
     }
     // Never print native/HTTP failure details containing token-bearing data.
     return googleDriveDiagnostic(e, russian: widget.russian);
@@ -144,15 +155,43 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
 
   Future<void> _configureDesktopSecret() => _run(() async {
     if (!widget.auth.supportsDesktopClientSecret) return;
-    final action = await showDialog<({bool clear, String? secret})>(
+    final action = await showDialog<({String action, String? secret})>(
       context: context,
       builder: (ctx) => _DesktopSecretDialog(russian: widget.russian),
     );
     if (!mounted || action == null) return;
-    if (action.clear) {
-      await widget.auth.clearDesktopClientSecret();
-    } else {
-      await widget.auth.saveDesktopClientSecret(action.secret ?? '');
+    switch (action.action) {
+      case 'clear':
+        await widget.auth.clearDesktopClientSecret();
+        break;
+      case 'import':
+        // File chooser is local only. Do not retain, copy or upload the JSON.
+        final file = await Native.pick();
+        if (file == null || !mounted) return;
+        String contents;
+        try {
+          final name = file['name'];
+          final encoded = file['data'];
+          if (name is! String ||
+              !name.toLowerCase().endsWith('.json') ||
+              encoded is! String ||
+              encoded.length > 43696) {
+            throw const FormatException();
+          }
+          contents = utf8.decode(base64Decode(encoded));
+        } catch (_) {
+          throw const DriveAuthException(
+            DriveAuthCode.desktopClientSecret,
+            phase: DriveAuthPhase.localClientConfig,
+          );
+        }
+        await widget.auth.importDesktopClientConfiguration(contents);
+        break;
+      case 'save':
+        await widget.auth.saveDesktopClientSecret(action.secret ?? '');
+        break;
+      default:
+        return;
     }
     if (mounted) setState(() => _needsDesktopSecret = false);
   });
@@ -414,9 +453,16 @@ class _DesktopSecretDialogState extends State<_DesktopSecretDialog> {
         children: [
           Text(
             t(
-              'Enter the client secret from the registered Desktop app in Google Cloud, not your Google password. It stays encrypted on this device.',
-              'Введите Client secret зарегистрированного приложения Desktop в Google Cloud, не пароль Google. Он сохранится в зашифрованном виде только на этом устройстве.',
+              'Import the JSON downloaded for the registered Desktop app in Google Cloud, or enter its client secret. Do not enter your Google password. The credential stays encrypted on this device.',
+              'Выберите JSON-файл зарегистрированного приложения Desktop в Google Cloud или введите его Client secret. Не вводите пароль Google. Данные сохраняются зашифрованными только на этом устройстве.',
             ),
+          ),
+          const SizedBox(height: PanelSpacing.item),
+          OutlinedButton(
+            key: const ValueKey('drive-desktop-secret-import'),
+            onPressed: () =>
+                Navigator.pop(context, (action: 'import', secret: null)),
+            child: Text(t('Import Desktop JSON', 'Импорт Desktop JSON')),
           ),
           const SizedBox(height: PanelSpacing.item),
           TextField(
@@ -435,7 +481,8 @@ class _DesktopSecretDialogState extends State<_DesktopSecretDialog> {
     actions: [
       TextButton(
         key: const ValueKey('drive-desktop-secret-clear'),
-        onPressed: () => Navigator.pop(context, (clear: true, secret: null)),
+        onPressed: () =>
+            Navigator.pop(context, (action: 'clear', secret: null)),
         child: Text(t('Clear', 'Очистить')),
       ),
       TextButton(
@@ -446,7 +493,7 @@ class _DesktopSecretDialogState extends State<_DesktopSecretDialog> {
       FilledButton(
         key: const ValueKey('drive-desktop-secret-save'),
         onPressed: () =>
-            Navigator.pop(context, (clear: false, secret: _controller.text)),
+            Navigator.pop(context, (action: 'save', secret: _controller.text)),
         child: Text(t('Save', 'Сохранить')),
       ),
     ],

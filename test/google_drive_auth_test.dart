@@ -537,4 +537,154 @@ void main() {
       expect(requests.last.containsKey('client_secret'), false);
     },
   );
+  test(
+    'Actual Google HTTP400 missing-client-secret subtype prompts secure local setup, unrelated errors stay redacted',
+    () async {
+      final localConfig = _Store();
+      final pending = <Map<String, dynamic>>[
+        {
+          'error': 'invalid_request',
+          'error_description': 'client_secret is missing.',
+          '_mangoHttpStatus': 400,
+        },
+        {
+          'error': 'invalid_request',
+          'error_description':
+              'unrelated secret or literal client_secret is missing. with token=PRIVATE',
+          '_mangoHttpStatus': 400,
+        },
+        {
+          'error': 'invalid_client',
+          'error_description': 'do not expose PRIVATE',
+          '_mangoHttpStatus': 401,
+        },
+        {
+          'access_token': 'synthetic-access',
+          'expires_in': 3600,
+          'scope': driveFileScope,
+          'token_type': 'Bearer',
+        },
+      ];
+      final forms = <Map<String, String>>[];
+      final backend = DesktopDriveAuthBackend(
+        clientId: '123-qa.apps.googleusercontent.com',
+        clientConfigStore: localConfig,
+        http: (method, uri, headers, form) async {
+          expect(uri.toString(), 'https://oauth2.googleapis.com/token');
+          forms.add(Map.of(form!));
+          return pending.removeAt(0);
+        },
+        browser: (_) async => throw StateError('No browser on refresh'),
+      );
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: _Store(),
+        identity: identity,
+      );
+      Future<DriveTokens?> refresh() => backend.request(
+        interactive: false,
+        chooseAccount: false,
+        email: 'zero@example.test',
+        refreshToken: 'synthetic-refresh',
+      );
+      await expectLater(
+        refresh(),
+        throwsA(
+          isA<DriveAuthException>()
+              .having((e) => e.code, 'code', DriveAuthCode.desktopClientSecret)
+              .having(
+                (e) => e.safeDiagnostic,
+                'diagnostic',
+                'tokenExchange · HTTP 400 · missingClientSecret',
+              ),
+        ),
+      );
+      expect(localConfig.value, isNull);
+      await expectLater(
+        refresh(),
+        throwsA(
+          isA<DriveAuthException>()
+              .having((e) => e.code, 'code', DriveAuthCode.invalidResponse)
+              .having(
+                (e) => e.safeDiagnostic,
+                'diagnostic',
+                'tokenExchange · HTTP 400 · invalidRequest',
+              )
+              .having(
+                (e) => e.toString().contains('PRIVATE'),
+                'no raw response',
+                false,
+              ),
+        ),
+      );
+      await expectLater(
+        refresh(),
+        throwsA(
+          isA<DriveAuthException>()
+              .having((e) => e.code, 'code', DriveAuthCode.desktopClientSecret)
+              .having(
+                (e) => e.safeDiagnostic,
+                'diagnostic',
+                'tokenExchange · HTTP 401 · invalidClient',
+              ),
+        ),
+      );
+      final json = jsonEncode({
+        'installed': {
+          'client_id': '123-qa.apps.googleusercontent.com',
+          'client_secret': 'synthetic-client-secret',
+          'token_uri': 'https://untrusted.example/should-not-be-used',
+        },
+      });
+      await auth.importDesktopClientConfiguration(json);
+      final persisted = jsonDecode(localConfig.value!);
+      expect(persisted, {
+        'clientId': '123-qa.apps.googleusercontent.com',
+        'secret': 'synthetic-client-secret',
+      });
+      expect((await refresh())?.accessToken, 'synthetic-access');
+      expect(forms.last['client_secret'], 'synthetic-client-secret');
+      expect(
+        forms.take(3).every((form) => !form.containsKey('client_secret')),
+        true,
+      );
+    },
+  );
+
+  test(
+    'Import rejects wrong Desktop client, web client and malformed file without replacing config',
+    () async {
+      final store = _Store();
+      final backend = DesktopDriveAuthBackend(
+        clientId: '123-qa.apps.googleusercontent.com',
+        clientConfigStore: store,
+      );
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: _Store(),
+        identity: identity,
+      );
+      await auth.saveDesktopClientSecret('synthetic-existing-secret');
+      final before = store.value;
+      for (final contents in [
+        '{"installed":{"client_id":"OTHER","client_secret":"synthetic-wrong-secret"}}',
+        '{"web":{"client_id":"123-qa.apps.googleusercontent.com","client_secret":"synthetic-web-secret"}}',
+        '{}',
+        'not JSON',
+        List.filled(32769, 'x').join(),
+      ]) {
+        await expectLater(
+          auth.importDesktopClientConfiguration(contents),
+          throwsA(
+            isA<DriveAuthException>().having(
+              (e) => e.code,
+              'code',
+              DriveAuthCode.desktopClientSecret,
+            ),
+          ),
+        );
+        expect(store.value, before);
+      }
+    },
+  );
 }

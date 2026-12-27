@@ -35,14 +35,64 @@ enum DriveAuthCode {
   busy,
 }
 
+enum DriveAuthPhase {
+  loopback,
+  browser,
+  callback,
+  tokenExchange,
+  driveIdentity,
+  localClientConfig,
+}
+
+enum DriveOAuthFailure {
+  missingClientSecret,
+  invalidClient,
+  invalidGrant,
+  invalidRequest,
+  unauthorizedClient,
+  invalidScope,
+  accessDenied,
+  unsupportedGrantType,
+  other,
+}
+
 /// Messages are intentionally fixed; OAuth responses/URLs/tokens never appear
 /// in exceptions, preferences, console output, or sync status messages.
 class DriveAuthException implements Exception {
-  const DriveAuthException(this.code);
+  const DriveAuthException(
+    this.code, {
+    this.phase,
+    this.httpStatus,
+    this.oauthFailure,
+  });
   final DriveAuthCode code;
+  final DriveAuthPhase? phase;
+  final int? httpStatus;
+  final DriveOAuthFailure? oauthFailure;
+
+  /// Only fixed identifiers and a valid HTTP status are exposed.
+  String get safeDiagnostic {
+    final status = httpStatus;
+    return [
+      if (phase != null) phase!.name,
+      if (status != null && status >= 100 && status <= 599) 'HTTP $status',
+      if (oauthFailure != null) oauthFailure!.name,
+    ].join(' · ');
+  }
+
+  DriveAuthException inPhase(DriveAuthPhase value) => phase != null
+      ? this
+      : DriveAuthException(
+          code,
+          phase: value,
+          httpStatus: httpStatus,
+          oauthFailure: oauthFailure,
+        );
+
   bool get requiresReauth =>
       code == DriveAuthCode.reauthRequired ||
-      code == DriveAuthCode.accountMismatch;
+      code == DriveAuthCode.accountMismatch ||
+      code == DriveAuthCode.desktopClientSecret;
   @override
   String toString() => switch (code) {
     DriveAuthCode.unavailable => 'Google Drive authorization is unavailable.',
@@ -234,6 +284,16 @@ class GoogleDriveAuth {
     await backend.saveLocalSecret(secret);
   });
 
+  Future<void> importDesktopClientConfiguration(String contents) => _serial(
+    () async {
+      final backend = _backend;
+      if (backend is! DesktopDriveAuthBackend || !backend.supportsLocalSecret) {
+        throw const DriveAuthException(DriveAuthCode.unavailable);
+      }
+      await backend.importLocalConfiguration(contents);
+    },
+  );
+
   Future<void> clearDesktopClientSecret() => _serial(() async {
     final backend = _backend;
     if (backend is DesktopDriveAuthBackend) await backend.clearLocalSecret();
@@ -291,11 +351,27 @@ class GoogleDriveAuth {
     if (tokens.accessToken.isEmpty ||
         tokens.scopes.length != 1 ||
         !tokens.scopes.contains(driveFileScope)) {
-      throw const DriveAuthException(DriveAuthCode.insufficientScope);
+      throw const DriveAuthException(
+        DriveAuthCode.insufficientScope,
+        phase: DriveAuthPhase.tokenExchange,
+      );
     }
-    final account = await _identity(tokens.accessToken);
+    DriveAccount account;
+    try {
+      account = await _identity(tokens.accessToken);
+    } on DriveAuthException catch (error) {
+      throw error.inPhase(DriveAuthPhase.driveIdentity);
+    } catch (_) {
+      throw const DriveAuthException(
+        DriveAuthCode.network,
+        phase: DriveAuthPhase.driveIdentity,
+      );
+    }
     if (account.id.isEmpty || account.email.isEmpty) {
-      throw const DriveAuthException(DriveAuthCode.invalidResponse);
+      throw const DriveAuthException(
+        DriveAuthCode.invalidResponse,
+        phase: DriveAuthPhase.driveIdentity,
+      );
     }
     return account;
   }
@@ -579,17 +655,44 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
       throw const DriveAuthException(DriveAuthCode.unavailable);
     final value = secret.trim();
     if (!RegExp(r'^[A-Za-z0-9._~-]{8,512}$').hasMatch(value)) {
-      throw const DriveAuthException(DriveAuthCode.desktopClientSecret);
+      throw const DriveAuthException(
+        DriveAuthCode.desktopClientSecret,
+        phase: DriveAuthPhase.localClientConfig,
+      );
     }
     await store.write(jsonEncode({'clientId': clientId, 'secret': value}));
+  }
+
+  /// Read Google's downloaded Desktop JSON in memory only. Do not copy its
+  /// endpoints, store the document, or accept a different application's ID.
+  Future<void> importLocalConfiguration(String contents) async {
+    String value;
+    try {
+      if (contents.length > 32768) throw const FormatException();
+      final data = jsonDecode(contents);
+      if (data is! Map || data.containsKey('web'))
+        throw const FormatException();
+      final installed = data['installed'];
+      if (installed is! Map ||
+          installed['client_id'] != clientId ||
+          installed['client_secret'] is! String)
+        throw const FormatException();
+      value = installed['client_secret'] as String;
+    } catch (_) {
+      throw const DriveAuthException(
+        DriveAuthCode.desktopClientSecret,
+        phase: DriveAuthPhase.localClientConfig,
+      );
+    }
+    await saveLocalSecret(value);
   }
 
   Future<void> clearLocalSecret() async => _clientConfigStore?.clear();
 
   Future<String?> _readLocalSecret() async {
-    final raw = await _clientConfigStore?.read();
-    if (raw == null) return null;
     try {
+      final raw = await _clientConfigStore?.read();
+      if (raw == null) return null;
       final config = jsonDecode(raw);
       if (config is! Map || config['clientId'] != clientId) return null;
       final value = config['secret'];
@@ -599,7 +702,10 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
       }
       return value;
     } catch (_) {
-      throw const DriveAuthException(DriveAuthCode.secureStorage);
+      throw const DriveAuthException(
+        DriveAuthCode.desktopClientSecret,
+        phase: DriveAuthPhase.localClientConfig,
+      );
     }
   }
 
@@ -640,6 +746,7 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
     final state = _randomUrl(32);
     HttpServer? server;
     StreamSubscription<HttpRequest>? subscription;
+    var phase = DriveAuthPhase.loopback;
     try {
       server = await HttpServer.bind(
         InternetAddress.loopbackIPv4,
@@ -683,7 +790,7 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
         request.response.statusCode = valid ? 200 : 400;
         request.response.write(
           valid
-              ? '<!doctype html><meta charset="utf-8"><title>MANGOnotes</title>You can return to MANGOnotes.'
+              ? '<!doctype html><meta charset="utf-8"><title>MANGOnotes</title>Authorization response received. Return to MANGOnotes to finish connecting.'
               : '<!doctype html><title>MANGOnotes</title>Invalid authorization response.',
         );
         try {
@@ -700,25 +807,28 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
           }
         }
       });
+      phase = DriveAuthPhase.browser;
       if (!await _browser(auth)) {
         throw const DriveAuthException(DriveAuthCode.unavailable);
       }
+      phase = DriveAuthPhase.callback;
       final result = await received.future.timeout(_timeout);
       if (result.failed)
         throw const DriveAuthException(DriveAuthCode.invalidResponse);
       final code = result.code;
       if (code == null) return null;
-      return _exchange({
+      phase = DriveAuthPhase.tokenExchange;
+      return await _exchange({
         'client_id': clientId,
         'grant_type': 'authorization_code',
         'code': code,
         'redirect_uri': redirect,
         'code_verifier': verifier,
       }, refresh: false);
-    } on DriveAuthException {
-      rethrow;
+    } on DriveAuthException catch (error) {
+      throw error.inPhase(phase);
     } catch (_) {
-      throw const DriveAuthException(DriveAuthCode.network);
+      throw DriveAuthException(DriveAuthCode.network, phase: phase);
     } finally {
       await subscription?.cancel();
       await server?.close(force: true);
@@ -730,19 +840,61 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
     required bool refresh,
   }) async {
     final localSecret = await _readLocalSecret();
-    final json = await _http(
-      'POST',
-      Uri.https('oauth2.googleapis.com', '/token'),
-      {'Content-Type': 'application/x-www-form-urlencoded'},
-      {...fields, if (localSecret != null) 'client_secret': localSecret},
-    );
-    if (json['error'] != null) {
+    Map<String, dynamic> json;
+    try {
+      json = await _http(
+        'POST',
+        Uri.https('oauth2.googleapis.com', '/token'),
+        {'Content-Type': 'application/x-www-form-urlencoded'},
+        {...fields, if (localSecret != null) 'client_secret': localSecret},
+      );
+    } on DriveAuthException catch (error) {
+      throw error.inPhase(DriveAuthPhase.tokenExchange);
+    } catch (_) {
+      throw const DriveAuthException(
+        DriveAuthCode.network,
+        phase: DriveAuthPhase.tokenExchange,
+      );
+    }
+    final status = json['_mangoHttpStatus'] is int
+        ? json['_mangoHttpStatus'] as int
+        : null;
+    final error = json['error'];
+    if (error != null) {
+      // Google Desktop clients may require client_secret even with valid PKCE.
+      // Live HTTP 400 evidence: invalid_request, "client_secret is missing."
+      // Match only the known exact subtype, never expose arbitrary response text.
+      final description = json['error_description'];
+      final missingSecret =
+          error == 'invalid_request' &&
+          description is String &&
+          const {
+            'client_secret is missing.',
+            'client_secret is missing',
+          }.contains(description.trim().toLowerCase());
+      final reason = missingSecret
+          ? DriveOAuthFailure.missingClientSecret
+          : switch (error) {
+              'invalid_client' => DriveOAuthFailure.invalidClient,
+              'invalid_grant' => DriveOAuthFailure.invalidGrant,
+              'invalid_request' => DriveOAuthFailure.invalidRequest,
+              'unauthorized_client' => DriveOAuthFailure.unauthorizedClient,
+              'invalid_scope' => DriveOAuthFailure.invalidScope,
+              'access_denied' => DriveOAuthFailure.accessDenied,
+              'unsupported_grant_type' =>
+                DriveOAuthFailure.unsupportedGrantType,
+              _ => DriveOAuthFailure.other,
+            };
       throw DriveAuthException(
-        json['error'] == 'invalid_grant'
+        error == 'invalid_grant'
             ? DriveAuthCode.reauthRequired
-            : json['error'] == 'invalid_client' && supportsLocalSecret
+            : supportsLocalSecret &&
+                  (missingSecret || error == 'invalid_client')
             ? DriveAuthCode.desktopClientSecret
             : DriveAuthCode.invalidResponse,
+        phase: DriveAuthPhase.tokenExchange,
+        httpStatus: status,
+        oauthFailure: reason,
       );
     }
     final access = json['access_token'];
@@ -757,7 +909,11 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
         (scope == null && !refresh) ||
         (scope != null && scope is! String) ||
         (newRefresh != null && (newRefresh is! String || newRefresh.isEmpty))) {
-      throw const DriveAuthException(DriveAuthCode.invalidResponse);
+      throw DriveAuthException(
+        DriveAuthCode.invalidResponse,
+        phase: DriveAuthPhase.tokenExchange,
+        httpStatus: status,
+      );
     }
     return DriveTokens(
       accessToken: access,
@@ -795,7 +951,10 @@ Future<DriveAccount> _lookupIdentity(String token) async {
       user['emailAddress'] is! String ||
       (user['permissionId'] as String).isEmpty ||
       (user['emailAddress'] as String).isEmpty) {
-    throw const DriveAuthException(DriveAuthCode.invalidResponse);
+    throw const DriveAuthException(
+      DriveAuthCode.invalidResponse,
+      phase: DriveAuthPhase.driveIdentity,
+    );
   }
   return DriveAccount(
     user['permissionId'] as String,
@@ -810,6 +969,11 @@ Future<Map<String, dynamic>> _googleHttp(
   Map<String, String>? form,
 ) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  final tokenEndpoint = uri.host == 'oauth2.googleapis.com';
+  final phase = tokenEndpoint
+      ? DriveAuthPhase.tokenExchange
+      : DriveAuthPhase.driveIdentity;
+  int? status;
   // Dedicated client for known Google HTTPS endpoints; never forward tokens to redirects.
   try {
     return await (() async {
@@ -830,31 +994,57 @@ Future<Map<String, dynamic>> _googleHttp(
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );
+      status = response.statusCode;
       final bytes = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
         if (bytes.length + chunk.length > 65536) {
-          throw const DriveAuthException(DriveAuthCode.invalidResponse);
+          throw DriveAuthException(
+            DriveAuthCode.invalidResponse,
+            phase: phase,
+            httpStatus: status,
+          );
         }
         bytes.addAll(chunk);
       }
-      if (response.statusCode == 401) {
-        throw const DriveAuthException(DriveAuthCode.reauthRequired);
+      if (!tokenEndpoint && response.statusCode == 401) {
+        throw DriveAuthException(
+          DriveAuthCode.reauthRequired,
+          phase: phase,
+          httpStatus: status,
+        );
       }
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map<String, dynamic>) {
-        throw const DriveAuthException(DriveAuthCode.invalidResponse);
+        throw DriveAuthException(
+          DriveAuthCode.invalidResponse,
+          phase: phase,
+          httpStatus: status,
+        );
       }
       if (response.statusCode != 200 &&
-          !(uri.host == 'oauth2.googleapis.com' &&
-              decoded['error'] is String)) {
-        throw const DriveAuthException(DriveAuthCode.network);
+          !(tokenEndpoint && decoded['error'] is String)) {
+        throw DriveAuthException(
+          DriveAuthCode.network,
+          phase: phase,
+          httpStatus: status,
+        );
       }
-      return decoded;
+      return {...decoded, '_mangoHttpStatus': status};
     })().timeout(const Duration(seconds: 25));
   } on DriveAuthException {
     rethrow;
+  } on FormatException {
+    throw DriveAuthException(
+      DriveAuthCode.invalidResponse,
+      phase: phase,
+      httpStatus: status,
+    );
   } catch (_) {
-    throw const DriveAuthException(DriveAuthCode.network);
+    throw DriveAuthException(
+      DriveAuthCode.network,
+      phase: phase,
+      httpStatus: status,
+    );
   } finally {
     client.close(force: true);
   }

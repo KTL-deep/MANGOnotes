@@ -33,8 +33,9 @@ Drive, use of a service account, or access to a user's Google password.
    a random localhost port and PKCE S256 (no custom URI, OOB, or WebView).
    Google's current desktop documentation describes `client_secret`
    as optional for the token/refresh endpoint; the app does not compile a
-   secret into binaries. If that client returns `invalid_client`, the Windows app offers
-   a local Desktop OAuth configuration dialog. The project owner enters the
+   secret into binaries. If that client returns `invalid_client` or the explicit `client_secret is missing` response, the Windows app offers
+   a local Desktop OAuth configuration dialog. The project owner can choose the
+   downloaded Desktop JSON (the installed client ID must match this build) or enters the
    Desktop client secret directly in the obscured field on their device;
    it is stored with Windows DPAPI for that client ID and sent only to
    Google's HTTPS token endpoint. This is not a Google password, never
@@ -147,3 +148,27 @@ their exchange into the separate test root. Do not enter real notes or
 share Google credentials in chat/CI. A test account or a consenting owner
 is required for real OAuth, and the QA app must not be published as a stable
 release. Cleanup of any test root in Drive is a separate explicit action.
+
+### Windows Desktop token response clarification
+
+A browser callback page confirms that Google's authorization response reached
+MANGOnotes, **not** that token exchange or Drive connection succeeded yet.
+Some registered Desktop clients require their Desktop client secret even with
+PKCE. For this configured client, an unauthenticated synthetic request proved
+that Google returns HTTP 400 `invalid_request` with the exact missing-client-
+secret description when the field is omitted. The app maps that known subtype
+to the local configuration dialog. Choose the matching Desktop OAuth JSON or
+enter only its client secret locally, then connect again. The imported JSON is
+not copied or retained; only the validated client configuration is encrypted
+with DPAPI. An unrelated error description never activates this prompt and
+is never shown in logs/UI. Authorization errors expose only fixed phase names,
+HTTP status and allowlisted OAuth reason identifiers.
+
+For public distribution, a seamless desktop authorization flow requires a
+deliberate developer choice: installed-app credentials are extractable from
+a distributed binary, so no attempt should be made to pass a confidential
+web-client secret through the native application. If distributing the
+installed-client credential is not acceptable, retain the local owner
+configuration approach or design a separately authorized and properly
+secured server-backed OAuth service; do not silently substitute a web OAuth
+client into the desktop loopback flow.

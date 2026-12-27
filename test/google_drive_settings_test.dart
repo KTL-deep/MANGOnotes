@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/sync/google_drive_auth.dart';
 import 'package:folio/data/google_drive_api.dart';
 import 'package:folio/data/google_drive_diagnostics.dart';
 import 'package:folio/ui/google_drive_settings.dart';
+import 'package:folio/platform.dart';
 
 class _Availability extends GoogleDriveAuth {
   _Availability(this.reason);
@@ -15,12 +17,17 @@ class _Availability extends GoogleDriveAuth {
 
 class _DesktopAvailability extends _Availability {
   _DesktopAvailability() : super(DriveAuthAvailabilityReason.ready);
-  String? saved;
+  String? saved, imported;
   @override
   bool get supportsDesktopClientSecret => true;
   @override
   Future<void> saveDesktopClientSecret(String secret) async {
     saved = secret;
+  }
+
+  @override
+  Future<void> importDesktopClientConfiguration(String contents) async {
+    imported = contents;
   }
 
   @override
@@ -241,6 +248,9 @@ void main() {
                     }) async {
                       throw const DriveAuthException(
                         DriveAuthCode.desktopClientSecret,
+                        phase: DriveAuthPhase.tokenExchange,
+                        httpStatus: 400,
+                        oauthFailure: DriveOAuthFailure.missingClientSecret,
                       );
                     },
                 onDisconnect: () async {},
@@ -264,6 +274,10 @@ void main() {
         const ValueKey('drive-desktop-secret-configure'),
       );
       expect(configure, findsOneWidget);
+      expect(
+        find.textContaining('tokenExchange · HTTP 400 · missingClientSecret'),
+        findsOneWidget,
+      );
       await tester.tap(configure);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
@@ -274,6 +288,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(auth.saved, 'synthetic-client-secret');
       expect(find.text('synthetic-client-secret'), findsNothing);
+      final json = jsonEncode({
+        'installed': {
+          'client_id': '123-qa.apps.googleusercontent.com',
+          'client_secret': 'synthetic-json-secret',
+        },
+      });
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockDecodedMessageHandler(Native.channel, (raw) async {
+        expect(jsonDecode(raw!)['method'], 'pick');
+        return jsonEncode({
+          'value': {
+            'name': 'fake-desktop.json',
+            'data': base64Encode(utf8.encode(json)),
+          },
+        });
+      });
+      addTearDown(
+        () => messenger.setMockDecodedMessageHandler(Native.channel, null),
+      );
+      await tester.tap(find.byKey(const ValueKey('drive-connect')));
+      await tester.pumpAndSettle();
+      await tester.tap(configure);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(
+        find.byKey(const ValueKey('drive-desktop-secret-import')),
+      );
+      await tester.pumpAndSettle();
+      expect(auth.imported, json);
+      expect(find.textContaining('synthetic-json-secret'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

@@ -25,7 +25,10 @@ String googleDriveDiagnostic(Object error, {required bool russian}) {
         : 'Google Drive data validation failed.';
   } else if (error is DriveAuthException) {
     phase = 'authorize';
-    detail = error.code.name;
+    final diagnostic = error.safeDiagnostic;
+    detail = diagnostic.isEmpty
+        ? error.code.name
+        : '${error.code.name} · $diagnostic';
     message = russian
         ? 'Ошибка авторизации Google Drive.'
         : 'Google Drive authorization failed.';
