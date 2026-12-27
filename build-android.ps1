@@ -12,6 +12,8 @@ if(!(Test-Path "$sdk\.git")){
 }
 $env:ANDROID_HOME=$AndroidSdk
 $env:ANDROID_SDK_ROOT=$AndroidSdk
-& "$sdk\bin\flutter.bat" build apk --release --target-platform android-arm64
+$driveDefines = @()
+if($env:MANGO_GOOGLE_ANDROID_ENABLED -ceq "true"){$driveDefines += "--dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true"}
+& "$sdk\bin\flutter.bat" build apk --release --target-platform android-arm64 @driveDefines
 if($LASTEXITCODE -ne 0){throw 'Android APK compilation failed.'}
 Write-Output "Built APK: $PSScriptRoot\build\app\outputs\flutter-apk\app-release.apk"

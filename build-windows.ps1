@@ -12,7 +12,13 @@ if(!$SkipCompile){
   $appVer = '1.2.9'
   $pubLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([^\s+]+)' | Select-Object -First 1
   if($pubLine){$appVer = $pubLine.Matches[0].Groups[1].Value}
-  '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" --verbosity=error lib/main.dart *> build\compile.log
+  # Desktop OAuth client ID is public; no client secret or refresh token is compiled.
+  $driveDefines = @()
+  if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID){
+    if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -cnotmatch "^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$"){throw "Invalid public Google desktop client ID."}
+    $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_ID=$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID"
+  }
+  '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error lib/main.dart *> build\compile.log
   if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw 'Flutter frontend failed. See build/compile.log.'}
   if(Select-String -Path build\compile.log -Pattern 'Error:'){Get-Content build\compile.log | Select-String 'Error:' -Context 0,3;throw 'Flutter compilation failed.'}
   & "$engine\windows-x64-release\gen_snapshot.exe" --deterministic --snapshot_kind=app-aot-elf "--elf=$out\data\app.so" build\app.dill

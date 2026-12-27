@@ -1,0 +1,477 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:folio/sync/google_drive_auth.dart';
+
+class _Store implements DriveAuthStore {
+  String? value;
+  bool failWrite = false;
+  int reads = 0, writes = 0;
+  @override
+  Future<String?> read() async {
+    reads++;
+    return value;
+  }
+
+  @override
+  Future<void> write(String value) async {
+    if (failWrite) throw const DriveAuthException(DriveAuthCode.secureStorage);
+    writes++;
+    this.value = value;
+  }
+
+  @override
+  Future<void> clear() async {
+    value = null;
+  }
+}
+
+class _Backend implements DriveAuthBackend {
+  _Backend({this.usesRefreshToken = true});
+  @override
+  final bool usesRefreshToken;
+  DriveAuthAvailabilityReason reason = DriveAuthAvailabilityReason.ready;
+  final requests =
+      <
+        ({
+          bool interactive,
+          bool chooseAccount,
+          String? email,
+          String? refresh,
+          String? previous,
+        })
+      >[];
+  final tokens = <DriveTokens?>[];
+  final cleared = <String>[];
+  @override
+  Future<DriveAuthAvailability> availability() async =>
+      DriveAuthAvailability(reason);
+  @override
+  Future<DriveTokens?> request({
+    required bool interactive,
+    required bool chooseAccount,
+    String? email,
+    String? refreshToken,
+    String? previousAccessToken,
+  }) async {
+    requests.add((
+      interactive: interactive,
+      chooseAccount: chooseAccount,
+      email: email,
+      refresh: refreshToken,
+      previous: previousAccessToken,
+    ));
+    return tokens.removeAt(0);
+  }
+
+  @override
+  Future<void> clearCachedToken(String accessToken) async {
+    cleared.add(accessToken);
+  }
+}
+
+final initial = DateTime.utc(2026, 12, 27);
+DriveTokens token(
+  String access, {
+  String? refresh,
+  Set<String> scopes = const {driveFileScope},
+  int minutes = 60,
+}) => DriveTokens(
+  accessToken: access,
+  refreshToken: refresh,
+  scopes: scopes,
+  expiresAt: initial.add(Duration(minutes: minutes)),
+);
+Future<DriveAccount> identity(String access) async => access.startsWith('b')
+    ? const DriveAccount('B', 'b@example.test')
+    : const DriveAccount('A', 'a@example.test');
+
+void main() {
+  test(
+    'Unconfigured feature does not touch secure store or request authorization',
+    () async {
+      final backend = _Backend()
+        ..reason = DriveAuthAvailabilityReason.notConfigured;
+      final store = _Store();
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+      );
+      expect((await auth.availability()).available, false);
+      await expectLater(
+        auth.connect(),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.unavailable,
+          ),
+        ),
+      );
+      expect(store.reads, 0);
+      expect(backend.requests, isEmpty);
+    },
+  );
+
+  test(
+    'Explicit staged connect stores nothing until commit; cancel switch preserves account',
+    () async {
+      final backend = _Backend()
+        ..tokens.addAll([
+          token('a1', refresh: 'refresh-a'),
+          token('b1', refresh: 'refresh-b'),
+        ]);
+      final store = _Store();
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      final first = await auth.connect();
+      expect(first?.id, 'A');
+      expect(store.value, isNull);
+      expect(backend.requests.single.chooseAccount, true);
+      expect(await auth.accessToken(expectedAccountId: 'A'), 'a1');
+      await auth.commitConnection('A');
+      expect(jsonDecode(store.value!)['refreshToken'], 'refresh-a');
+      expect(store.value, isNot(contains('a1')));
+      final old = store.value;
+      final second = await auth.connect(chooseAccount: true);
+      expect(second?.id, 'B');
+      expect(await auth.accessToken(expectedAccountId: 'B'), 'b1');
+      expect(store.value, old);
+      await auth.discardConnection();
+      expect(backend.cleared, contains('b1'));
+      expect(await auth.accessToken(expectedAccountId: 'A'), 'a1');
+      await expectLater(
+        auth.accessToken(expectedAccountId: 'B'),
+        throwsA(isA<DriveAuthException>()),
+      );
+      expect(store.value, old);
+    },
+  );
+
+  test(
+    'Wrong Google account and broader/denied scopes are rejected before writes',
+    () async {
+      final store = _Store();
+      final backend = _Backend()
+        ..tokens.addAll([
+          token('a1', refresh: 'refresh-a'),
+          token('b2', refresh: 'refresh-b'),
+          token(
+            'a2',
+            refresh: 'refresh-a',
+            scopes: {driveFileScope, 'https://www.googleapis.com/auth/drive'},
+          ),
+          token('a3', refresh: 'refresh-a', scopes: {}),
+          null,
+        ]);
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      await auth.connect();
+      await auth.commitConnection('A');
+      final old = store.value;
+      await expectLater(
+        auth.connect(),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.accountMismatch,
+          ),
+        ),
+      );
+      expect(backend.requests.last.email, 'a@example.test');
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          auth.connect(chooseAccount: true),
+          throwsA(
+            isA<DriveAuthException>().having(
+              (e) => e.code,
+              'code',
+              DriveAuthCode.insufficientScope,
+            ),
+          ),
+        );
+      }
+      expect(await auth.connect(chooseAccount: true), isNull);
+      expect(store.value, old);
+    },
+  );
+
+  test(
+    'Desktop restore/expiry/forced renewal binds the same account and persists rotated refresh',
+    () async {
+      final store = _Store();
+      final first = _Backend()
+        ..tokens.add(token('a1', refresh: 'refresh-a', minutes: 1));
+      final auth = GoogleDriveAuth(
+        backend: first,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      await auth.connect();
+      await auth.commitConnection('A');
+      var time = initial;
+      final backend = _Backend()
+        ..tokens.addAll([
+          token('a2', refresh: 'refresh-rotated', minutes: 2),
+          token('a3', minutes: 3),
+          token('b-other', minutes: 3),
+        ]);
+      final restored = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+        now: () => time,
+      );
+      expect(await restored.accessToken(expectedAccountId: 'A'), 'a2');
+      expect(backend.requests.single.interactive, false);
+      expect(backend.requests.single.email, 'a@example.test');
+      expect(backend.requests.single.refresh, 'refresh-a');
+      expect(jsonDecode(store.value!)['refreshToken'], 'refresh-rotated');
+      expect(await restored.accessToken(expectedAccountId: 'A'), 'a2');
+      time = initial.add(const Duration(minutes: 2));
+      expect(await restored.accessToken(expectedAccountId: 'A'), 'a3');
+      await expectLater(
+        restored.accessToken(expectedAccountId: 'A', forceRefresh: true),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.accountMismatch,
+          ),
+        ),
+      );
+      expect(backend.requests.last.previous, 'a3');
+      expect(backend.requests.every((r) => !r.interactive), true);
+    },
+  );
+
+  test(
+    'Android restart only persists account, not refresh/access token; silent request bound',
+    () async {
+      final store = _Store();
+      final backend = _Backend(usesRefreshToken: false)
+        ..tokens.add(token('a1'));
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      await auth.connect();
+      await auth.commitConnection('A');
+      expect(jsonDecode(store.value!).containsKey('refreshToken'), false);
+      expect(store.value, isNot(contains('a1')));
+      final other = _Backend(usesRefreshToken: false)
+        ..tokens.addAll([token('a2'), null]);
+      final restored = GoogleDriveAuth(
+        backend: other,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      expect(await restored.accessToken(expectedAccountId: 'A'), 'a2');
+      expect(other.requests.single.email, 'a@example.test');
+      expect(other.requests.single.interactive, false);
+      await expectLater(
+        restored.accessToken(expectedAccountId: 'A', forceRefresh: true),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.reauthRequired,
+          ),
+        ),
+      );
+      await restored.disconnect();
+      expect(store.value, isNull);
+      expect(other.cleared, contains('a2'));
+    },
+  );
+
+  test(
+    'Failed secure write not committed; discard leaves prior durable binding',
+    () async {
+      final store = _Store();
+      final backend = _Backend()
+        ..tokens.addAll([
+          token('a1', refresh: 'r-a'),
+          token('b1', refresh: 'r-b'),
+        ]);
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: store,
+        identity: identity,
+        now: () => initial,
+      );
+      await auth.connect();
+      await auth.commitConnection('A');
+      final before = store.value;
+      await auth.connect(chooseAccount: true);
+      store.failWrite = true;
+      await expectLater(
+        auth.commitConnection('B'),
+        throwsA(isA<DriveAuthException>()),
+      );
+      await auth.discardConnection();
+      expect(store.value, before);
+      expect(await auth.accessToken(expectedAccountId: 'A'), 'a1');
+    },
+  );
+
+  test(
+    'Desktop OAuth PKCE, loopback state/host, no embedded secret and silent refresh',
+    () async {
+      Uri? opened;
+      Map<String, String>? exchange;
+      int posts = 0, browsers = 0;
+      final backend = DesktopDriveAuthBackend(
+        clientId: '123-test.apps.googleusercontent.com',
+        http: (method, uri, headers, form) async {
+          expect(method, 'POST');
+          expect(uri.toString(), 'https://oauth2.googleapis.com/token');
+          expect(form!.containsKey('client_secret'), false);
+          expect(uri.query, isEmpty);
+          exchange = form;
+          posts++;
+          return {
+            'access_token': 'synthetic-access',
+            'expires_in': 3600,
+            'scope': driveFileScope,
+            'token_type': 'Bearer',
+            'refresh_token': 'synthetic-refresh',
+          };
+        },
+        browser: (url) async {
+          browsers++;
+          opened = url;
+          final query = url.queryParameters;
+          final redirect = Uri.parse(query['redirect_uri']!);
+          expect(redirect.host, '127.0.0.1');
+          expect(query['scope'], driveFileScope);
+          expect(query['code_challenge_method'], 'S256');
+          expect(query['prompt'], contains('select_account'));
+          expect(query['state']!.length, greaterThan(32));
+          final client = HttpClient();
+          Future<int> callback(Map<String, String> p) async {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: p),
+            );
+            final response = await req.close();
+            await response.drain<void>();
+            return response.statusCode;
+          }
+
+          try {
+            expect(await callback({'state': 'forged', 'code': 'forged'}), 400);
+            expect(
+              await callback({
+                'state': query['state']!,
+                'code': 'approved-code',
+              }),
+              200,
+            );
+          } finally {
+            client.close(force: true);
+          }
+          return true;
+        },
+        timeout: const Duration(seconds: 3),
+      );
+      final result = await backend.request(
+        interactive: true,
+        chooseAccount: true,
+      );
+      expect(result?.refreshToken, 'synthetic-refresh');
+      expect(exchange!['code'], 'approved-code');
+      final challenge = base64Url
+          .encode(
+            sha256.convert(utf8.encode(exchange!['code_verifier']!)).bytes,
+          )
+          .replaceAll('=', '');
+      expect(challenge, opened!.queryParameters['code_challenge']);
+      expect(
+        exchange!['redirect_uri'],
+        opened!.queryParameters['redirect_uri'],
+      );
+      final refreshed = await backend.request(
+        interactive: false,
+        chooseAccount: false,
+        email: 'a@example.test',
+        refreshToken: 'synthetic-refresh',
+      );
+      expect(refreshed?.accessToken, 'synthetic-access');
+      expect(exchange!['grant_type'], 'refresh_token');
+      expect(exchange!['refresh_token'], 'synthetic-refresh');
+      expect(posts, 2);
+      expect(browsers, 1);
+    },
+  );
+
+  test(
+    'Desktop deny and invalid grant fail without token or account fallback',
+    () async {
+      int posts = 0;
+      final backend = DesktopDriveAuthBackend(
+        clientId: '123-test.apps.googleusercontent.com',
+        http: (method, uri, headers, form) async {
+          posts++;
+          return {'error': 'invalid_grant'};
+        },
+        browser: (url) async {
+          final redirect = Uri.parse(url.queryParameters['redirect_uri']!);
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(
+                queryParameters: {
+                  'state': url.queryParameters['state']!,
+                  'error': 'access_denied',
+                },
+              ),
+            );
+            final response = await req.close();
+            expect(response.statusCode, 200);
+            await response.drain<void>();
+          } finally {
+            client.close(force: true);
+          }
+          return true;
+        },
+        timeout: const Duration(seconds: 3),
+      );
+      expect(
+        await backend.request(interactive: true, chooseAccount: true),
+        isNull,
+      );
+      expect(posts, 0);
+      await expectLater(
+        backend.request(
+          interactive: false,
+          chooseAccount: false,
+          email: 'a@example.test',
+          refreshToken: 'synthetic-refresh',
+        ),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.reauthRequired,
+          ),
+        ),
+      );
+      expect(posts, 1);
+    },
+  );
+}

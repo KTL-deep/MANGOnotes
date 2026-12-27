@@ -29,6 +29,7 @@ public class MainActivity extends FlutterActivity {
   SQLiteDatabase searchDb;
   BasicMessageChannel<String> nativeChannel;
   AndroidFileDrop fileDrop;
+  final GoogleDriveAuthBridge googleDriveAuth = new GoogleDriveAuthBridge(this);
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
@@ -60,6 +61,7 @@ public class MainActivity extends FlutterActivity {
 
   @Override
   protected void onDestroy() {
+    googleDriveAuth.destroy();
     widgetReady=false;
     if (widgetHost.get()==this) widgetHost.clear();
     handler.removeCallbacks(refreshWidgets);
@@ -185,6 +187,9 @@ public class MainActivity extends FlutterActivity {
             break;
           }
           case "open": { File dir = new File(getCacheDir(), "preview"); dir.mkdirs(); File f = new File(dir, safe(a.getString("name"))); try (FileOutputStream s = new FileOutputStream(f)) { s.write(Base64.decode(a.getString("data"), Base64.DEFAULT)); } Uri uri = Uri.parse("content://studio.folio.app.preview/" + Uri.encode(f.getName())); Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(intent); ok(reply, true); break; }
+          case "googleDriveAvailability": ok(reply, googleDriveAuth.available()); break;
+          case "googleDriveAuthorize": googleDriveAuth.authorize(a, reply); break;
+          case "googleDriveClearToken": googleDriveAuth.clear(a, reply); break;
           case "openUrl": { String raw = a.getString("url").trim(); Uri uri = Uri.parse(raw); String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(); if (scheme.equals("javascript") || scheme.equals("vbscript") || scheme.equals("data") || scheme.isEmpty()) throw new IllegalArgumentException("Unsupported URI scheme."); startActivity(new Intent(Intent.ACTION_VIEW, uri)); ok(reply, true); break; }
           case "authenticate": authenticate(() -> ok(reply, true), () -> ok(reply, false)); break;
           case "protect": ok(reply, encrypt(a.getString("data"))); break;
@@ -262,6 +267,7 @@ public class MainActivity extends FlutterActivity {
   @Override
   public void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (googleDriveAuth.onActivityResult(request, result, data)) return;
     if (request != 10 && request != 11) return;
     BasicMessageChannel.Reply<String> reply = pending;
     pending = null;

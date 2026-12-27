@@ -156,6 +156,8 @@ jobs:
             fi
           fi
       - name: Build Android Release APK
+        env:
+          MANGO_GOOGLE_ANDROID_ENABLED: ${{ vars.MANGO_GOOGLE_ANDROID_ENABLED }}
         shell: bash
         run: |
           APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
@@ -216,6 +218,8 @@ jobs:
           path: shots/ci-qa/results.json
           if-no-files-found: warn
       - name: Build Windows Release (Setup EXE + Portable ZIP)
+        env:
+          MANGO_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.MANGO_GOOGLE_DESKTOP_CLIENT_ID }}
         shell: pwsh
         run: |
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))

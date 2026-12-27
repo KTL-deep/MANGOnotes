@@ -13,11 +13,16 @@ import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
+import 'data/google_drive_api.dart';
+import 'data/google_drive_sync.dart';
+import 'sync/google_drive_auth.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
 import 'editor/list_table_utils.dart';
 import 'models.dart';
 import 'platform.dart';
+
+part 'data/library_google_drive.dart';
 
 List<Note> _restoreNotes(List<String> rows) =>
     rows.map(Note.fromStorage).toList();
@@ -78,8 +83,18 @@ class AttachmentCatalogItem {
 }
 
 class Library extends ChangeNotifier {
-  Library({NoteSearchIndex? searchIndex})
-    : _noteSearchIndex = searchIndex ?? NoteSearchIndex();
+  Library({
+    NoteSearchIndex? searchIndex,
+    GoogleDriveAuth? driveAuth,
+    DriveSyncStore Function(DriveAccount account)? driveStoreFactory,
+  }) : _noteSearchIndex = searchIndex ?? NoteSearchIndex(),
+       _providedDriveAuth = driveAuth,
+       _driveStoreFactory = driveStoreFactory;
+
+  final GoogleDriveAuth? _providedDriveAuth;
+  final DriveSyncStore Function(DriveAccount account)? _driveStoreFactory;
+  late final GoogleDriveAuth googleDriveAuth =
+      _providedDriveAuth ?? GoogleDriveAuth();
 
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
@@ -116,6 +131,7 @@ class Library extends ChangeNotifier {
   bool autoSortChecklists = false;
   String tagMatchMode = 'all'; // 'all' (AND) | 'any' (OR)
   final _tagColors = <String, TagTone>{};
+  final _driveTagVersions = <String, int>{};
   bool quickNoteAlwaysOnTop = true;
   bool quickNoteResumeLast = true;
   String quickNoteHotCorner = 'off';
@@ -138,6 +154,20 @@ class Library extends ChangeNotifier {
   String webDavPassword = '';
   bool webDavSyncOnStartup = true;
   bool webDavSyncOnEdit = false;
+  // Old installations default to their existing WebDAV connection. Stored
+  // credentials for an inactive provider never start background exchange.
+  String syncProvider = 'webdav';
+  DriveAccount? googleDriveAccount;
+  String? googleDriveFolderId;
+  bool googleDriveHasHistory = false;
+  bool googleDriveSyncOnStartup = true;
+  bool googleDriveSyncOnEdit = true;
+  bool _connectingGoogleDrive = false;
+  bool _switchingSyncProvider = false;
+  bool _driveAuthPaused = false;
+  DateTime? _driveRetryAt;
+  int _syncedDriveRevision = -1;
+  final _driveCommitCache = <String,List<int>>{};
   int? lastSyncedAt;
   String lastSyncError = '';
   bool _applyingRemoteMerge = false;
@@ -148,6 +178,24 @@ class Library extends ChangeNotifier {
       webDavUrl.trim().isNotEmpty &&
       webDavUser.trim().isNotEmpty &&
       webDavPassword.isNotEmpty;
+
+  bool get hasGoogleDriveConfig =>
+      googleDriveAccount != null && googleDriveFolderId?.isNotEmpty == true;
+  bool get hasActiveSyncConfig => switch(syncProvider) {
+    'googleDrive' => hasGoogleDriveConfig,
+    'webdav' => hasWebDavConfig,
+    _ => false,
+  };
+  bool get activeSyncOnStartup => syncProvider=='googleDrive'
+      ? googleDriveSyncOnStartup : webDavSyncOnStartup;
+  bool get activeSyncOnEdit => syncProvider=='googleDrive'
+      ? googleDriveSyncOnEdit : webDavSyncOnEdit;
+  bool get hasUnsyncedSyncChanges => hasActiveSyncConfig &&
+      _localWebDavRevision != (syncProvider=='googleDrive'
+          ? _syncedDriveRevision : _syncedWebDavRevision);
+  bool get changingSyncProvider => _connectingGoogleDrive ||
+      _connectingWebDav || _switchingSyncProvider;
+  void _notifyDriveListeners() => notifyListeners();
 
   bool get ru => language == 'ru';
   String t(String en, String russian) => ru ? russian : en;
@@ -178,13 +226,22 @@ class Library extends ChangeNotifier {
   Future<void> setTagColor(String tag, TagTone? tone) async {
     final key = TagTone.preferenceKey(tag);
     if (key == null || _tagColors[key] == tone) return;
-    if (tone == null) {
-      await db.removeSetting(key);
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final prior=_driveTagVersions[key]??0;
+    final updated=now>prior?now:prior+1;
+    // Keep an explicit version even when the tone is reset. It is the
+    // tombstone needed to synchronize a manual reset on another device.
+    await _writeWebDavSettings({
+      key: tone?.name ?? '',
+      'driveTagVersion:${key.substring(TagTone.preferencePrefix.length)}':updated.toString(),
+    });
+    if(tone==null) {
       _tagColors.remove(key);
     } else {
-      await db.setting(key, tone.name);
-      _tagColors[key] = tone;
+      _tagColors[key]=tone;
     }
+    _driveTagVersions[key]=updated;
+    _scheduleEditSync();
     notifyListeners();
   }
 
@@ -418,6 +475,7 @@ class Library extends ChangeNotifier {
     final tm = await db.getSetting('tagMatchMode');
     tagMatchMode = tm == 'any' ? 'any' : 'all';
     await _loadTagColors();
+    await this._loadDriveTagVersions();
     quickNoteAlwaysOnTop =
         (await db.getSetting('quickNoteAlwaysOnTop') ?? 'true') != 'false';
     quickNoteResumeLast =
@@ -438,6 +496,8 @@ class Library extends ChangeNotifier {
     } else {
       webDavPassword = '';
     }
+
+    await this._loadGoogleDriveConfig();
 
     // Keep tombstones so synchronization cannot resurrect permanently removed notes.
     for (final n in notes.where((n) => n.deleted != null && !n.purged)) {
@@ -2537,12 +2597,12 @@ class Library extends ChangeNotifier {
     required bool syncOnStartup,
     required bool syncOnEdit,
   }) async {
-    if (syncing || _connectingWebDav) {
+    if (syncing || changingSyncProvider) {
       throw StateError(t('Sync is already running.', 'Обмен уже идёт.'));
     }
     _connectingWebDav = true;
     final switching =
-        endpoint != webDavUrl || user != webDavUser || password != webDavPassword;
+        syncProvider!='webdav' || endpoint != webDavUrl || user != webDavUser || password != webDavPassword;
     final previousError = lastSyncError;
     final previousSynced = lastSyncedAt;
     final previousSyncedRevision = _syncedWebDavRevision;
@@ -2586,6 +2646,7 @@ class Library extends ChangeNotifier {
     bool? syncOnStartup,
     bool? syncOnEdit,
   }) async {
+    final activate = _connectingWebDav;
     final nextUrl = url?.trim();
     final nextUser = user?.trim();
     final changedCredentials =
@@ -2598,6 +2659,7 @@ class Library extends ChangeNotifier {
       if (syncOnStartup != null)
         'webDavSyncOnStartup': syncOnStartup.toString(),
       if (syncOnEdit != null) 'webDavSyncOnEdit': syncOnEdit.toString(),
+      if (activate) 'syncProvider':'webdav',
     };
     if (password != null && (password.isEmpty || changedCredentials)) {
       final cipher = password.isEmpty ? '' : await Native.protectSecret(password);
@@ -2610,6 +2672,7 @@ class Library extends ChangeNotifier {
       settings['webDavPassCipher'] = cipher;
     }
     await _writeWebDavSettings(settings);
+    if (activate) syncProvider = 'webdav';
     if (changedCredentials) {
       _webDavAuthPaused = false;
       _webDavRetryAt = null;
@@ -2620,7 +2683,7 @@ class Library extends ChangeNotifier {
     if (syncOnStartup != null) webDavSyncOnStartup = syncOnStartup;
     if (syncOnEdit != null) {
       webDavSyncOnEdit = syncOnEdit;
-      if (!syncOnEdit) {
+      if (!syncOnEdit && syncProvider=='webdav') {
         _editSyncTimer?.cancel();
         _editSyncTimer = null;
         _pendingEditSync = false;
@@ -2643,23 +2706,27 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> clearWebDavConfig() async {
+    if(syncing || changingSyncProvider)throw StateError('Sync is already running.');
     await _writeWebDavSettings({
       'webDavUrl': '',
       'webDavUser': '',
       'webDavPassCipher': '',
       'webDavSyncOnEdit': 'false',
+      if(syncProvider=='webdav') 'syncProvider':'none',
     });
     _webDavAuthPaused = false;
     _webDavRetryAt = null;
-    _editSyncTimer?.cancel();
-    _editSyncTimer = null;
-    _pendingEditSync = false;
+    if(syncProvider=='webdav') {
+      syncProvider='none';
+      stopSync();
+      _pendingEditSync=false;
+      lastSyncError='';
+      lastSyncedAt=null;
+    }
     webDavUrl = '';
     webDavUser = '';
     webDavPassword = '';
     webDavSyncOnEdit = false;
-    lastSyncError = '';
-    lastSyncedAt = null;
     notifyListeners();
   }
 
@@ -2897,6 +2964,11 @@ class Library extends ChangeNotifier {
 
   Future<void> sync(String endpoint, String user, String password) async {
     if (syncing) return;
+    if ((syncProvider!='webdav' && !_connectingWebDav) ||
+        _connectingGoogleDrive || _switchingSyncProvider) {
+      throw StateError(t('WebDAV is not the active sync provider.',
+          'WebDAV не является активным способом синхронизации.'));
+    }
     if (_webDavCoolingDown) {
       throw StateError(t(
         'WebDAV is temporarily rate limited. Try again after $_webDavRetryAt.',
@@ -3016,7 +3088,8 @@ class Library extends ChangeNotifier {
   }
 
   void _resumePendingWebDavSync() {
-    if (_pendingEditSync && webDavSyncOnEdit && hasWebDavConfig) {
+    if (_pendingEditSync && activeSyncOnEdit && hasActiveSyncConfig &&
+        !changingSyncProvider) {
       _pendingEditSync = false;
       _editSyncTimer?.cancel();
       _editSyncTimer = Timer(const Duration(milliseconds: 800), syncSilent);
@@ -3029,13 +3102,16 @@ class Library extends ChangeNotifier {
 
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
-    if (!hasWebDavConfig || _webDavAuthPaused || _webDavCoolingDown) return;
-    if (syncing || _connectingWebDav) {
+    if (!hasActiveSyncConfig ||
+        (syncProvider=='webdav' && (_webDavAuthPaused || _webDavCoolingDown)) ||
+        (syncProvider=='googleDrive' && (_driveAuthPaused ||
+            (_driveRetryAt?.isAfter(DateTime.now())??false)))) return;
+    if (syncing || changingSyncProvider) {
       _pendingEditSync = true;
       return;
     }
     try {
-      await sync(webDavUrl, webDavUser, webDavPassword);
+      await this.syncActiveProvider();
     } catch (e) {
       lastSyncError = e.toString();
       notifyListeners();
@@ -3043,9 +3119,9 @@ class Library extends ChangeNotifier {
   }
 
   void _scheduleEditSync() {
-    if (_applyingRemoteMerge || !hasWebDavConfig) return;
+    if (_applyingRemoteMerge || !hasActiveSyncConfig) return;
     _localWebDavRevision++;
-    if (!webDavSyncOnEdit) return;
+    if (!activeSyncOnEdit) return;
     final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
     _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
@@ -3055,7 +3131,8 @@ class Library extends ChangeNotifier {
   void autoSync(String endpoint, String user, String password) {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
-      if (_webDavAuthPaused || _webDavCoolingDown) return;
+      if (syncProvider!='webdav' || changingSyncProvider ||
+          _webDavAuthPaused || _webDavCoolingDown) return;
       try {
         await sync(endpoint, user, password);
       } catch (e) {

@@ -181,6 +181,16 @@ class _WebDavSettingsState extends State<WebDavSettings> {
     if (!_matchesSaved && _checked?.canConnect(incremental: _v2) != true) {
       return;
     }
+    if(_lib.syncProvider!='webdav' && _lib.hasActiveSyncConfig) {
+      final accepted=await _confirmChange(
+        title:_lib.t('Switch to Nextcloud / WebDAV?', 'Перейти на Nextcloud / WebDAV?'),
+        message:_lib.t(
+          'Current local unprotected notes will merge with the selected WebDAV library. Google Drive sync will stop on this device. Existing cloud files are not deleted; finish syncing other devices and make a backup first.',
+          'Текущие локальные незащищённые заметки будут объединены с выбранной библиотекой WebDAV. Обмен с Google Диском на этом устройстве остановится. Облачные файлы не удаляются; сначала завершите обмен на остальных устройствах и сделайте резервную копию.'),
+        action:_lib.t('Switch and sync','Перейти и синхронизировать'),
+      );
+      if(!mounted || !accepted || _lib.syncing || _lib.changingSyncProvider)return;
+    }
     if (_changesEndpoint) {
       final accepted = await _confirmChange(
         title: _lib.t(
@@ -266,6 +276,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
       : _lib.t('Saved on this device', 'Сохранено на устройстве');
 
   String _remoteStatus() {
+    if(_lib.syncProvider!='webdav')return _lib.t('Inactive · settings saved','Неактивно · настройки сохранены');
     if (_lib.syncing) return _lib.t('Syncing…', 'Синхронизация…');
     if (_lib.lastSyncError.isNotEmpty) {
       return _lib.t(
@@ -297,7 +308,7 @@ class _WebDavSettingsState extends State<WebDavSettings> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _lib,
     builder: (context, _) {
-      final enabled = !_busy && !_lib.syncing;
+      final enabled = !_busy && !_lib.syncing && !_lib.changingSyncProvider;
       final checked = _checked;
       // Outlined inputs float their labels over their top borders. Keep
       // clearance above each field, including at larger accessibility sizes.
