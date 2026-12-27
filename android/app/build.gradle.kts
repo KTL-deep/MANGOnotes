@@ -26,6 +26,13 @@ val hasReleaseSigning =
     releaseKeyPassword != null &&
     file(releaseStoreFilePath).exists()
 
+// Only the explicitly requested signed QA artifact gets a separate package.
+// The ordinary build retains studio.folio.app and never uses the QA manifest.
+val driveQa = System.getenv("MANGO_GOOGLE_DRIVE_QA") == "true"
+if (driveQa && !hasReleaseSigning) {
+    throw GradleException("The isolated Google Drive QA APK requires the verified release signing key.")
+}
+
 android {
     namespace = "studio.folio.app"
     compileSdk = flutter.compileSdkVersion
@@ -35,12 +42,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     defaultConfig {
-        applicationId = "studio.folio.app"
+        applicationId = if (driveQa) "studio.folio.app.qa" else "studio.folio.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 45
-        versionName = "1.9.5"
+        versionCode = 46
+        versionName = "1.10.0"
+    }
+    if (driveQa) {
+        sourceSets.getByName("main").manifest.srcFile("src/driveQa/AndroidManifest.xml")
     }
     signingConfigs {
         if (hasReleaseSigning) {

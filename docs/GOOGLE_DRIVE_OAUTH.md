@@ -33,13 +33,33 @@ Drive, use of a service account, or access to a user's Google password.
    a random localhost port and PKCE S256 (no custom URI, OOB, or WebView).
    Google's current desktop documentation describes `client_secret`
    as optional for the token/refresh endpoint; the app does not compile a
-   secret into binaries. If the registered client requires additional
-   credentials, stop and validate a supported secure configuration first.
+   secret into binaries. If that client returns `invalid_client`, the Windows app offers
+   a local Desktop OAuth configuration dialog. The project owner enters the
+   Desktop client secret directly in the obscured field on their device;
+   it is stored with Windows DPAPI for that client ID and sent only to
+   Google's HTTPS token endpoint. This is not a Google password, never
+   required on Android, and must not be sent in chat or committed.
 
 The same-project requirement is important for cross-platform access to files
 managed by this app. A folder with the same spelling that was created by a
 different OAuth project or manually by the user is not implicitly authorized
 by `drive.file`. Do not request broader scopes to search unrelated files.
+
+## Registered test project
+
+The owner configured Google Cloud project `mangonotes` with Drive API enabled,
+External Testing audience, one consenting test account, and the sole
+`drive.file` scope. Public native client IDs:
+
+- Android: `485104184529-l61s0mpahn1u0o3u920o1bb194oktcu8.apps.googleusercontent.com`
+- Desktop: `485104184529-kdoe2fsu4mj7jmmuveqcg69226b33pa4.apps.googleusercontent.com`
+- Isolated Android QA package `studio.folio.app.qa`: `485104184529-o9rai8q579kn7n337bhv609a572vc9d4.apps.googleusercontent.com`
+
+The draft provider PR builds a separate signed QA Android APK and Windows QA portable package
+with these *public* settings scoped only to its pull-request workflow. It
+does not enable OAuth for unrelated production builds. Google registration
+can take several minutes or hours to propagate. No secret is required or
+embedded; the end user completes Google consent explicitly.
 
 ## Build flags (public config only)
 
@@ -97,3 +117,33 @@ Official references:
 - [Desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)
 - [Google cross-client identity](https://developers.google.com/identity/protocols/oauth2/cross-client-identity)
 - [Manage app audience](https://support.google.com/cloud/answer/15549945)
+
+## Isolated live-test build (not a production release)
+
+The Android QA APK is a separate app, `studio.folio.app.qa`, displayed as
+**MANGOnotes Test**. The owner registered the third Android OAuth client in the same project
+for that exact package and the same release-signing SHA-1. Set both
+`MANGO_GOOGLE_ANDROID_ENABLED=true` and `MANGO_GOOGLE_DRIVE_QA=true` in the
+signed QA-only build job. The QA package uses its own Android sandbox,
+SQLite/attachment directories and Keystore namespace, with no production
+widget, tile, share intent or launcher shortcut. The original Mango package
+can remain installed unchanged. No uninstall, downgrade, or clearing app data
+is needed. The QA package and Dart namespace flag are cross-checked before
+authorization. Production builds omit the QA flag.
+
+The QA sync namespace uses a distinct MANGOnotes Test Drive root, never the
+production MANGOnotes root. For Windows, use a separately extracted Portable
+test copy and an explicit empty QA directory, e.g.:
+
+```powershell
+.\MANGOnotes.exe --portable --data-dir "$env:TEMP\mangonotes-drive-qa"
+```
+
+Build that QA-only Windows copy with `MANGO_GOOGLE_DRIVE_QA=true` and the
+public Desktop client ID, not into the production application installation
+or production library. On both platforms, create only synthetic notes and
+attachments and explicitly confirm the selected Google account, then verify
+their exchange into the separate test root. Do not enter real notes or
+share Google credentials in chat/CI. A test account or a consenting owner
+is required for real OAuth, and the QA app must not be published as a stable
+release. Cleanup of any test root in Drive is a separate explicit action.

@@ -11,6 +11,22 @@ class _Availability extends GoogleDriveAuth {
       DriveAuthAvailability(reason);
 }
 
+class _DesktopAvailability extends _Availability {
+  _DesktopAvailability() : super(DriveAuthAvailabilityReason.ready);
+  String? saved;
+  @override
+  bool get supportsDesktopClientSecret => true;
+  @override
+  Future<void> saveDesktopClientSecret(String secret) async {
+    saved = secret;
+  }
+
+  @override
+  Future<void> clearDesktopClientSecret() async {
+    saved = null;
+  }
+}
+
 void main() {
   for (final scale in [1.0, 1.5, 2.0]) {
     testWidgets(
@@ -130,4 +146,65 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+  testWidgets(
+    'Desktop missing client configuration prompts local obscured input only after error',
+    (tester) async {
+      final auth = _DesktopAvailability();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: GoogleDriveSettings(
+                russian: true,
+                auth: auth,
+                account: null,
+                active: false,
+                otherProviderActive: false,
+                syncing: false,
+                syncOnStartup: false,
+                syncOnEdit: false,
+                onConnect:
+                    ({
+                      required bool chooseAccount,
+                      required Future<bool> Function(DriveAccount)
+                      confirmAccount,
+                    }) async {
+                      throw const DriveAuthException(
+                        DriveAuthCode.desktopClientSecret,
+                      );
+                    },
+                onDisconnect: () async {},
+                onActivate: () async {},
+                onSync: () async {},
+                onPreferences:
+                    ({bool? syncOnStartup, bool? syncOnEdit}) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('drive-desktop-secret-configure')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('drive-connect')));
+      await tester.pumpAndSettle();
+      final configure = find.byKey(
+        const ValueKey('drive-desktop-secret-configure'),
+      );
+      expect(configure, findsOneWidget);
+      await tester.tap(configure);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final input = find.byKey(const ValueKey('drive-desktop-secret-input'));
+      expect(tester.widget<TextField>(input).obscureText, true);
+      await tester.enterText(input, 'synthetic-client-secret');
+      await tester.tap(find.byKey(const ValueKey('drive-desktop-secret-save')));
+      await tester.pumpAndSettle();
+      expect(auth.saved, 'synthetic-client-secret');
+      expect(find.text('synthetic-client-secret'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

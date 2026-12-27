@@ -8,6 +8,9 @@ drive_defines=()
 if [[ "${MANGO_GOOGLE_ANDROID_ENABLED:-}" == "true" ]]; then
   drive_defines+=(--dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true)
 fi
+if [[ "${MANGO_GOOGLE_DRIVE_QA:-}" == "true" ]]; then
+  drive_defines+=(--dart-define=MANGO_GOOGLE_DRIVE_QA=true)
+fi
 
 for attempt in 1 2; do
   if flutter build apk --release --target-platform android-arm64 \

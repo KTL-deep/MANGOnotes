@@ -31,6 +31,7 @@ enum DriveAuthCode {
   secureStorage,
   network,
   invalidResponse,
+  desktopClientSecret,
   busy,
 }
 
@@ -56,6 +57,8 @@ class DriveAuthException implements Exception {
     DriveAuthCode.network => 'Could not reach Google Drive authorization.',
     DriveAuthCode.invalidResponse =>
       'Google Drive authorization returned an invalid response.',
+    DriveAuthCode.desktopClientSecret =>
+      'The registered desktop OAuth client requires local configuration.',
     DriveAuthCode.busy => 'Google Drive authorization is already in progress.',
   };
 }
@@ -121,9 +124,11 @@ typedef DriveHttp =
 typedef DriveBrowser = Future<bool> Function(Uri url);
 
 class _SecureDriveStore implements DriveAuthStore {
+  _SecureDriveStore([this.fileName = '.google-drive-auth.enc']);
+  final String fileName;
   Future<File> _file() async {
     final path = await Native.directory();
-    return File('$path${Platform.pathSeparator}.google-drive-auth.enc');
+    return File('$path${Platform.pathSeparator}$fileName');
   }
 
   @override
@@ -215,6 +220,24 @@ class GoogleDriveAuth {
   }
 
   Future<DriveAuthAvailability> availability() => _backend.availability();
+
+  bool get supportsDesktopClientSecret =>
+      _backend is DesktopDriveAuthBackend && _backend.supportsLocalSecret;
+
+  /// Optional installed-client configuration, not a Google password or user token.
+  /// Only available on the configured desktop provider; never returns the saved value.
+  Future<void> saveDesktopClientSecret(String secret) => _serial(() async {
+    final backend = _backend;
+    if (backend is! DesktopDriveAuthBackend || !backend.supportsLocalSecret) {
+      throw const DriveAuthException(DriveAuthCode.unavailable);
+    }
+    await backend.saveLocalSecret(secret);
+  });
+
+  Future<void> clearDesktopClientSecret() => _serial(() async {
+    final backend = _backend;
+    if (backend is DesktopDriveAuthBackend) await backend.clearLocalSecret();
+  });
 
   Future<void> _load() async {
     if (_loaded) return;
@@ -431,7 +454,10 @@ DriveAuthBackend _nativeBackend() {
         DriveAuthAvailabilityReason.notConfigured,
       );
     }
-    return DesktopDriveAuthBackend(clientId: clientId);
+    return DesktopDriveAuthBackend(
+      clientId: clientId,
+      clientConfigStore: _SecureDriveStore('.google-drive-desktop-client.enc'),
+    );
   }
   return const _UnavailableBackend(
     DriveAuthAvailabilityReason.unsupportedPlatform,
@@ -442,11 +468,21 @@ class _AndroidBackend implements DriveAuthBackend {
   @override
   bool get usesRefreshToken => false;
   @override
-  Future<DriveAuthAvailability> availability() async => DriveAuthAvailability(
-    await Native.tryCall('googleDriveAvailability') == true
-        ? DriveAuthAvailabilityReason.ready
-        : DriveAuthAvailabilityReason.playServicesUnavailable,
-  );
+  Future<DriveAuthAvailability> availability() async {
+    // Refuse to authorize if the native package isolation and the Dart cloud
+    // namespace disagree. A test flag must never connect a production DB/root.
+    final qaProfile = await Native.tryCall('googleDriveQaProfile');
+    if (qaProfile != const bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA')) {
+      return const DriveAuthAvailability(
+        DriveAuthAvailabilityReason.notConfigured,
+      );
+    }
+    return DriveAuthAvailability(
+      await Native.tryCall('googleDriveAvailability') == true
+          ? DriveAuthAvailabilityReason.ready
+          : DriveAuthAvailabilityReason.playServicesUnavailable,
+    );
+  }
 
   @override
   Future<DriveTokens?> request({
@@ -523,14 +559,50 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
     required this.clientId,
     DriveHttp? http,
     DriveBrowser? browser,
+    DriveAuthStore? clientConfigStore,
     Duration timeout = const Duration(minutes: 3),
   }) : _http = http ?? _googleHttp,
        _browser = browser ?? ((url) => Native.openUrl(url.toString())),
+       _clientConfigStore = clientConfigStore,
        _timeout = timeout;
   final String clientId;
   final DriveHttp _http;
   final DriveBrowser _browser;
+  final DriveAuthStore? _clientConfigStore;
   final Duration _timeout;
+
+  bool get supportsLocalSecret => _clientConfigStore != null;
+
+  Future<void> saveLocalSecret(String secret) async {
+    final store = _clientConfigStore;
+    if (store == null)
+      throw const DriveAuthException(DriveAuthCode.unavailable);
+    final value = secret.trim();
+    if (!RegExp(r'^[A-Za-z0-9._~-]{8,512}$').hasMatch(value)) {
+      throw const DriveAuthException(DriveAuthCode.desktopClientSecret);
+    }
+    await store.write(jsonEncode({'clientId': clientId, 'secret': value}));
+  }
+
+  Future<void> clearLocalSecret() async => _clientConfigStore?.clear();
+
+  Future<String?> _readLocalSecret() async {
+    final raw = await _clientConfigStore?.read();
+    if (raw == null) return null;
+    try {
+      final config = jsonDecode(raw);
+      if (config is! Map || config['clientId'] != clientId) return null;
+      final value = config['secret'];
+      if (value is! String ||
+          !RegExp(r'^[A-Za-z0-9._~-]{8,512}$').hasMatch(value)) {
+        throw const FormatException();
+      }
+      return value;
+    } catch (_) {
+      throw const DriveAuthException(DriveAuthCode.secureStorage);
+    }
+  }
+
   @override
   bool get usesRefreshToken => true;
   @override
@@ -657,16 +729,19 @@ class DesktopDriveAuthBackend implements DriveAuthBackend {
     Map<String, String> fields, {
     required bool refresh,
   }) async {
+    final localSecret = await _readLocalSecret();
     final json = await _http(
       'POST',
       Uri.https('oauth2.googleapis.com', '/token'),
       {'Content-Type': 'application/x-www-form-urlencoded'},
-      fields,
+      {...fields, if (localSecret != null) 'client_secret': localSecret},
     );
     if (json['error'] != null) {
       throw DriveAuthException(
         json['error'] == 'invalid_grant'
             ? DriveAuthCode.reauthRequired
+            : json['error'] == 'invalid_client' && supportsLocalSecret
+            ? DriveAuthCode.desktopClientSecret
             : DriveAuthCode.invalidResponse,
       );
     }

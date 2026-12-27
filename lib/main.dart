@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
+import 'data/google_drive_api.dart' show mangoDriveQaMode;
 import 'data/image_cache.dart';
 import 'data/search_query.dart';
 import 'data/note_grouping.dart';
@@ -50,7 +51,7 @@ import 'ui/google_drive_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.5',
+  defaultValue: '1.10.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -209,7 +210,7 @@ class _FolioState extends State<Folio> {
     builder: (context, _) => RepaintBoundary(
       key: captureKey,
       child: MaterialApp(
-        title: widget.lib.t('Notes', 'Заметки'),
+        title: mangoDriveQaMode?'MANGOnotes Test':widget.lib.t('Notes', 'Заметки'),
         debugShowCheckedModeBanner: false,
         locale: Locale(widget.lib.language),
         supportedLocales: const [Locale('en'), Locale('ru')],
@@ -227,7 +228,10 @@ class _FolioState extends State<Folio> {
             lib: widget.lib,
             child: Shortcuts(
               shortcuts: kPhysicalTextEditingShortcuts,
-              child: child ?? const SizedBox.shrink(),
+              child: mangoDriveQaMode ? Banner(
+                message:'MANGOnotes Test',location:BannerLocation.topEnd,
+                child:child??const SizedBox.shrink(),
+              ) : child ?? const SizedBox.shrink(),
             ),
           );
         },
@@ -6147,7 +6151,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(Icons.save_alt, size: 17),
                   label: Text(lib.t('Export backup', 'Экспорт копии')),
                 ),
-                OutlinedButton.icon(
+                if(!mangoDriveQaMode) OutlinedButton.icon(
                   onPressed: () {
                     Navigator.pop(context);
                     import();
@@ -6166,7 +6170,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 lib.t('Sync provider: ', 'Способ синхронизации: ')+
                   switch(lib.syncProvider) {
                     'webdav' when lib.hasWebDavConfig=>'Nextcloud / WebDAV',
-                    'googleDrive' when lib.hasGoogleDriveConfig=>'Google Drive',
+                    'googleDrive' when lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
                     _=>lib.t('None','Не настроен'),
                   },
                 key:const ValueKey('active-sync-provider'),
@@ -6174,7 +6178,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
             const SizedBox(height:PanelSpacing.field),
-            WebDavSettings(
+            if(!mangoDriveQaMode) WebDavSettings(
               library: lib,
               onSynced: () {
                 if (mounted) setState(() => selected = null);

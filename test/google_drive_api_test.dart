@@ -262,6 +262,7 @@ GoogleDriveApi api(
   _FakeDrive server, {
   Future<String?> Function()? load,
   Future<void> Function(String?)? save,
+  bool qa=false,
 }) => GoogleDriveApi(
   expectedAccountId: _account,
   accessToken: ({required bool forceRefresh}) async =>
@@ -269,9 +270,31 @@ GoogleDriveApi api(
   transport: server,
   loadPendingRootId: load,
   savePendingRootId: save,
+  qaMode:qa,
 );
 
 void main() {
+  test('QA and production roots on the same account are strictly isolated',()async {
+    final server=_FakeDrive();
+    server.addRoot('production-root');
+    final normal=api(server);
+    expect(await normal.ensureRoot(),'production-root');
+    final before=server.files.keys.toSet();
+    final qa=api(server,qa:true);
+    final root=await qa.ensureRoot();
+    expect(root,isNot('production-root'));
+    expect(server.files[root]!.metadata['name'],'MANGOnotes Test');
+    expect(server.files[root]!.metadata['appProperties'][GoogleDriveApi.protocolKey],
+      GoogleDriveApi.qaProtocolValue);
+    final data=[1,2,3],hash=hashOf(data);
+    await qa.putImmutable(root,kind:GoogleDriveApi.objectKind,hash:hash,bytes:data);
+    expect(await normal.listFiles('production-root',GoogleDriveApi.objectKind),isEmpty);
+    expect(await api(server,qa:true).ensureRoot(expectedFolderId:root),root);
+    await expectLater(api(server,qa:true).ensureRoot(expectedFolderId:'production-root'),throwsFormatException);
+    expect(server.files.keys.toSet().containsAll(before),true);
+    expect(server.files['production-root']!.metadata['name'],'MANGOnotes');
+  });
+
   test(
     'root creation persists generated identity, ignores same-name unmarked files, reuses folder',
     () async {

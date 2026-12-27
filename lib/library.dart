@@ -15,6 +15,7 @@ import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'data/google_drive_api.dart';
 import 'data/google_drive_sync.dart';
+import 'data/google_drive_qa_profile.dart';
 import 'sync/google_drive_auth.dart';
 import 'database.dart';
 import 'editor/link_utils.dart';
@@ -394,6 +395,10 @@ class Library extends ChangeNotifier {
   Future<void> open({String? directory}) async {
     dataDirectory = directory ?? await Native.directory();
     portableMode = await Native.isPortable();
+    if(Platform.isWindows) {
+      await verifyDriveQaProfile(dataDirectory,
+        qa:mangoDriveQaMode,isolated:portableMode || directory!=null);
+    }
     await db.open(dataDirectory);
     attachments = AttachmentStore(dataDirectory);
     schemaVersion = await DatabaseMigrations.run(
@@ -2597,6 +2602,7 @@ class Library extends ChangeNotifier {
     required bool syncOnStartup,
     required bool syncOnEdit,
   }) async {
+    if(mangoDriveQaMode)throw StateError('WebDAV is disabled in the isolated test build.');
     if (syncing || changingSyncProvider) {
       throw StateError(t('Sync is already running.', 'Обмен уже идёт.'));
     }
@@ -2963,6 +2969,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> sync(String endpoint, String user, String password) async {
+    if(mangoDriveQaMode)throw StateError('WebDAV is disabled in the isolated test build.');
     if (syncing) return;
     if ((syncProvider!='webdav' && !_connectingWebDav) ||
         _connectingGoogleDrive || _switchingSyncProvider) {

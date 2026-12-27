@@ -162,6 +162,8 @@ void _validateGoogleUri(Uri uri) {
 /// https://developers.google.com/workspace/drive/api/guides/manage-uploads
 /// https://developers.google.com/workspace/drive/api/guides/search-files
 /// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
+const mangoDriveQaMode=bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA');
+
 class GoogleDriveApi implements DriveSyncStore {
   GoogleDriveApi({
     required this.expectedAccountId,
@@ -169,6 +171,7 @@ class GoogleDriveApi implements DriveSyncStore {
     DriveHttpTransport? transport,
     this.loadPendingRootId,
     this.savePendingRootId,
+    this.qaMode = mangoDriveQaMode,
   }) : _transport = transport ?? const IoDriveHttpTransport() {
     if (expectedAccountId.isEmpty || expectedAccountId.length > 256) {
       throw const FormatException('Missing Google Drive account identity.');
@@ -176,6 +179,7 @@ class GoogleDriveApi implements DriveSyncStore {
   }
 
   final String expectedAccountId;
+  final bool qaMode;
   final Future<String> Function({required bool forceRefresh}) accessToken;
   final Future<String?> Function()? loadPendingRootId;
   final Future<void> Function(String?)? savePendingRootId;
@@ -183,8 +187,12 @@ class GoogleDriveApi implements DriveSyncStore {
   String? _verifiedToken, _boundRoot, _rootParent, _pendingRoot;
 
   static const folderName = 'MANGOnotes';
+  static const qaFolderName = 'MANGOnotes Test';
   static const protocolKey = 'mangoProtocol';
   static const protocolValue = 'mangonotes-drive-v1';
+  static const qaProtocolValue = 'mangonotes-drive-qa-v1';
+  String get _protocol => qaMode?qaProtocolValue:protocolValue;
+  String get _folderName => qaMode?qaFolderName:folderName;
   static const kindKey = 'mangoKind';
   static const hashKey = 'mangoHash';
   static const rootKind = 'root-v1';
@@ -401,8 +409,8 @@ class GoogleDriveApi implements DriveSyncStore {
 
   static String _property(String key, String value) =>
       "appProperties has { key='$key' and value='$value' }";
-  static String _queryKind(String kind) =>
-      '${_property(protocolKey, protocolValue)} and ${_property(kindKey, kind)}';
+  String _queryKind(String kind) =>
+      '${_property(protocolKey, _protocol)} and ${_property(kindKey, kind)}';
 
   Future<List<Map<String, dynamic>>> _list(String q) async {
     final found = <Map<String, dynamic>>[];
@@ -472,8 +480,8 @@ class GoogleDriveApi implements DriveSyncStore {
     return item;
   }
 
-  static Map<String, dynamic> _properties(String kind, [String? hash]) => {
-    protocolKey: protocolValue,
+  Map<String, dynamic> _properties(String kind, [String? hash]) => {
+    protocolKey: _protocol,
     kindKey: kind,
     if (hash != null) hashKey: hash,
   };
@@ -496,14 +504,14 @@ class GoogleDriveApi implements DriveSyncStore {
     return _id(parents.single as String);
   }
 
-  static void _checkMarker(Map<String, dynamic> item, String kind) {
+  void _checkMarker(Map<String, dynamic> item, String kind) {
     final props = _map(item['appProperties']);
-    if (props[protocolKey] != protocolValue || props[kindKey] != kind) {
+    if (props[protocolKey] != _protocol || props[kindKey] != kind) {
       throw const FormatException('Google Drive sync marker mismatch.');
     }
   }
 
-  static String _checkRoot(Map<String, dynamic> item) {
+  String _checkRoot(Map<String, dynamic> item) {
     _checkPrivate(item);
     _checkMarker(item, rootKind);
     if (item['mimeType'] != _folderMime) {
@@ -512,7 +520,7 @@ class GoogleDriveApi implements DriveSyncStore {
     return _singleParent(item);
   }
 
-  static DriveStoredFile _checkFile(
+  DriveStoredFile _checkFile(
     Map<String, dynamic> item,
     String folderId,
     String kind, [
@@ -570,7 +578,7 @@ class GoogleDriveApi implements DriveSyncStore {
   Future<void> _createRoot(String id) async {
     final metadata = {
       'id': id,
-      'name': folderName,
+      'name': _folderName,
       'mimeType': _folderMime,
       'parents': ['root'],
       'appProperties': _properties(rootKind),

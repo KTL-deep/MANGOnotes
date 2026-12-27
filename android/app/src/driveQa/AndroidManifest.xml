@@ -1,0 +1,37 @@
+<!-- Isolated Google Drive test package. Never substitutes the production
+     manifest unless the explicit signed QA build flag is set. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <application
+      android:label="MANGOnotes Test"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:allowBackup="false"
+      android:usesCleartextTraffic="false"
+      android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity
+        android:name="studio.folio.app.MainActivity"
+        android:exported="true"
+        android:launchMode="singleTop"
+        android:hardwareAccelerated="true"
+        android:windowSoftInputMode="adjustResize"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|density|uiMode">
+      <meta-data
+          android:name="io.flutter.embedding.android.NormalTheme"
+          android:resource="@android:style/Theme.Material.Light.NoActionBar" />
+      <!-- Intentionally no share actions, widgets, tile, or launcher shortcuts. -->
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+    <provider
+        android:name="studio.folio.app.PreviewProvider"
+        android:authorities="${applicationId}.preview"
+        android:exported="false"
+        android:grantUriPermissions="true" />
+    <meta-data android:name="flutterEmbedding" android:value="2" />
+  </application>
+</manifest>

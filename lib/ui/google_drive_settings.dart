@@ -50,8 +50,11 @@ class GoogleDriveSettings extends StatefulWidget {
 class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
   late Future<DriveAuthAvailability> _availability;
   bool _busy = false;
+  bool _needsDesktopSecret = false;
   String? _error;
   String t(String en, String ru) => widget.russian ? ru : en;
+  static const _qa = bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA');
+  String get _rootName => _qa ? 'MANGOnotes Test' : 'MANGOnotes';
   bool get enabled => !_busy && !widget.syncing;
 
   @override
@@ -87,6 +90,10 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
           'Could not securely save the connection.',
           'Не удалось безопасно сохранить подключение.',
         ),
+        DriveAuthCode.desktopClientSecret => t(
+          'Google requires the desktop OAuth client configuration. Enter it locally.',
+          'Google требует настройки настольного OAuth-клиента. Введите её на этом устройстве.',
+        ),
         DriveAuthCode.busy => t(
           'Authorization is already in progress.',
           'Авторизация уже выполняется.',
@@ -119,12 +126,33 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
     } catch (e) {
       if (mounted &&
           !(e is DriveAuthException && e.code == DriveAuthCode.cancelled)) {
-        setState(() => _error = _failure(e));
+        setState(() {
+          _error = _failure(e);
+          if (e is DriveAuthException &&
+              e.code == DriveAuthCode.desktopClientSecret) {
+            _needsDesktopSecret = true;
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Future<void> _configureDesktopSecret() => _run(() async {
+    if (!widget.auth.supportsDesktopClientSecret) return;
+    final action = await showDialog<({bool clear, String? secret})>(
+      context: context,
+      builder: (ctx) => _DesktopSecretDialog(russian: widget.russian),
+    );
+    if (!mounted || action == null) return;
+    if (action.clear) {
+      await widget.auth.clearDesktopClientSecret();
+    } else {
+      await widget.auth.saveDesktopClientSecret(action.secret ?? '');
+    }
+    if (mounted) setState(() => _needsDesktopSecret = false);
+  });
 
   Future<bool> _confirm(String title, String message, String action) async {
     if (!mounted) return false;
@@ -153,8 +181,8 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
   Future<bool> _confirmAccount(DriveAccount account) => _confirm(
     t('Connect Google Drive?', 'Подключить Google Drive?'),
     t(
-      'Account: ${account.email}\n\nLocal unprotected notes and attachments will merge into the MANGOnotes folder. ${widget.otherProviderActive ? 'The other sync provider will stop syncing. ' : ''}Nothing is deleted from either cloud. Protected notes stay on this device.',
-      'Аккаунт: ${account.email}\n\nЛокальные незащищённые заметки и вложения будут объединены с папкой MANGOnotes. ${widget.otherProviderActive ? 'Синхронизация через другой сервис остановится. ' : ''}Данные в облаке не удаляются. Защищённые заметки останутся на устройстве.',
+      'Account: ${account.email}\n\nLocal unprotected notes and attachments will merge into the $_rootName folder. ${widget.otherProviderActive ? 'The other sync provider will stop syncing. ' : ''}Nothing is deleted from either cloud. Protected notes stay on this device.',
+      'Аккаунт: ${account.email}\n\nЛокальные незащищённые заметки и вложения будут объединены с папкой $_rootName. ${widget.otherProviderActive ? 'Синхронизация через другой сервис остановится. ' : ''}Данные в облаке не удаляются. Защищённые заметки останутся на устройстве.',
     ),
     t('Connect', 'Подключить'),
   );
@@ -219,10 +247,18 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
           const SizedBox(height: PanelSpacing.item),
           Text(
             t(
-              'Sync in the MANGOnotes folder. Only files managed by this app are accessible.',
-              'Обмен через папку MANGOnotes. Доступ только к файлам, которыми управляет приложение.',
+              'Sync in the $_rootName folder. Only files managed by this app are accessible.',
+              'Обмен через папку $_rootName. Доступ только к файлам, которыми управляет приложение.',
             ),
           ),
+          if (_qa)
+            Text(
+              t(
+                'Test profile only; production data is not used.',
+                'Тестовый профиль: рабочие данные не используются.',
+              ),
+              key: const ValueKey('drive-qa-label'),
+            ),
           if (account != null) ...[
             const SizedBox(height: PanelSpacing.item),
             Text(
@@ -265,6 +301,14 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
               _error!,
               key: const ValueKey('drive-error'),
               style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          if (_needsDesktopSecret && widget.auth.supportsDesktopClientSecret)
+            TextButton(
+              key: const ValueKey('drive-desktop-secret-configure'),
+              onPressed: enabled ? _configureDesktopSecret : null,
+              child: Text(
+                t('Configure Desktop OAuth', 'Настроить OAuth для Windows'),
+              ),
             ),
           const SizedBox(height: PanelSpacing.item),
           if (account == null)
@@ -332,5 +376,75 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
         ],
       );
     },
+  );
+}
+
+// Own the controller for the entire dialog route lifecycle (including exit
+// animation); never populate it from the stored secret.
+class _DesktopSecretDialog extends StatefulWidget {
+  const _DesktopSecretDialog({required this.russian});
+  final bool russian;
+
+  @override
+  State<_DesktopSecretDialog> createState() => _DesktopSecretDialogState();
+}
+
+class _DesktopSecretDialogState extends State<_DesktopSecretDialog> {
+  final _controller = TextEditingController();
+  String t(String en, String ru) => widget.russian ? ru : en;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(
+      t('Desktop OAuth configuration', 'Настройка OAuth для Windows'),
+    ),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t(
+              'Enter the client secret from the registered Desktop app in Google Cloud, not your Google password. It stays encrypted on this device.',
+              'Введите Client secret зарегистрированного приложения Desktop в Google Cloud, не пароль Google. Он сохранится в зашифрованном виде только на этом устройстве.',
+            ),
+          ),
+          const SizedBox(height: PanelSpacing.item),
+          TextField(
+            key: const ValueKey('drive-desktop-secret-input'),
+            controller: _controller,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            maxLength: 512,
+            decoration: const InputDecoration(labelText: 'Client secret'),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        key: const ValueKey('drive-desktop-secret-clear'),
+        onPressed: () => Navigator.pop(context, (clear: true, secret: null)),
+        child: Text(t('Clear', 'Очистить')),
+      ),
+      TextButton(
+        key: const ValueKey('drive-desktop-secret-cancel'),
+        onPressed: () => Navigator.pop(context),
+        child: Text(t('Cancel', 'Отмена')),
+      ),
+      FilledButton(
+        key: const ValueKey('drive-desktop-secret-save'),
+        onPressed: () =>
+            Navigator.pop(context, (clear: false, secret: _controller.text)),
+        child: Text(t('Save', 'Сохранить')),
+      ),
+    ],
   );
 }

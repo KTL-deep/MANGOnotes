@@ -30,6 +30,7 @@ public class MainActivity extends FlutterActivity {
   BasicMessageChannel<String> nativeChannel;
   AndroidFileDrop fileDrop;
   final GoogleDriveAuthBridge googleDriveAuth = new GoogleDriveAuthBridge(this);
+  final VoiceAudio voiceAudio = new VoiceAudio(this);
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
@@ -47,8 +48,10 @@ public class MainActivity extends FlutterActivity {
     });
     return true;
   }
+  boolean isDriveQa() { return "studio.folio.app.qa".equals(getPackageName()); }
   final Runnable refreshWidgets = () -> HomeWidgetProvider.refresh(this);
   void scheduleWidgetRefresh() {
+    if (isDriveQa()) return;
     handler.removeCallbacks(refreshWidgets);
     handler.postDelayed(refreshWidgets, 100);
   }
@@ -62,6 +65,7 @@ public class MainActivity extends FlutterActivity {
   @Override
   protected void onDestroy() {
     googleDriveAuth.destroy();
+    voiceAudio.close();
     widgetReady=false;
     if (widgetHost.get()==this) widgetHost.clear();
     handler.removeCallbacks(refreshWidgets);
@@ -73,8 +77,9 @@ public class MainActivity extends FlutterActivity {
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    voiceAudio.clearOldCache();
     if (fileDrop != null) fileDrop.attach(findViewById(android.R.id.content));
-    widgetHost = new java.lang.ref.WeakReference<>(this);
+    if (!isDriveQa()) widgetHost = new java.lang.ref.WeakReference<>(this);
     captureIntentPayload(getIntent(), false);
   }
 
@@ -85,6 +90,18 @@ public class MainActivity extends FlutterActivity {
   }
 
   @Override
+  protected void onStart() { super.onStart(); voiceAudio.onStart(); }
+
+  @Override
+  protected void onStop() { voiceAudio.onStop(); super.onStop(); }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    voiceAudio.onPermissionResult(requestCode, grantResults);
+  }
+
+  @Override
   protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
@@ -92,7 +109,7 @@ public class MainActivity extends FlutterActivity {
   }
 
   void captureIntentPayload(Intent intent, boolean dispatchImmediately) {
-    if (intent == null) return;
+    if (intent == null || isDriveQa()) return;
     String action = intent.getAction();
     try {
       JSONObject event = null;
@@ -137,6 +154,10 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "voiceStartCapture": case "voiceCaptureStatus": case "voiceFinishCapture":
+          case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
+          case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
+            voiceAudio.handle(j.getString("method"), a, reply); break;
           case "setFileDropTarget": ok(reply, fileDrop.setTarget(a)); break;
           case "clearFileDropTarget": ok(reply, fileDrop.clearTarget(a.getString("token"))); break;
           case "renderPdfPage": {
@@ -186,7 +207,8 @@ public class MainActivity extends FlutterActivity {
             }
             break;
           }
-          case "open": { File dir = new File(getCacheDir(), "preview"); dir.mkdirs(); File f = new File(dir, safe(a.getString("name"))); try (FileOutputStream s = new FileOutputStream(f)) { s.write(Base64.decode(a.getString("data"), Base64.DEFAULT)); } Uri uri = Uri.parse("content://studio.folio.app.preview/" + Uri.encode(f.getName())); Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(intent); ok(reply, true); break; }
+          case "open": { File dir = new File(getCacheDir(), "preview"); dir.mkdirs(); File f = new File(dir, safe(a.getString("name"))); try (FileOutputStream s = new FileOutputStream(f)) { s.write(Base64.decode(a.getString("data"), Base64.DEFAULT)); } Uri uri = Uri.parse("content://" + getPackageName() + ".preview/" + Uri.encode(f.getName())); Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(intent); ok(reply, true); break; }
+          case "googleDriveQaProfile": ok(reply, isDriveQa()); break;
           case "googleDriveAvailability": ok(reply, googleDriveAuth.available()); break;
           case "googleDriveAuthorize": googleDriveAuth.authorize(a, reply); break;
           case "googleDriveClearToken": googleDriveAuth.clear(a, reply); break;
@@ -205,6 +227,10 @@ public class MainActivity extends FlutterActivity {
   static String exportMime(String name) {
     final String lower = name.toLowerCase(java.util.Locale.ROOT);
     if (lower.endsWith(".pdf")) return "application/pdf";
+    if (lower.endsWith(".m4a")) return "audio/mp4";
+    if (lower.endsWith(".mp3")) return "audio/mpeg";
+    if (lower.endsWith(".wav")) return "audio/wav";
+    if (lower.endsWith(".ogg")) return "audio/ogg";
     if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
     return "application/octet-stream";
   }

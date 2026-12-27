@@ -474,4 +474,67 @@ void main() {
       expect(posts, 1);
     },
   );
+  test(
+    'Desktop optional local client config only used after invalid_client, never embedded',
+    () async {
+      final localConfig = _Store();
+      final requests = <Map<String, String>>[];
+      final backend = DesktopDriveAuthBackend(
+        clientId: '123-qa.apps.googleusercontent.com',
+        clientConfigStore: localConfig,
+        http: (method, uri, headers, form) async {
+          expect(uri.toString(), 'https://oauth2.googleapis.com/token');
+          requests.add(Map.of(form!));
+          if (form['client_secret'] == null) return {'error': 'invalid_client'};
+          return {
+            'access_token': 'synthetic-access',
+            'expires_in': 3600,
+            'scope': driveFileScope,
+            'token_type': 'Bearer',
+          };
+        },
+        browser: (_) async =>
+            throw StateError('Not allowed during silent refresh'),
+      );
+      final auth = GoogleDriveAuth(
+        backend: backend,
+        store: _Store(),
+        identity: identity,
+      );
+      expect(auth.supportsDesktopClientSecret, true);
+      Future<DriveTokens?> refresh() => backend.request(
+        interactive: false,
+        chooseAccount: false,
+        email: 'a@example.test',
+        refreshToken: 'synthetic-refresh',
+      );
+      await expectLater(
+        refresh(),
+        throwsA(
+          isA<DriveAuthException>().having(
+            (e) => e.code,
+            'code',
+            DriveAuthCode.desktopClientSecret,
+          ),
+        ),
+      );
+      expect(requests.single.containsKey('client_secret'), false);
+      await expectLater(
+        auth.saveDesktopClientSecret('bad\nvalue'),
+        throwsA(isA<DriveAuthException>()),
+      );
+      expect(localConfig.value, isNull);
+      await auth.saveDesktopClientSecret('synthetic-client-secret');
+      expect(
+        jsonDecode(localConfig.value!)['clientId'],
+        '123-qa.apps.googleusercontent.com',
+      );
+      expect((await refresh())?.accessToken, 'synthetic-access');
+      expect(requests.last['client_secret'], 'synthetic-client-secret');
+      await auth.clearDesktopClientSecret();
+      expect(localConfig.value, isNull);
+      await expectLater(refresh(), throwsA(isA<DriveAuthException>()));
+      expect(requests.last.containsKey('client_secret'), false);
+    },
+  );
 }

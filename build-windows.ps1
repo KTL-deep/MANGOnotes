@@ -14,6 +14,7 @@ if(!$SkipCompile){
   if($pubLine){$appVer = $pubLine.Matches[0].Groups[1].Value}
   # Desktop OAuth client ID is public; no client secret or refresh token is compiled.
   $driveDefines = @()
+  if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "-DMANGO_GOOGLE_DRIVE_QA=true"}
   if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID){
     if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -cnotmatch "^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$"){throw "Invalid public Google desktop client ID."}
     $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_ID=$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID"

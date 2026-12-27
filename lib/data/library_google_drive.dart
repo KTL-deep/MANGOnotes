@@ -5,15 +5,16 @@ part of '../library.dart';
 /// OAuth secrets are supplied only by the platform credential service.
 extension GoogleDriveLibrary on Library {
   String _driveScope(String accountId) => dav.davDigest(utf8.encode(accountId));
-  String _driveRootKey(String accountId) => 'driveRoot:${_driveScope(accountId)}';
-  String _drivePendingKey(String accountId) => 'drivePendingRoot:${_driveScope(accountId)}';
+  String _driveRootKey(String accountId) => '${mangoDriveQaMode?'driveQaRoot':'driveRoot'}:${_driveScope(accountId)}';
+  String _drivePendingKey(String accountId) => '${mangoDriveQaMode?'driveQaPendingRoot':'drivePendingRoot'}:${_driveScope(accountId)}';
   String _driveBaselineKey(String accountId,String folderId) =>
-      'driveV1:${dav.davDigest(utf8.encode(jsonEncode([accountId,folderId])))}';
+      '${mangoDriveQaMode?'driveQaV1':'driveV1'}:${dav.davDigest(utf8.encode(jsonEncode([accountId,folderId])))}';
 
   Future<void> _loadGoogleDriveConfig() async {
     final provider=await db.getSetting('syncProvider');
     syncProvider=const {'webdav','googleDrive','none'}.contains(provider)
-        ?provider!:'webdav';
+        ?provider!:(mangoDriveQaMode?'none':'webdav');
+    if(mangoDriveQaMode && syncProvider=='webdav')syncProvider='none';
     final id=await db.getSetting('googleDriveAccountId');
     final email=await db.getSetting('googleDriveAccountEmail');
     final folder=await db.getSetting('googleDriveFolderId');
@@ -157,6 +158,9 @@ extension GoogleDriveLibrary on Library {
   /// background operation on them is scheduled. UI confirmation is required
   /// before selecting a different saved cloud destination.
   Future<void> setActiveSyncProvider(String provider) async {
+    if(mangoDriveQaMode && provider=='webdav') {
+      throw StateError('WebDAV is disabled in the isolated Google Drive test build.');
+    }
     if(!const {'webdav','googleDrive','none'}.contains(provider)) {
       throw ArgumentError('Unknown sync provider.');
     }
