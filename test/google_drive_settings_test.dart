@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/sync/google_drive_auth.dart';
+import 'package:folio/data/google_drive_api.dart';
+import 'package:folio/data/google_drive_diagnostics.dart';
 import 'package:folio/ui/google_drive_settings.dart';
 
 class _Availability extends GoogleDriveAuth {
@@ -28,6 +30,74 @@ class _DesktopAvailability extends _Availability {
 }
 
 void main() {
+  test('Drive diagnostic removes raw exceptions and untrusted phase names', () {
+    final raw = 'https://secret.example/access?token=private-note';
+    expect(
+      googleDriveDiagnostic(Exception(raw), russian: false),
+      'Google Drive operation failed. [sync · LOCAL]',
+    );
+    expect(
+      googleDriveDiagnostic(
+        DriveApiException(403, raw, null, raw),
+        russian: false,
+      ),
+      'Google Drive request failed. [sync · HTTP 403]',
+    );
+  });
+
+  testWidgets(
+    'Sync failure in actual settings exposes only safe stage and code',
+    (tester) async {
+      final auth = _Availability(DriveAuthAvailabilityReason.ready);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: GoogleDriveSettings(
+                russian: true,
+                auth: auth,
+                account: const DriveAccount('fake-id', 'fake@example.test'),
+                active: true,
+                otherProviderActive: false,
+                syncing: false,
+                syncOnStartup: true,
+                syncOnEdit: true,
+                onConnect:
+                    ({
+                      required bool chooseAccount,
+                      required Future<bool> Function(DriveAccount)
+                      confirmAccount,
+                    }) async {},
+                onDisconnect: () async {},
+                onActivate: () async {},
+                onSync: () async {
+                  throw const DriveApiException(
+                    503,
+                    'https://secret.invalid/?token=private',
+                    null,
+                    'object/upload-multipart',
+                  );
+                },
+                onPreferences:
+                    ({bool? syncOnStartup, bool? syncOnEdit}) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('drive-sync')));
+      await tester.tap(find.byKey(const ValueKey('drive-sync')));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('[object/upload-multipart · HTTP 503]'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('secret.invalid'), findsNothing);
+      expect(find.textContaining('token=private'), findsNothing);
+    },
+  );
+
   for (final scale in [1.0, 1.5, 2.0]) {
     testWidgets(
       'Drive setup confirms actual account before activation ($scale)',

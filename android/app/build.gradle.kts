@@ -46,7 +46,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 46
+        versionCode = if (driveQa) 47 else 46
         versionName = "1.10.0"
     }
     if (driveQa) {

@@ -386,7 +386,7 @@ extension GoogleDriveLibrary on Library {
       } else if(e is DriveAuthException && e.requiresReauth) {
         _driveAuthPaused=true;
       }
-      lastSyncError=e.toString();
+      lastSyncError=googleDriveDiagnostic(e,russian:ru);
       rethrow;
     } finally {
       syncing=false;

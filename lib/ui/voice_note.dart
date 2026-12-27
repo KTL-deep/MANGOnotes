@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../data/search_query.dart';
 import '../models.dart';
 import '../platform.dart';
-import 'search_highlight.dart';
 
 typedef VoiceCaptureStatus = ({bool recording, bool ready, int durationMs});
 typedef VoicePlaybackStatus = ({
@@ -270,42 +269,78 @@ class _VoiceRecorderDialogState extends State<VoiceRecorderDialog> {
     return PopScope(
       canPop: !_busy && !_recording && !_ready,
       child: AlertDialog(
-        title: Text(t('Voice note', 'Голосовая заметка')),
+        key: const ValueKey('voice-recorder-dialog'),
+        semanticLabel: t('Voice note', 'Голосовая заметка'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        constraints: const BoxConstraints(maxWidth: 300),
+        contentPadding: const EdgeInsets.all(8),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                _recording ? Icons.mic : Icons.mic_none,
-                color: _recording ? cs.error : cs.primary,
-                size: 28,
-              ),
-              const SizedBox(height: 8),
-              Semantics(
-                label: t('Recording time', 'Время записи'),
-                child: Text(
-                  voiceTime(_duration),
-                  key: const ValueKey('voice-capture-time'),
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-              ),
-              Text(
-                _recording
-                    ? t('Recording…', 'Идёт запись…')
-                    : _ready
-                    ? t(
-                        'Recording stopped. Save or cancel.',
-                        'Запись остановлена. Сохраните или отмените.',
-                      )
-                    : t(
-                        'Record audio directly into this note.',
-                        'Запишите звук прямо в эту заметку.',
+              Row(
+                key: const ValueKey('voice-recorder-controls'),
+                children: [
+                  Icon(
+                    _recording ? Icons.mic : Icons.mic_none,
+                    semanticLabel: _recording
+                        ? t('Recording', 'Идёт запись')
+                        : _ready
+                        ? t('Recording stopped', 'Запись остановлена')
+                        : t('Ready to record', 'Готово к записи'),
+                    color: _recording ? cs.error : cs.onSurfaceVariant,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Semantics(
+                      label: t('Recording time', 'Время записи'),
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            voiceTime(_duration),
+                            key: const ValueKey('voice-capture-time'),
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
                       ),
-                textAlign: TextAlign.center,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('voice-cancel'),
+                    tooltip: t('Cancel', 'Отмена'),
+                    onPressed: _busy ? null : _cancel,
+                    icon: const Icon(Icons.close),
+                  ),
+                  IconButton.filled(
+                    key: ValueKey(
+                      _recording || _ready ? 'voice-save' : 'voice-start',
+                    ),
+                    tooltip: _recording
+                        ? t('Stop and save', 'Стоп и сохранить')
+                        : _ready
+                        ? t('Save', 'Сохранить')
+                        : t('Record', 'Записать'),
+                    onPressed: _busy
+                        ? null
+                        : _recording || _ready
+                        ? _finish
+                        : _start,
+                    icon: Icon(
+                      _recording
+                          ? Icons.stop
+                          : _ready
+                          ? Icons.check
+                          : Icons.mic,
+                    ),
+                  ),
+                ],
               ),
               if (_error != null)
                 Padding(
-                  padding: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
                   child: Text(
                     _error!,
                     key: const ValueKey('voice-error'),
@@ -315,28 +350,6 @@ class _VoiceRecorderDialogState extends State<VoiceRecorderDialog> {
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            key: const ValueKey('voice-cancel'),
-            onPressed: _busy ? null : _cancel,
-            child: Text(t('Cancel', 'Отмена')),
-          ),
-          FilledButton(
-            key: ValueKey(_recording || _ready ? 'voice-save' : 'voice-start'),
-            onPressed: _busy
-                ? null
-                : _recording || _ready
-                ? _finish
-                : _start,
-            child: Text(
-              _recording
-                  ? t('Stop and save', 'Стоп и сохранить')
-                  : _ready
-                  ? t('Save', 'Сохранить')
-                  : t('Record', 'Записать'),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -491,113 +504,164 @@ class _VoiceAttachmentPlayerState extends State<VoiceAttachmentPlayer> {
       0.0,
       duration.toDouble(),
     );
-    return Container(
-      decoration: BoxDecoration(
-        border: Border.all(color: cs.outlineVariant),
-        borderRadius: BorderRadius.circular(10),
+    final time =
+        '${voiceTime(value.toInt())} / ${duration > 0 ? voiceTime(duration) : '–:––'}';
+    final timeStyle = Theme.of(context).textTheme.bodySmall;
+    final hasActions =
+        widget.onOpen != null ||
+        widget.onSave != null ||
+        widget.onDelete != null;
+    // Keep an accessible attachment name and search-hit outline without adding
+    // a lengthy timestamp or file name to the visible audio controls.
+    final matched =
+        widget.globalSearch?.ranges(widget.name).isNotEmpty ?? false;
+    final timePainter = TextPainter(
+      text: TextSpan(text: time, style: timeStyle),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final timeWidth = timePainter.width;
+    timePainter.dispose();
+    final timeline = SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: 3,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
       ),
-      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                key: const ValueKey('voice-play'),
-                onPressed: _busy ? null : _toggle,
-                tooltip: _status.playing
-                    ? t('Pause', 'Пауза')
-                    : t('Play', 'Воспроизвести'),
-                icon: Icon(
-                  _status.playing
-                      ? Icons.pause_circle_filled
-                      : Icons.play_circle_fill,
-                  color: cs.primary,
-                  size: 28,
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      child: Slider(
+        key: const ValueKey('voice-seek'),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        min: 0,
+        max: duration > 0 ? duration.toDouble() : 1,
+        value: value,
+        onChanged: duration > 0 && _status.loaded && !_busy
+            ? (v) => setState(() => _scrub = v)
+            : null,
+        onChangeEnd: (v) {
+          setState(() => _scrub = null);
+          unawaited(_action(() => widget.backend.seek(_session, v.round())));
+        },
+      ),
+    );
+    final timeLabel = FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(
+        time,
+        key: const ValueKey('voice-play-time'),
+        style: timeStyle,
+      ),
+    );
+    return Semantics(
+      container: true,
+      label: '${t('Audio attachment', 'Аудиовложение')}: ${widget.name}',
+      child: Container(
+        key: const ValueKey('voice-player-card'),
+        decoration: BoxDecoration(
+          border: Border.all(color: matched ? cs.primary : cs.outlineVariant),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LayoutBuilder(
+              builder: (context, box) {
+                // At 320dp / 2x, keep the full slider hit area and put only its
+                // time label below it. On wider layouts the player is one row.
+                final inlineTime =
+                    box.maxWidth >= timeWidth + (hasActions ? 96 : 48) + 80;
+                return Row(
                   children: [
-                    searchHighlightedText(
-                      context,
-                      widget.name,
-                      widget.globalSearch,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    IconButton(
+                      key: const ValueKey('voice-play'),
+                      onPressed: _busy ? null : _toggle,
+                      tooltip: _status.playing
+                          ? t('Pause', 'Пауза')
+                          : t('Play', 'Воспроизвести'),
+                      icon: Icon(
+                        _status.playing
+                            ? Icons.pause_circle_filled
+                            : Icons.play_circle_fill,
+                        color: cs.primary,
+                        size: 26,
+                      ),
                     ),
-                    Text(
-                      '${voiceTime(value.toInt())} / ${duration > 0 ? voiceTime(duration) : '–:––'}',
-                      key: const ValueKey('voice-play-time'),
-                      style: Theme.of(context).textTheme.bodySmall,
+                    Expanded(
+                      child: inlineTime
+                          ? Row(
+                              children: [
+                                Expanded(child: timeline),
+                                const SizedBox(width: 4),
+                                timeLabel,
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                timeline,
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 6,
+                                    bottom: 4,
+                                  ),
+                                  child: timeLabel,
+                                ),
+                              ],
+                            ),
                     ),
-                  ],
-                ),
-              ),
-              if (widget.onOpen != null ||
-                  widget.onSave != null ||
-                  widget.onDelete != null)
-                PopupMenuButton<String>(
-                  key: const ValueKey('voice-attachment-actions'),
-                  tooltip: t('Recording actions', 'Действия с записью'),
-                  onSelected: (action) {
-                    if (!widget.isAllowed()) return;
-                    switch (action) {
-                      case 'open':
-                        widget.onOpen?.call();
-                        break;
-                      case 'save':
-                        widget.onSave?.call();
-                        break;
-                      case 'delete':
-                        widget.onDelete?.call();
-                        break;
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    if (widget.onOpen != null)
-                      PopupMenuItem(
-                        value: 'open',
-                        child: Text(t('Open file', 'Открыть файл')),
-                      ),
-                    if (widget.onSave != null)
-                      PopupMenuItem(
-                        value: 'save',
-                        child: Text(
-                          t('Save to Downloads', 'Скачать в Загрузки'),
-                        ),
-                      ),
-                    if (widget.onDelete != null)
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: Text(t('Delete', 'Удалить')),
+                    if (hasActions)
+                      PopupMenuButton<String>(
+                        key: const ValueKey('voice-attachment-actions'),
+                        tooltip: t('Recording actions', 'Действия с записью'),
+                        padding: EdgeInsets.zero,
+                        onSelected: (action) {
+                          if (!widget.isAllowed()) return;
+                          switch (action) {
+                            case 'open':
+                              widget.onOpen?.call();
+                              break;
+                            case 'save':
+                              widget.onSave?.call();
+                              break;
+                            case 'delete':
+                              widget.onDelete?.call();
+                              break;
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (widget.onOpen != null)
+                            PopupMenuItem(
+                              value: 'open',
+                              child: Text(t('Open file', 'Открыть файл')),
+                            ),
+                          if (widget.onSave != null)
+                            PopupMenuItem(
+                              value: 'save',
+                              child: Text(
+                                t('Save to Downloads', 'Скачать в Загрузки'),
+                              ),
+                            ),
+                          if (widget.onDelete != null)
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text(t('Delete', 'Удалить')),
+                            ),
+                        ],
                       ),
                   ],
-                ),
-            ],
-          ),
-          Slider(
-            key: const ValueKey('voice-seek'),
-            min: 0,
-            max: duration > 0 ? duration.toDouble() : 1,
-            value: value,
-            onChanged: duration > 0 && _status.loaded && !_busy
-                ? (v) => setState(() => _scrub = v)
-                : null,
-            onChangeEnd: (v) {
-              setState(() => _scrub = null);
-              unawaited(
-                _action(() => widget.backend.seek(_session, v.round())),
-              );
-            },
-          ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(_error!, style: TextStyle(color: cs.error)),
+                );
+              },
             ),
-        ],
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                child: Text(_error!, style: TextStyle(color: cs.error)),
+              ),
+          ],
+        ),
       ),
     );
   }

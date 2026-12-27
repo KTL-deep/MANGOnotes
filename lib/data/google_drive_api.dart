@@ -28,6 +28,7 @@ class DriveStoredFile {
     required this.folderId,
     this.checksumVerified = false,
   });
+
   /// True only when Drive returned the immutable file's SHA-256 checksum
   /// matching the protocol marker. A cached commit may then skip media GET.
   final bool checksumVerified;
@@ -38,12 +39,25 @@ class DriveStoredFile {
 }
 
 class DriveApiException implements Exception {
-  const DriveApiException(this.status, this.message, [this.retryAfter]);
+  const DriveApiException(
+    this.status,
+    this.message, [
+    this.retryAfter,
+    this.phase,
+  ]);
   final int status;
   final String message;
   final DateTime? retryAfter;
+  final String? phase;
   @override
   String toString() => message;
+}
+
+/// A malformed or untrusted Drive response, with a fixed, non-sensitive
+/// diagnostic phase. It remains a FormatException for existing callers.
+class DriveFormatException extends FormatException {
+  const DriveFormatException(String message, this.phase) : super(message);
+  final String phase;
 }
 
 /// Deliberately excludes response URLs, raw server errors and credentials
@@ -162,7 +176,7 @@ void _validateGoogleUri(Uri uri) {
 /// https://developers.google.com/workspace/drive/api/guides/manage-uploads
 /// https://developers.google.com/workspace/drive/api/guides/search-files
 /// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
-const mangoDriveQaMode=bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA');
+const mangoDriveQaMode = bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA');
 
 class GoogleDriveApi implements DriveSyncStore {
   GoogleDriveApi({
@@ -191,8 +205,8 @@ class GoogleDriveApi implements DriveSyncStore {
   static const protocolKey = 'mangoProtocol';
   static const protocolValue = 'mangonotes-drive-v1';
   static const qaProtocolValue = 'mangonotes-drive-qa-v1';
-  String get _protocol => qaMode?qaProtocolValue:protocolValue;
-  String get _folderName => qaMode?qaFolderName:folderName;
+  String get _protocol => qaMode ? qaProtocolValue : protocolValue;
+  String get _folderName => qaMode ? qaFolderName : folderName;
   static const kindKey = 'mangoKind';
   static const hashKey = 'mangoHash';
   static const rootKind = 'root-v1';
@@ -252,6 +266,40 @@ class GoogleDriveApi implements DriveSyncStore {
     }
   }
 
+  static String _kindPhase(String kind) => switch (kind) {
+    objectKind => 'object',
+    commitKind => 'commit',
+    _ => 'put-immutable',
+  };
+
+  static String _mergePhase(String outer, String? inner) {
+    if (inner == null) return outer;
+    if (const {'object', 'commit', 'root'}.contains(outer) &&
+        !inner.startsWith('$outer/')) {
+      return '$outer/$inner';
+    }
+    return inner;
+  }
+
+  /// Keep the innermost known phase and prefix public operation kind. Never
+  /// forward an unknown FormatException's source, offset, or message.
+  static Future<T> _at<T>(String phase, Future<T> Function() work) async {
+    try {
+      return await work();
+    } on DriveApiException catch (e) {
+      throw DriveApiException(
+        e.status,
+        e.message,
+        e.retryAfter,
+        _mergePhase(phase, e.phase),
+      );
+    } on DriveFormatException catch (e) {
+      throw DriveFormatException(e.message, _mergePhase(phase, e.phase));
+    } on FormatException {
+      throw DriveFormatException('Invalid Google Drive operation data.', phase);
+    }
+  }
+
   static bool _ok(int status) => status >= 200 && status < 300;
   static bool _retryable(DriveApiException e) =>
       e.status == 0 || e.status == 408 || e.status == 409 || e.status >= 500;
@@ -308,7 +356,10 @@ class GoogleDriveApi implements DriveSyncStore {
     }, retry);
   }
 
-  Future<String> _authorize({bool forceRefresh = false}) async {
+  Future<String> _authorize({bool forceRefresh = false}) =>
+      _at('authorize', () => _authorizeImpl(forceRefresh: forceRefresh));
+
+  Future<String> _authorizeImpl({required bool forceRefresh}) async {
     if (!forceRefresh && _verifiedToken != null) return _verifiedToken!;
     _verifiedToken = null;
     final String token;
@@ -412,7 +463,10 @@ class GoogleDriveApi implements DriveSyncStore {
   String _queryKind(String kind) =>
       '${_property(protocolKey, _protocol)} and ${_property(kindKey, kind)}';
 
-  Future<List<Map<String, dynamic>>> _list(String q) async {
+  Future<List<Map<String, dynamic>>> _list(String q) =>
+      _at('list', () => _listImpl(q));
+
+  Future<List<Map<String, dynamic>>> _listImpl(String q) async {
     final found = <Map<String, dynamic>>[];
     final seenPages = <String>{};
     final seenIds = <String>{};
@@ -466,6 +520,12 @@ class GoogleDriveApi implements DriveSyncStore {
   Future<Map<String, dynamic>?> _metadata(
     String id, {
     bool missingAllowed = false,
+  }) =>
+      _at('metadata', () => _metadataImpl(id, missingAllowed: missingAllowed));
+
+  Future<Map<String, dynamic>?> _metadataImpl(
+    String id, {
+    required bool missingAllowed,
   }) async {
     final result = await _request(
       'GET',
@@ -520,41 +580,73 @@ class GoogleDriveApi implements DriveSyncStore {
     return _singleParent(item);
   }
 
+  // Drive may sniff binary uploads and return video/mp4, image/png,
+  // application/json etc. MIME is descriptive, not the content identity.
+  // Never accept native Google Workspace resources (Docs, shortcuts,
+  // folders, drive-sdk objects) because they are not immutable blobs.
+  static final _mimePattern = RegExp(
+    r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+  );
+  static bool _isBinaryMime(Object? mime) {
+    if (mime is! String ||
+        mime.length > 255 ||
+        _mimePattern.matchAsPrefix(mime)?.end != mime.length) {
+      return false;
+    }
+    final normalized = mime.toLowerCase();
+    return !normalized.contains('*') &&
+        normalized != 'application/vnd.google-apps' &&
+        !normalized.startsWith('application/vnd.google-apps.');
+  }
+
   DriveStoredFile _checkFile(
     Map<String, dynamic> item,
     String folderId,
     String kind, [
     String? hash,
   ]) {
-    _checkPrivate(item);
-    _checkMarker(item, kind);
-    final markHash = _map(item['appProperties'])[hashKey];
-    if (markHash is! String ||
-        (hash != null && markHash != hash) ||
-        item['mimeType'] != _binaryMime ||
-        _singleParent(item) != folderId) {
-      throw const FormatException(
-        'Google Drive immutable item metadata mismatch.',
+    try {
+      _checkPrivate(item);
+      _checkMarker(item, kind);
+      final markHash = _map(item['appProperties'])[hashKey];
+      final id = item['id'];
+      if (id is! String ||
+          markHash is! String ||
+          (hash != null && markHash != hash) ||
+          !_isBinaryMime(item['mimeType']) ||
+          _singleParent(item) != folderId) {
+        throw const FormatException(
+          'Google Drive immutable item metadata mismatch.',
+        );
+      }
+      final checksum = item['sha256Checksum'];
+      // Drive may omit (or return an empty) checksum until indexing catches
+      // up. That is not verification: the caller must read back actual bytes.
+      if (checksum != null && checksum != '' && checksum != markHash) {
+        throw const FormatException(
+          'Google Drive immutable item checksum mismatch.',
+        );
+      }
+      final size = item['size'];
+      final length = size is String ? int.tryParse(size) : null;
+      if (length == null || length < 0 || length > maxObjectBytes) {
+        throw const FormatException(
+          'Invalid Google Drive immutable item size.',
+        );
+      }
+      return DriveStoredFile(
+        id: _id(id),
+        hash: _hash(markHash),
+        kind: _kind(kind),
+        folderId: folderId,
+        checksumVerified: checksum == markHash,
+      );
+    } on FormatException {
+      throw const DriveFormatException(
+        'Invalid Google Drive immutable item metadata.',
+        'verify-metadata',
       );
     }
-    final checksum = item['sha256Checksum'];
-    if (checksum != null && checksum != markHash) {
-      throw const FormatException(
-        'Google Drive immutable item checksum mismatch.',
-      );
-    }
-    final size = item['size'];
-    final length = size is String ? int.tryParse(size) : null;
-    if (length == null || length < 0 || length > maxObjectBytes) {
-      throw const FormatException('Invalid Google Drive immutable item size.');
-    }
-    return DriveStoredFile(
-      id: _id(item['id'] as String),
-      hash: _hash(markHash),
-      kind: _kind(kind),
-      folderId: folderId,
-      checksumVerified: checksum == markHash,
-    );
   }
 
   Future<String> _generateId() async {
@@ -605,7 +697,10 @@ class GoogleDriveApi implements DriveSyncStore {
   }
 
   @override
-  Future<String> ensureRoot({String? expectedFolderId}) async {
+  Future<String> ensureRoot({String? expectedFolderId}) =>
+      _at('root', () => _ensureRoot(expectedFolderId: expectedFolderId));
+
+  Future<String> _ensureRoot({String? expectedFolderId}) async {
     _boundRoot = null;
     _rootParent = null;
     // _request verifies the account before the first metadata operation and
@@ -717,12 +812,16 @@ class GoogleDriveApi implements DriveSyncStore {
   }
 
   @override
-  Future<List<DriveStoredFile>> listFiles(String folderId, String kind) async {
-    await _requireRoot(folderId);
-    return _files(folderId, kind);
-  }
+  Future<List<DriveStoredFile>> listFiles(String folderId, String kind) =>
+      _at(_kindPhase(kind), () async {
+        await _requireRoot(folderId);
+        return _files(folderId, kind);
+      });
 
-  Future<List<int>> _readVerified(DriveStoredFile file) async {
+  Future<List<int>> _readVerified(DriveStoredFile file) =>
+      _at('verify-content', () => _readVerifiedImpl(file));
+
+  Future<List<int>> _readVerifiedImpl(DriveStoredFile file) async {
     final item = (await _metadata(file.id))!;
     _checkFile(item, file.folderId, file.kind, file.hash);
     final result = await _request(
@@ -732,16 +831,20 @@ class GoogleDriveApi implements DriveSyncStore {
     );
     if (sha256.convert(result.bytes).toString() != file.hash ||
         result.bytes.length != int.parse(item['size'] as String)) {
-      throw const FormatException('Google Drive immutable data hash mismatch.');
+      throw const DriveFormatException(
+        'Google Drive immutable data hash mismatch.',
+        'verify-content',
+      );
     }
     return result.bytes;
   }
 
   @override
-  Future<List<int>> readFile(DriveStoredFile file) async {
-    await _requireRoot(file.folderId);
-    return _readVerified(file);
-  }
+  Future<List<int>> readFile(DriveStoredFile file) =>
+      _at(_kindPhase(file.kind), () async {
+        await _requireRoot(file.folderId);
+        return _readVerified(file);
+      });
 
   static List<int> _multipart(
     Map<String, dynamic> metadata,
@@ -759,7 +862,10 @@ class GoogleDriveApi implements DriveSyncStore {
             ..add(utf8.encode('\r\n--$boundary--\r\n')))
           .takeBytes();
 
-  Future<void> _uploadSmall(
+  Future<void> _uploadSmall(Map<String, dynamic> metadata, List<int> bytes) =>
+      _at('upload-multipart', () => _uploadSmallImpl(metadata, bytes));
+
+  Future<void> _uploadSmallImpl(
     Map<String, dynamic> metadata,
     List<int> bytes,
   ) async {
@@ -803,7 +909,10 @@ class GoogleDriveApi implements DriveSyncStore {
     return last + 1;
   }
 
-  Future<void> _uploadLarge(
+  Future<void> _uploadLarge(Map<String, dynamic> metadata, List<int> bytes) =>
+      _at('upload-resumable', () => _uploadLargeImpl(metadata, bytes));
+
+  Future<void> _uploadLargeImpl(
     Map<String, dynamic> metadata,
     List<int> bytes,
   ) async {
@@ -876,6 +985,16 @@ class GoogleDriveApi implements DriveSyncStore {
 
   @override
   Future<void> putImmutable(
+    String folderId, {
+    required String kind,
+    required String hash,
+    required List<int> bytes,
+  }) => _at(
+    _kindPhase(kind),
+    () => _putImmutable(folderId, kind: kind, hash: hash, bytes: bytes),
+  );
+
+  Future<void> _putImmutable(
     String folderId, {
     required String kind,
     required String hash,

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/data/google_drive_api.dart';
+import 'package:folio/data/google_drive_sync.dart';
 
 const _account = 'account-a';
 const _parent = 'my-root';
@@ -32,6 +33,9 @@ class _FakeDrive implements DriveHttpTransport {
   bool loseRootReply = false, loseObjectReply = false, loseChunkReply = false;
   bool badSessionLocation = false, incomplete = false, rejectFirstToken = false;
   String? accountOverride;
+  String? sniffedMime;
+  Set<String>? sniffOnlyHashes;
+  bool delayChecksum = false;
   int statusQueries = 0;
   final _folderMime = 'application/vnd.google-apps.folder';
 
@@ -72,11 +76,12 @@ class _FakeDrive implements DriveHttpTransport {
     String kind = GoogleDriveApi.objectKind,
     bool marked = true,
     bool checksum = true,
+    String mimeType = 'application/octet-stream',
   }) {
     files[id] = _Stored({
       'id': id,
       'name': 'collision.bin',
-      'mimeType': 'application/octet-stream',
+      'mimeType': mimeType,
       'parents': [folder],
       'trashed': false,
       'shared': false,
@@ -106,7 +111,11 @@ class _FakeDrive implements DriveHttpTransport {
       'shared': false,
       'ownedByMe': true,
       if (!root) 'size': bytes.length.toString(),
-      if (!root) 'sha256Checksum': hashOf(bytes),
+      if (!root &&
+          sniffedMime != null &&
+          (sniffOnlyHashes == null || sniffOnlyHashes!.contains(hashOf(bytes))))
+        'mimeType': sniffedMime,
+      if (!root && !delayChecksum) 'sha256Checksum': hashOf(bytes),
     };
     files[id] = _Stored(item, bytes.toList());
     if (root && loseRootReply) {
@@ -262,7 +271,7 @@ GoogleDriveApi api(
   _FakeDrive server, {
   Future<String?> Function()? load,
   Future<void> Function(String?)? save,
-  bool qa=false,
+  bool qa = false,
 }) => GoogleDriveApi(
   expectedAccountId: _account,
   accessToken: ({required bool forceRefresh}) async =>
@@ -270,30 +279,50 @@ GoogleDriveApi api(
   transport: server,
   loadPendingRootId: load,
   savePendingRootId: save,
-  qaMode:qa,
+  qaMode: qa,
 );
 
 void main() {
-  test('QA and production roots on the same account are strictly isolated',()async {
-    final server=_FakeDrive();
-    server.addRoot('production-root');
-    final normal=api(server);
-    expect(await normal.ensureRoot(),'production-root');
-    final before=server.files.keys.toSet();
-    final qa=api(server,qa:true);
-    final root=await qa.ensureRoot();
-    expect(root,isNot('production-root'));
-    expect(server.files[root]!.metadata['name'],'MANGOnotes Test');
-    expect(server.files[root]!.metadata['appProperties'][GoogleDriveApi.protocolKey],
-      GoogleDriveApi.qaProtocolValue);
-    final data=[1,2,3],hash=hashOf(data);
-    await qa.putImmutable(root,kind:GoogleDriveApi.objectKind,hash:hash,bytes:data);
-    expect(await normal.listFiles('production-root',GoogleDriveApi.objectKind),isEmpty);
-    expect(await api(server,qa:true).ensureRoot(expectedFolderId:root),root);
-    await expectLater(api(server,qa:true).ensureRoot(expectedFolderId:'production-root'),throwsFormatException);
-    expect(server.files.keys.toSet().containsAll(before),true);
-    expect(server.files['production-root']!.metadata['name'],'MANGOnotes');
-  });
+  test(
+    'QA and production roots on the same account are strictly isolated',
+    () async {
+      final server = _FakeDrive();
+      server.addRoot('production-root');
+      final normal = api(server);
+      expect(await normal.ensureRoot(), 'production-root');
+      final before = server.files.keys.toSet();
+      final qa = api(server, qa: true);
+      final root = await qa.ensureRoot();
+      expect(root, isNot('production-root'));
+      expect(server.files[root]!.metadata['name'], 'MANGOnotes Test');
+      expect(
+        server.files[root]!.metadata['appProperties'][GoogleDriveApi
+            .protocolKey],
+        GoogleDriveApi.qaProtocolValue,
+      );
+      final data = [1, 2, 3], hash = hashOf(data);
+      await qa.putImmutable(
+        root,
+        kind: GoogleDriveApi.objectKind,
+        hash: hash,
+        bytes: data,
+      );
+      expect(
+        await normal.listFiles('production-root', GoogleDriveApi.objectKind),
+        isEmpty,
+      );
+      expect(
+        await api(server, qa: true).ensureRoot(expectedFolderId: root),
+        root,
+      );
+      await expectLater(
+        api(server, qa: true).ensureRoot(expectedFolderId: 'production-root'),
+        throwsFormatException,
+      );
+      expect(server.files.keys.toSet().containsAll(before), true);
+      expect(server.files['production-root']!.metadata['name'], 'MANGOnotes');
+    },
+  );
 
   test(
     'root creation persists generated identity, ignores same-name unmarked files, reuses folder',
@@ -399,7 +428,9 @@ void main() {
       await expectLater(
         api(bad).ensureRoot(),
         throwsA(
-          isA<DriveApiException>().having((e) => e.status, 'status', 403),
+          isA<DriveApiException>()
+              .having((e) => e.status, 'status', 403)
+              .having((e) => e.phase, 'phase', 'root/authorize'),
         ),
       );
       expect(bad.calls.map((c) => c.$2.path), ['/drive/v3/about']);
@@ -578,6 +609,250 @@ void main() {
       );
     },
   );
+
+  test(
+    'Drive MIME-sniffs uploaded audio as video/mp4; reuse exact immutable hash',
+    () async {
+      final server = _FakeDrive()..sniffedMime = 'video/mp4';
+      final store = api(server);
+      final root = await store.ensureRoot();
+      // Synthetic ISO BMFF prefix as in an audio container; no actual user file.
+      final data = Uint8List.fromList([
+        0,
+        0,
+        0,
+        24,
+        102,
+        116,
+        121,
+        112,
+        77,
+        52,
+        65,
+        32,
+        1,
+        2,
+        3,
+      ]);
+      final digest = hashOf(data);
+      await store.putImmutable(
+        root,
+        kind: GoogleDriveApi.objectKind,
+        hash: digest,
+        bytes: data,
+      );
+      final file = (await store.listFiles(
+        root,
+        GoogleDriveApi.objectKind,
+      )).single;
+      expect(server.files[file.id]!.metadata['mimeType'], 'video/mp4');
+      expect(file.checksumVerified, isTrue);
+      expect(await store.readFile(file), data);
+      await store.putImmutable(
+        root,
+        kind: GoogleDriveApi.objectKind,
+        hash: digest,
+        bytes: data,
+      );
+      expect(server.creates, 2);
+    },
+  );
+
+  test(
+    'actual sync engine publishes and pulls audio through sniffing Drive HTTP transport',
+    () async {
+      final audio = Uint8List.fromList([
+        0,
+        0,
+        0,
+        24,
+        102,
+        116,
+        121,
+        112,
+        77,
+        52,
+        65,
+        32,
+        1,
+        2,
+        3,
+      ]);
+      final digest = hashOf(audio);
+      final server = _FakeDrive()
+        ..sniffedMime = 'video/mp4'
+        ..sniffOnlyHashes = {digest}
+        ..delayChecksum = true;
+      final first = api(server);
+      final root = await first.ensureRoot();
+      final note = <String, dynamic>{
+        'id': 'audio-note',
+        'folder': 'notes',
+        'title': 'Synthetic recording',
+        'tags': '#demo',
+        'locked': false,
+        'purged': false,
+        'pinned': false,
+        'created': 1,
+        'updated': 1,
+        'deleted': null,
+        'blocks': [
+          {
+            'id': 'file',
+            'type': 'file',
+            'name': 'voice.m4a',
+            'mime': 'audio/mp4',
+            'sha256': digest,
+          },
+        ],
+      };
+      final sent = await GoogleDriveSync(first).sync(
+        folderId: root,
+        local: {'n:audio-note': note},
+        baseline: {},
+        protected: {},
+        readAttachment: (hash) async {
+          expect(hash, digest);
+          return audio;
+        },
+      );
+      expect(sent.baseline.containsKey('n:audio-note'), true);
+      expect(
+        (await first.listFiles(root, GoogleDriveApi.commitKind)).length,
+        1,
+      );
+      expect(
+        server.files.values
+            .where((f) => f.metadata['mimeType'] == 'video/mp4')
+            .length,
+        1,
+      );
+      final before = server.creates;
+      final second = api(server);
+      expect(await second.ensureRoot(), root);
+      final received = await GoogleDriveSync(second).sync(
+        folderId: root,
+        local: {},
+        baseline: {},
+        protected: {},
+        readAttachment: (_) async => throw StateError('Must pull remote audio'),
+      );
+      expect(received.baseline, sent.baseline);
+      expect(
+        received.notes.single['blocks'].single['data'],
+        base64Encode(audio),
+      );
+      expect(received.notes.single['blocks'].single['mime'], 'audio/mp4');
+      expect(server.creates, before);
+    },
+  );
+
+  test(
+    'sniffed binary with delayed checksum must read back actual bytes',
+    () async {
+      final server = _FakeDrive()
+        ..sniffedMime = 'audio/mp4'
+        ..delayChecksum = true;
+      final store = api(server);
+      final root = await store.ensureRoot();
+      final data = utf8.encode('synthetic audio content');
+      final digest = hashOf(data);
+      await store.putImmutable(
+        root,
+        kind: GoogleDriveApi.objectKind,
+        hash: digest,
+        bytes: data,
+      );
+      final file = (await store.listFiles(
+        root,
+        GoogleDriveApi.objectKind,
+      )).single;
+      expect(file.checksumVerified, isFalse);
+      int reads() => server.calls
+          .where(
+            (c) =>
+                c.$2.path.endsWith('/${file.id}') &&
+                c.$2.queryParameters['alt'] == 'media',
+          )
+          .length;
+      expect(reads(), 1);
+      server.files[file.id]!.metadata['sha256Checksum'] = '';
+      await store.putImmutable(
+        root,
+        kind: GoogleDriveApi.objectKind,
+        hash: digest,
+        bytes: data,
+      );
+      expect(reads(), 2);
+      expect(
+        (await store.listFiles(
+          root,
+          GoogleDriveApi.objectKind,
+        )).single.checksumVerified,
+        isFalse,
+      );
+      server.files[file.id]!.bytes = utf8.encode('damaged');
+      await expectLater(
+        store.readFile(file),
+        throwsA(
+          isA<DriveFormatException>().having(
+            (e) => e.phase,
+            'phase',
+            'object/verify-content',
+          ),
+        ),
+      );
+      expect(server.creates, 2);
+    },
+  );
+
+  for (final mime in [
+    'application/vnd.google-apps.document',
+    'application/vnd.google-apps.shortcut',
+    'application/vnd.google-apps.folder',
+    'APPLICATION/VND.GOOGLE-APPS.SPREADSHEET',
+    'application/*',
+    'not-a-mime',
+    'video/mp4\n',
+  ]) {
+    test(
+      'reject native/malformed MIME without fetching its content: $mime',
+      () async {
+        final server = _FakeDrive();
+        final store = api(server);
+        final root = await store.ensureRoot();
+        final data = utf8.encode('synthetic revision');
+        final digest = hashOf(data);
+        server.addBlob(
+          'native',
+          root,
+          digest,
+          data,
+          kind: GoogleDriveApi.commitKind,
+          mimeType: mime,
+        );
+        await expectLater(
+          store.listFiles(root, GoogleDriveApi.commitKind),
+          throwsA(
+            isA<DriveFormatException>().having(
+              (e) => e.phase,
+              'phase',
+              'commit/verify-metadata',
+            ),
+          ),
+        );
+        expect(
+          server.calls.any(
+            (c) =>
+                c.$2.path.endsWith('/native') &&
+                c.$2.queryParameters['alt'] == 'media',
+          ),
+          false,
+        );
+        expect(server.creates, 1);
+      },
+    );
+  }
 
   test(
     'malicious resumable Location is rejected before credentials are sent',

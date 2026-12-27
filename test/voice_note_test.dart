@@ -221,6 +221,17 @@ void main() {
       await tap(tester, key('focus-attach'));
       await tap(tester, key('focus-voice-note'));
       expect(fake.starts, 0);
+      expect(find.text('Голосовая заметка'), findsNothing);
+      expect(find.text('Запишите звук прямо в эту заметку.'), findsNothing);
+      expect(
+        tester.getSize(key('voice-recorder-controls')).height,
+        lessThanOrEqualTo(54),
+      );
+      expect(
+        tester.getSize(key('voice-start')).height,
+        greaterThanOrEqualTo(40),
+      );
+      expect(find.byTooltip('Записать'), findsOneWidget);
       await tap(tester, key('voice-start'));
       expect(fake.recording, true);
       await tester.pump(const Duration(milliseconds: 300));
@@ -235,6 +246,12 @@ void main() {
       expect(fake.finishes, 1);
       expect(fake.loads, 0);
       expect(find.byType(VoiceAttachmentPlayer), findsOneWidget);
+      expect(find.text(block['name'] as String), findsNothing);
+      expect(
+        tester.getSize(key('voice-player-card')).height,
+        lessThanOrEqualTo(88),
+      );
+      expect(tester.getSize(key('voice-seek')).width, greaterThanOrEqualTo(64));
       await tap(tester, key('voice-play'));
       expect(fake.loads, 1);
       expect(fake.playing, true);
@@ -262,6 +279,76 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
     });
+  }
+
+  for (final (width, scale) in [(400.0, 2.0), (1280.0, 2.0), (320.0, 1.0)]) {
+    testWidgets(
+      'Compact player hides file name but preserves a11y/actions at Windows $width / $scale',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 780);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final semantics = tester.ensureSemantics();
+        final fake = FakeVoice();
+        const name =
+            'Голосовая заметка 27.12.2026 13-31-00 с длинным именем.m4a';
+        var saved = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.windows),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Column(
+                children: [
+                  VoiceAttachmentPlayer(
+                    backend: fake,
+                    name: name,
+                    loadData: () async => silence(),
+                    translate: ru,
+                    isAllowed: () => true,
+                    durationMs: 1200000,
+                    onOpen: () async {},
+                    onSave: () async {
+                      saved = true;
+                    },
+                    onDelete: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        expect(find.text(name), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp('Аудиовложение: $name')),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('Воспроизвести'), findsOneWidget);
+        expect(key('voice-play-time'), findsOneWidget);
+        final card = tester.getSize(key('voice-player-card'));
+        expect(card.height, lessThanOrEqualTo(width >= 1280 ? 52 : 88));
+        expect(
+          tester.getSize(key('voice-seek')).width,
+          greaterThanOrEqualTo(64),
+        );
+        await tap(tester, key('voice-attachment-actions'));
+        await tap(tester, find.text('Скачать в Загрузки'));
+        expect(saved, true);
+        await tap(tester, key('voice-play'));
+        expect(fake.playing, true);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(fake.releases, greaterThan(0));
+        expect(tester.takeException(), isNull);
+        semantics.dispose();
+      },
+    );
   }
 
   testWidgets(

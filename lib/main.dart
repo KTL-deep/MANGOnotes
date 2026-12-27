@@ -6199,6 +6199,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 syncing:lib.syncing || lib.changingSyncProvider,
                 syncOnStartup:lib.googleDriveSyncOnStartup,
                 syncOnEdit:lib.googleDriveSyncOnEdit,
+                syncError:lib.syncProvider=='googleDrive'?lib.lastSyncError:'',
                 onConnect:({required chooseAccount,required confirmAccount}) async {
                   await lib.connectGoogleDrive(
                     chooseAccount:chooseAccount,confirmAccount:confirmAccount);

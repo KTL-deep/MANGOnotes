@@ -14,6 +14,7 @@ import 'data/smart_folder_rules.dart';
 import 'data/tag_tone.dart';
 import 'data/webdav_incremental.dart' as dav;
 import 'data/google_drive_api.dart';
+import 'data/google_drive_diagnostics.dart';
 import 'data/google_drive_sync.dart';
 import 'data/google_drive_qa_profile.dart';
 import 'sync/google_drive_auth.dart';

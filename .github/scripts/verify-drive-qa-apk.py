@@ -10,6 +10,7 @@ import subprocess
 parser = argparse.ArgumentParser()
 parser.add_argument("apk", type=Path)
 parser.add_argument("--version", required=True)
+parser.add_argument("--version-code", type=int, required=True)
 args = parser.parse_args()
 cert = runpy.run_path(str(Path(__file__).with_name("verify-release-apk.py")))["PRODUCTION_CERT"]
 sdk = os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME")
@@ -28,7 +29,7 @@ if len(signers) != 1 or signers[0].lower() != cert:
 badging = invoke("aapt", "dump", "badging", str(args.apk))
 package = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'",
                     badging, re.MULTILINE)
-if not package or package.group(1) != "studio.folio.app.qa" or package.group(3) != args.version:
+if not package or package.group(1) != "studio.folio.app.qa" or package.group(3) != args.version or int(package.group(2)) != args.version_code:
     raise SystemExit("Expected separate QA package and requested version")
 if not re.search(r"^application-label:'MANGOnotes Test'$", badging, re.MULTILINE):
     raise SystemExit("QA APK must be visibly labelled MANGOnotes Test")

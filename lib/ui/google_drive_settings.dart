@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../sync/google_drive_auth.dart';
+import '../data/google_drive_diagnostics.dart';
 import 'compact_settings_switch.dart';
 import 'theme.dart';
 
@@ -30,6 +31,7 @@ class GoogleDriveSettings extends StatefulWidget {
     required this.onActivate,
     required this.onSync,
     required this.onPreferences,
+    this.syncError = '',
   });
   final bool russian,
       active,
@@ -42,6 +44,7 @@ class GoogleDriveSettings extends StatefulWidget {
   final DriveConnectAction onConnect;
   final Future<void> Function() onDisconnect, onActivate, onSync;
   final DrivePreferencesAction onPreferences;
+  final String syncError;
 
   @override
   State<GoogleDriveSettings> createState() => _GoogleDriveSettingsState();
@@ -68,6 +71,9 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.auth, oldWidget.auth)) {
       _availability = widget.auth.availability();
+    }
+    if (oldWidget.syncError.isNotEmpty && widget.syncError.isEmpty) {
+      _error = null;
     }
   }
 
@@ -109,10 +115,7 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
       };
     }
     // Never print native/HTTP failure details containing token-bearing data.
-    return t(
-      'Google Drive operation failed. Try again.',
-      'Не удалось выполнить операцию Google Drive. Повторите попытку.',
-    );
+    return googleDriveDiagnostic(e, russian: widget.russian);
   }
 
   Future<void> _run(Future<void> Function() fn) async {
@@ -296,9 +299,10 @@ class _GoogleDriveSettingsState extends State<GoogleDriveSettings> {
               child: Text(t('Check again', 'Проверить снова')),
             ),
           ],
-          if (_error != null)
+          if (_error != null ||
+              (!widget.syncing && widget.syncError.isNotEmpty))
             Text(
-              _error!,
+              _error ?? widget.syncError,
               key: const ValueKey('drive-error'),
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
