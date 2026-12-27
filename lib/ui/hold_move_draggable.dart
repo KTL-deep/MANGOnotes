@@ -5,7 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// Arm a folder drag at 260ms; open the menu at 400ms if motion has not
+/// Arm a folder drag at 400ms; open the menu at 800ms if motion has not
 /// started. No avatar or drop zones appear until intentional motion; ordinary
 /// taps and scrolls before the arm deadline still win normally.
 class HoldMoveDraggable<T extends Object> extends StatefulWidget {
@@ -18,8 +18,8 @@ class HoldMoveDraggable<T extends Object> extends StatefulWidget {
     required this.onHold,
     required this.onDragStarted,
     required this.onDragEnd,
-    this.delay = const Duration(milliseconds: 260),
-    this.menuDelay = const Duration(milliseconds: 400),
+    this.delay = const Duration(milliseconds: 400),
+    this.menuDelay = const Duration(milliseconds: 800),
   });
 
   final T data;

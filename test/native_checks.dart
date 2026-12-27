@@ -3854,7 +3854,7 @@ tags: [работа, #план]
         final heldFolder = await uiController.startGesture(
           uiController.getCenter(folderTextFinder.first),
         );
-        await uiController.pump(const Duration(milliseconds: 450));
+        await uiController.pump(const Duration(milliseconds: 850));
         await uiController.pump(const Duration(milliseconds: 350));
         final hasSheet =
             find

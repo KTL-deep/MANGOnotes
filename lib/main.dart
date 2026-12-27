@@ -49,7 +49,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.4',
+  defaultValue: '1.9.5',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
