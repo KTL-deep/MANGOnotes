@@ -29,6 +29,7 @@ public class MainActivity extends FlutterActivity {
   SQLiteDatabase searchDb;
   BasicMessageChannel<String> nativeChannel;
   AndroidFileDrop fileDrop;
+  final VoiceAudio voiceAudio = new VoiceAudio(this);
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
@@ -60,6 +61,7 @@ public class MainActivity extends FlutterActivity {
 
   @Override
   protected void onDestroy() {
+    voiceAudio.close();
     widgetReady=false;
     if (widgetHost.get()==this) widgetHost.clear();
     handler.removeCallbacks(refreshWidgets);
@@ -71,6 +73,7 @@ public class MainActivity extends FlutterActivity {
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    voiceAudio.clearOldCache();
     if (fileDrop != null) fileDrop.attach(findViewById(android.R.id.content));
     widgetHost = new java.lang.ref.WeakReference<>(this);
     captureIntentPayload(getIntent(), false);
@@ -80,6 +83,18 @@ public class MainActivity extends FlutterActivity {
   public void onConfigurationChanged(android.content.res.Configuration config) {
     super.onConfigurationChanged(config);
     scheduleWidgetRefresh();
+  }
+
+  @Override
+  protected void onStart() { super.onStart(); voiceAudio.onStart(); }
+
+  @Override
+  protected void onStop() { voiceAudio.onStop(); super.onStop(); }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    voiceAudio.onPermissionResult(requestCode, grantResults);
   }
 
   @Override
@@ -135,6 +150,10 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "voiceStartCapture": case "voiceCaptureStatus": case "voiceFinishCapture":
+          case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
+          case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
+            voiceAudio.handle(j.getString("method"), a, reply); break;
           case "setFileDropTarget": ok(reply, fileDrop.setTarget(a)); break;
           case "clearFileDropTarget": ok(reply, fileDrop.clearTarget(a.getString("token"))); break;
           case "renderPdfPage": {
@@ -200,6 +219,10 @@ public class MainActivity extends FlutterActivity {
   static String exportMime(String name) {
     final String lower = name.toLowerCase(java.util.Locale.ROOT);
     if (lower.endsWith(".pdf")) return "application/pdf";
+    if (lower.endsWith(".m4a")) return "audio/mp4";
+    if (lower.endsWith(".mp3")) return "audio/mpeg";
+    if (lower.endsWith(".wav")) return "audio/wav";
+    if (lower.endsWith(".ogg")) return "audio/ogg";
     if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
     return "application/octet-stream";
   }
