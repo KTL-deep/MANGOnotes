@@ -49,7 +49,7 @@ import 'ui/webdav_settings.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.3',
+  defaultValue: '1.9.4',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -3359,36 +3359,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ),
     );
 
-    final handle = touchFolders && isMovable
-        ? Draggable<_FolderDrag>(
-            key: ValueKey('folder-drag-handle-${f.id}'),
-            hitTestBehavior: HitTestBehavior.opaque,
-            data: _FolderDrag(f.id),
-            maxSimultaneousDrags: 1,
-            dragAnchorStrategy: pointerDragAnchorStrategy,
-            feedback: feedback,
-            onDragStarted: dragStarted,
-            onDragEnd: dragEnded,
-            child: Tooltip(
-              message: lib.t('Drag folder', 'Переместить папку'),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.grab,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Center(
-                    child: Icon(
-                      Icons.drag_indicator,
-                      size: 18,
-                      color: cs.onSurfaceVariant.withValues(alpha: .75),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          )
-        : null;
-
     Widget row = DragTarget<Object>(
       key: ValueKey('folder-drop-${f.id}'),
       onWillAcceptWithDetails: (d) {
@@ -3431,17 +3401,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           folder: f,
           hasChildren: children.isNotEmpty,
         );
-        if (touchFolders && isMovable) {
-          body = FolderHoldMenu(
-            key: ValueKey('folder-hold-${f.id}'),
-            onHold: () {
-              if (mounted && !f.removed && lib.folders.contains(f)) {
-                _showFolderBottomSheet(f);
-              }
-            },
-            child: body,
-          );
-        }
         // Paint the nesting highlight without adding border padding; every
         // folder row keeps the same bounds even while a target is highlighted.
         return Container(
@@ -3460,22 +3419,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 )
               : null,
-          child: handle == null
-              ? body
-              : Row(
-                  children: [
-                    Expanded(
-                      child: Opacity(
-                        opacity: _draggingFolderId == f.id ? .45 : 1,
-                        child: body,
-                      ),
-                    ),
-                    handle,
-                  ],
-                ),
+          child: body,
         );
       },
     );
+    if (touchFolders && isMovable) {
+      row = HoldMoveDraggable<_FolderDrag>(
+        key: ValueKey('folder-hold-${f.id}'),
+        data: _FolderDrag(f.id),
+        feedback: feedback,
+        childWhenDragging: Opacity(opacity: .45, child: row),
+        onHold: () {
+          if (mounted && !f.removed && lib.folders.contains(f)) {
+            _showFolderBottomSheet(f);
+          }
+        },
+        onDragStarted: dragStarted,
+        onDragEnd: dragEnded,
+        child: row,
+      );
+    }
     if (!touchFolders && isMovable) {
       row = Draggable<_FolderDrag>(
         data: _FolderDrag(f.id),
@@ -3547,7 +3510,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
-    final hideFolderDots = PanelSpacing.touch(context) || phone;
     final active = view == id;
     final count = lib.countForView(id);
     return Padding(
@@ -3634,6 +3596,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: Semantics(
               selected: active,
               button: true,
+              onLongPress: folder != null && folder.id != SystemFolders.notes
+                  ? () => _showFolderBottomSheet(folder) : null,
               child: InkWell(
               key: ValueKey('sidebar-nav-$id'),
               borderRadius: AppRadii.brSm,
@@ -3700,70 +3664,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: box.maxWidth * .22),
                   child: Text(
-                  '$count', maxLines: 1, overflow: TextOverflow.ellipsis,
+                  '$count', key: ValueKey('sidebar-count-$id'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: phone ? 16 : 12,
                     color: cs.onSurfaceVariant,
                   ),
                 )),
-                if (folder != null && folder.id != 'notes' && !hideFolderDots)
-                  SizedBox(
-                    key: ValueKey('folder-dots-${folder.id}'),
-                    width: 23,
-                    height: 18,
-                    child: PopupMenuButton<String>(
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(Icons.more_horiz, size: 15),
-                      onSelected: (v) => guard(() => folderAction(v, folder)),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          height: PanelSpacing.target(context),
-                          value: 'rename',
-                          child: Text(lib.t('Rename', 'Переименовать')),
-                        ),
-                        if (folder.rule != null)
-                          PopupMenuItem(
-                            height: PanelSpacing.target(context),
-                            value: 'edit_smart',
-                            child: Text(
-                              lib.t('Edit Smart Folder…', 'Настроить критерии…'),
-                            ),
-                          ),
-                        if (folder.rule == null) ...[
-                          PopupMenuItem(
-                            height: PanelSpacing.target(context),
-                            value: 'nested',
-                            child: Text(
-                              lib.t('Add subfolder', 'Добавить подпапку'),
-                            ),
-                          ),
-                          PopupMenuItem(
-                            height: PanelSpacing.target(context),
-                            value: 'convert_smart',
-                            child: Text(
-                              lib.t(
-                                'Convert to Smart Folder…',
-                                'Преобразовать в умную папку…',
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (folder.parent != null && folder.rule == null)
-                          PopupMenuItem(
-                            height: PanelSpacing.target(context),
-                            value: 'move_root',
-                            child: Text(
-                              lib.t('Move to top level', 'На верхний уровень'),
-                            ),
-                          ),
-                        PopupMenuItem(
-                          height: PanelSpacing.target(context),
-                          value: 'delete',
-                          child: Text(lib.t('Remove folder', 'Удалить папку')),
-                        ),
-                      ],
-                    ),
-                  ),
+
               ],
             ),
           ),
