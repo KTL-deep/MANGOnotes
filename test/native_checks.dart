@@ -3107,15 +3107,25 @@ tags: [работа, #план]
       syncOnStartup: true,
       syncOnEdit: true,
     );
+    // Previous 1.9.5 had no provider selection key. Preserve its native
+    // encrypted credential and exact WebDAV settings without rewriting.
+    await lib.db.execute("DELETE FROM settings WHERE id='syncProvider'");
+    final legacyCipher=await lib.db.getSetting('webDavPassCipher');
     final davReopen = Library();
     await davReopen.open(directory: path);
     check(
-      davReopen.hasWebDavConfig &&
+      legacyCipher != null && legacyCipher.isNotEmpty &&
+          await davReopen.db.getSetting('webDavPassCipher') == legacyCipher &&
+          davReopen.syncProvider == 'webdav' &&
+          !davReopen.hasGoogleDriveConfig &&
+          davReopen.hasWebDavConfig &&
+          davReopen.webDavUrl ==
+              'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
           davReopen.webDavUser == 'alice' &&
           davReopen.webDavPassword == 'app-pass-secret-123' &&
           davReopen.webDavSyncOnStartup &&
           davReopen.webDavSyncOnEdit,
-      'WebDAV config and encrypted app password persist across restarts without prompting',
+      'Legacy WebDAV remains active; native DPAPI credential, endpoint and preferences persist without prompting',
     );
     davReopen.dispose();
     await lib.clearWebDavConfig();

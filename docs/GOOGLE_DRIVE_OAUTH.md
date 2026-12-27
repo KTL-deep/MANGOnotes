@@ -46,19 +46,19 @@ managed by this app. A folder with the same spelling that was created by a
 different OAuth project or manually by the user is not implicitly authorized
 by `drive.file`. Do not request broader scopes to search unrelated files.
 
-## Registered test project
+## Registered project
 
 The owner configured Google Cloud project `mangonotes` with Drive API enabled,
-External Testing audience, one consenting test account, and the sole
-`drive.file` scope. Public native client IDs:
+External audience switched from Testing to In production, with the sole
+`drive.file` scope. Branding verification is separate from application access. Public native client IDs:
 
 - Android: `485104184529-l61s0mpahn1u0o3u920o1bb194oktcu8.apps.googleusercontent.com`
 - Desktop: `485104184529-kdoe2fsu4mj7jmmuveqcg69226b33pa4.apps.googleusercontent.com`
 - Isolated Android QA package `studio.folio.app.qa`: `485104184529-o9rai8q579kn7n337bhv609a572vc9d4.apps.googleusercontent.com`
 
 The draft provider PR builds a separate signed QA Android APK and Windows QA portable package
-with these *public* settings scoped only to its pull-request workflow. It
-does not enable OAuth for unrelated production builds. Google registration
+with these *public* settings scoped only to its pull-request workflow. Official release builds require the registered production configuration;
+see the build inputs below. Isolated QA never accesses the production root. Google registration
 can take several minutes or hours to propagate. The end user completes
 Google consent explicitly.
 

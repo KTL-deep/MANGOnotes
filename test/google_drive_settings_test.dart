@@ -116,6 +116,7 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         var activated = 0, connections = 0;
+        final openedLinks = <String>[];
         final auth = _Availability(DriveAuthAvailabilityReason.ready);
         await tester.pumpWidget(
           MaterialApp(
@@ -125,6 +126,10 @@ void main() {
                 child: GoogleDriveSettings(
                   russian: true,
                   auth: auth,
+                  openUrl: (url) async {
+                    openedLinks.add(url);
+                    return true;
+                  },
                   account: null,
                   active: false,
                   otherProviderActive: true,
@@ -155,6 +160,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(connections, 0);
+        expect(openedLinks, isEmpty);
+        final privacy = find.byKey(const ValueKey('drive-privacy-policy'));
+        expect(tester.getSize(privacy).height, greaterThanOrEqualTo(48));
+        await tester.tap(privacy);
+        await tester.pumpAndSettle();
+        expect(openedLinks, [
+          'https://ktl-deep.github.io/MANGOnotes/privacy.html',
+        ]);
         expect(connections, 0);
         await tester.tap(find.byKey(const ValueKey('drive-connect')));
         await tester.pump();
