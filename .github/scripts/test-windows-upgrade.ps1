@@ -58,12 +58,19 @@ Install-Mango $PreviousSetup
 $exe = Join-Path $install 'MANGOnotes.exe'
 Invoke-MangoSmoke $exe $profile $false
 $db = Join-Path $profile 'folio.sqlite'
-& python $fixture seed $db
+# Previous native host uses DPAPI CurrentUser with no optional entropy.
+# Generate the identical platform format for a disposable synthetic secret.
+$dpapiInput = 'synthetic-webdav-upgrade-only'
+$dpapiScript = 'Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes("synthetic-webdav-upgrade-only"),$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser))'
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($dpapiScript))
+$cipher = powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+if ($LASTEXITCODE -ne 0 -or !$cipher -or $cipher -eq $dpapiInput) { throw 'Synthetic DPAPI credential could not be sealed' }
+& python $fixture seed $db --webdav-cipher $cipher
 if ($LASTEXITCODE -ne 0) { throw 'Could not populate the isolated previous library' }
 Install-Mango $CandidateSetup
 Invoke-MangoSmoke $exe $profile $false
-& python $fixture check $db
-if ($LASTEXITCODE -ne 0) { throw 'The Setup upgrade did not retain the synthetic note/attachment' }
+& python $fixture check $db --webdav-cipher $cipher
+if ($LASTEXITCODE -ne 0) { throw 'The Setup upgrade did not retain the synthetic note, WebDAV credential/config/baseline or tag color' }
 
 Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PortableZip).Path -DestinationPath $portableRoot
 $marker = Get-ChildItem -LiteralPath $portableRoot -Recurse -Filter portable.mode -File | Select-Object -First 1

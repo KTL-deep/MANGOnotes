@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'data/collaboration_api.dart';
+import 'data/google_drive_api.dart' show mangoDriveQaMode;
 import 'data/image_cache.dart';
 import 'data/search_query.dart';
 import 'data/note_grouping.dart';
@@ -45,11 +46,12 @@ import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
+import 'ui/google_drive_settings.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.9.5',
+  defaultValue: '1.10.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -208,7 +210,7 @@ class _FolioState extends State<Folio> {
     builder: (context, _) => RepaintBoundary(
       key: captureKey,
       child: MaterialApp(
-        title: widget.lib.t('Notes', 'Заметки'),
+        title: mangoDriveQaMode?'MANGOnotes Test':widget.lib.t('Notes', 'Заметки'),
         debugShowCheckedModeBanner: false,
         locale: Locale(widget.lib.language),
         supportedLocales: const [Locale('en'), Locale('ru')],
@@ -226,7 +228,10 @@ class _FolioState extends State<Folio> {
             lib: widget.lib,
             child: Shortcuts(
               shortcuts: kPhysicalTextEditingShortcuts,
-              child: child ?? const SizedBox.shrink(),
+              child: mangoDriveQaMode ? Banner(
+                message:'MANGOnotes Test',location:BannerLocation.topEnd,
+                child:child??const SizedBox.shrink(),
+              ) : child ?? const SizedBox.shrink(),
             ),
           );
         },
@@ -749,7 +754,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.ensureNoteAttachmentsLoaded(last);
       }
     }
-    if (lib.hasWebDavConfig && lib.webDavSyncOnStartup) {
+    if (lib.hasActiveSyncConfig && lib.activeSyncOnStartup) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) lib.syncSilent();
       });
@@ -1340,8 +1345,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (await confirm(
           lib.t('Protect this note?', 'Защитить заметку?'),
           lib.t(
-            'Device authentication protects encrypted text, drawings and attachments. Protected notes stay on this device and are excluded from sync.',
-            'Проверка устройства защищает зашифрованные текст, рисунки и вложения. Защищённые заметки остаются на устройстве и не синхронизируются.',
+            'Device authentication protects encrypted text, drawings and attachments. Protected notes are excluded from future sync. Previously uploaded copies may remain in cloud history.',
+            'Проверка устройства защищает зашифрованные текст, рисунки и вложения. Защищённые заметки исключаются из дальнейшего обмена. Ранее выгруженные копии могут остаться в истории облака.',
           ),
         )) {
           await lib.protect(n);
@@ -1410,8 +1415,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (mounted) setState(() {});
       });
     } else if (state == AppLifecycleState.resumed &&
-        lib.hasWebDavConfig &&
-        lib.webDavSyncOnStartup) {
+        lib.hasActiveSyncConfig &&
+        lib.activeSyncOnStartup) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (lib.lastSyncedAt == null || now - lib.lastSyncedAt! > 15000) {
         lib.syncSilent();
@@ -1854,8 +1859,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if (!await confirm(
           lib.t('Delete all notes forever?', 'Удалить все заметки навсегда?'),
           lib.t(
-            'Notes: ${snapshot.length}. All notes in Recently Deleted will be permanently removed and cannot be recovered.',
-            'Заметок: ${snapshot.length}. Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.',
+            'Notes: ${snapshot.length}. All notes in Recently Deleted will be permanently removed and cannot be recovered.'+
+              (lib.googleDriveHasHistory?' Existing Google Drive revision history is not erased.':''),
+            'Заметок: ${snapshot.length}. Все заметки в «Недавно удалённых» будут удалены навсегда без возможности восстановления.'+
+              (lib.googleDriveHasHistory?' Ранее загруженная история Google Диска не стирается.':''),
           ),
         ) || !mounted) return;
         // Never delete a note that has been restored or newly trashed while
@@ -2651,7 +2658,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             key: const ValueKey('sync-status-dot-desktop'),
                             lib: lib,
                             onTap: () {
-                              if (!lib.hasWebDavConfig) {
+                              if (!lib.hasActiveSyncConfig) {
                                 settings();
                                 return;
                               }
@@ -3047,7 +3054,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               padding: const EdgeInsetsDirectional.fromSTEB(18, 4, 12, 0),
               child: Row(children: [
                 const Expanded(child: FocusBrand(phone: true)),
-                  if (lib.hasWebDavConfig)
+                  if (lib.hasActiveSyncConfig)
                     _SyncStatusDot(
                       key: const ValueKey('sync-status-dot-folders'),
                       lib: lib,
@@ -3926,7 +3933,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     onPressed: newNote,
                     icon: const FolioIcon(FolioGlyph.compose, size: 21),
                   ),
-                if (phone && lib.hasWebDavConfig)
+                if (phone && lib.hasActiveSyncConfig)
                   _SyncStatusDot(
                     key: const ValueKey('sync-status-dot-list'),
                     lib: lib,
@@ -4411,8 +4418,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             if (await confirm(
                               lib.t('Delete forever?', 'Удалить навсегда?'),
                               lib.t(
-                                'Selected notes cannot be recovered.',
-                                'Выбранные заметки нельзя будет восстановить.',
+                                'Selected notes cannot be recovered.'+
+                                  (lib.googleDriveHasHistory?' Existing Google Drive revision history is not erased.':''),
+                                'Выбранные заметки нельзя будет восстановить.'+
+                                  (lib.googleDriveHasHistory?' Ранее загруженная история Google Диска не стирается.':''),
                               ),
                             )) {
                               await lib.bulkPurge(multiItems);
@@ -4841,8 +4850,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     if (await confirm(
                       lib.t('Delete forever?', 'Удалить навсегда?'),
                       lib.t(
-                        'This note cannot be recovered.',
-                        'Эту заметку нельзя будет восстановить.',
+                        'This note cannot be recovered.'+
+                          (lib.googleDriveHasHistory?' Existing Google Drive revision history is not erased.':''),
+                        'Эту заметку нельзя будет восстановить.'+
+                          (lib.googleDriveHasHistory?' Ранее загруженная история Google Диска не стирается.':''),
                       ),
                     )) {
                       await lib.purge(n);
@@ -6140,7 +6151,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   icon: const Icon(Icons.save_alt, size: 17),
                   label: Text(lib.t('Export backup', 'Экспорт копии')),
                 ),
-                OutlinedButton.icon(
+                if(!mangoDriveQaMode) OutlinedButton.icon(
                   onPressed: () {
                     Navigator.pop(context);
                     import();
@@ -6153,11 +6164,55 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: PanelSpacing.field),
             const Divider(height: 1),
             const SizedBox(height: PanelSpacing.field),
-            WebDavSettings(
+            ListenableBuilder(
+              listenable:lib,
+              builder:(context,_)=>Text(
+                lib.t('Sync provider: ', 'Способ синхронизации: ')+
+                  switch(lib.syncProvider) {
+                    'webdav' when lib.hasWebDavConfig=>'Nextcloud / WebDAV',
+                    'googleDrive' when lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
+                    _=>lib.t('None','Не настроен'),
+                  },
+                key:const ValueKey('active-sync-provider'),
+                style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(height:PanelSpacing.field),
+            if(!mangoDriveQaMode) WebDavSettings(
               library: lib,
               onSynced: () {
                 if (mounted) setState(() => selected = null);
               },
+            ),
+            const SizedBox(height:PanelSpacing.section),
+            const Divider(height:1),
+            const SizedBox(height:PanelSpacing.field),
+            ListenableBuilder(
+              listenable:lib,
+              builder:(context,_)=>GoogleDriveSettings(
+                key:const ValueKey('google-drive-settings'),
+                russian:lib.ru,
+                auth:lib.googleDriveAuth,
+                account:lib.googleDriveAccount,
+                active:lib.syncProvider=='googleDrive' && lib.hasGoogleDriveConfig,
+                otherProviderActive:lib.syncProvider=='webdav' && lib.hasWebDavConfig,
+                syncing:lib.syncing || lib.changingSyncProvider,
+                syncOnStartup:lib.googleDriveSyncOnStartup,
+                syncOnEdit:lib.googleDriveSyncOnEdit,
+                syncError:lib.syncProvider=='googleDrive'?lib.lastSyncError:'',
+                onConnect:({required chooseAccount,required confirmAccount}) async {
+                  await lib.connectGoogleDrive(
+                    chooseAccount:chooseAccount,confirmAccount:confirmAccount);
+                  if(mounted)setState(()=>selected=null);
+                },
+                onDisconnect:lib.disconnectGoogleDrive,
+                onActivate:()=>lib.setActiveSyncProvider('googleDrive'),
+                onSync:() async {
+                  await lib.syncActiveProvider();
+                  if(mounted)setState(()=>selected=null);
+                },
+                onPreferences:lib.saveGoogleDrivePreferences,
+              ),
             ),
             const SizedBox(height: PanelSpacing.section),
             Container(
@@ -6492,7 +6547,7 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
 
     final Color dotColor;
     final String tip;
-    if (!lib.hasWebDavConfig) {
+    if (!lib.hasActiveSyncConfig) {
       dotColor = cs.onSurfaceVariant.withValues(alpha: .65);
       tip = lib.t(
         'Sync is not set up · Open settings',
@@ -6513,7 +6568,7 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
         'Sync conflicts preserved as separate notes: ${lib.webDavConflictCount}',
         'Конфликты сохранены отдельными заметками: ${lib.webDavConflictCount}',
       );
-    } else if (lib.syncPending || lib.hasUnsyncedWebDavChanges) {
+    } else if (lib.syncPending || lib.hasUnsyncedSyncChanges) {
       dotColor = amber;
       tip = lib.saving
           ? lib.t('Saving on this device…', 'Сохранение на устройстве…')
@@ -6592,7 +6647,7 @@ class _SyncStatusDotState extends State<_SyncStatusDot>
                           shape: BoxShape.circle,
                           color: dotColor,
                           boxShadow: [
-                            if (lib.hasWebDavConfig &&
+                            if (lib.hasActiveSyncConfig &&
                                 (lib.syncing ||
                                     lib.lastSyncError.isNotEmpty ||
                                     lib.lastSyncedAt != null))

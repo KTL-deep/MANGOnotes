@@ -133,6 +133,21 @@ void main(List<String> args) async {
     }
     check(rejectsMissingPage, 'Native PDF renderer rejects unavailable pages');
 
+    final voiceSession = <String, dynamic>{'session': 'qa-voice-no-microphone'};
+    final voiceCapture = await Native.call('voiceCaptureStatus', voiceSession) as Map;
+    final voicePlayback = await Native.call('voicePlaybackStatus', voiceSession) as Map;
+    check(voiceCapture['recording'] == false && voiceCapture['ready'] == false &&
+        voicePlayback['loaded'] == false,
+        'Windows voice bridge starts idle without requesting microphone access');
+    var rejectsInvalidAudio = false;
+    try {
+      await Native.call('voiceLoadPlayback', {...voiceSession, 'name': 'bad.wav', 'data': 'not-valid-base64?'});
+    } catch (_) { rejectsInvalidAudio = true; }
+    check(rejectsInvalidAudio, 'Windows voice bridge rejects invalid local audio data');
+    await Native.call('voiceCancelCapture', voiceSession);
+    await Native.call('voiceReleasePlayback', voiceSession);
+
+
     final parent = Folder(id: uid(), name: 'Research'),
         child = Folder(id: uid(), name: 'Field notes');
     child.parent = parent.id;
@@ -3092,15 +3107,25 @@ tags: [работа, #план]
       syncOnStartup: true,
       syncOnEdit: true,
     );
+    // Previous 1.9.5 had no provider selection key. Preserve its native
+    // encrypted credential and exact WebDAV settings without rewriting.
+    await lib.db.execute("DELETE FROM settings WHERE id='syncProvider'");
+    final legacyCipher=await lib.db.getSetting('webDavPassCipher');
     final davReopen = Library();
     await davReopen.open(directory: path);
     check(
-      davReopen.hasWebDavConfig &&
+      legacyCipher != null && legacyCipher.isNotEmpty &&
+          await davReopen.db.getSetting('webDavPassCipher') == legacyCipher &&
+          davReopen.syncProvider == 'webdav' &&
+          !davReopen.hasGoogleDriveConfig &&
+          davReopen.hasWebDavConfig &&
+          davReopen.webDavUrl ==
+              'https://cloud.example/remote.php/dav/files/alice/MANGOnotes/sync.folio' &&
           davReopen.webDavUser == 'alice' &&
           davReopen.webDavPassword == 'app-pass-secret-123' &&
           davReopen.webDavSyncOnStartup &&
           davReopen.webDavSyncOnEdit,
-      'WebDAV config and encrypted app password persist across restarts without prompting',
+      'Legacy WebDAV remains active; native DPAPI credential, endpoint and preferences persist without prompting',
     );
     davReopen.dispose();
     await lib.clearWebDavConfig();

@@ -14,6 +14,9 @@ from upgrade_fixture import DATABASE, FILE, check, ready, seed
 
 APP = "studio.folio.app"
 ACTIVITY = f"{APP}/.MainActivity"
+TEST_RUNNER = f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"
+FIXTURE_CLASS = f"{APP}.LegacyWebDavUpgradeInstrumentedTest"
+CIPHER_FILE = "legacy-upgrade-credential.txt"
 
 
 def adb(*args: str, data: bytes | None = None, required: bool = True):
@@ -57,10 +60,19 @@ def wait_for_initial_database() -> None:
     raise RuntimeError("The Android app did not create its database")
 
 
+def instrument(method: str, flag: str) -> None:
+    result = adb("shell", "am", "instrument", "-w", "-e", "class",
+                 f"{FIXTURE_CLASS}#{method}", "-e", flag, "true", TEST_RUNNER)
+    # adb may exit 0 even if an instrumentation test fails.
+    if b"OK (1 test)" not in result.stdout or b"FAILURES" in result.stdout:
+        raise RuntimeError("Legacy WebDAV native credential fixture failed")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("previous", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("instrumentation", type=Path)
     args = parser.parse_args()
     if os.getenv("GITHUB_ACTIONS") != "true":
         parser.error("this smoke script is for a disposable GitHub Actions emulator")
@@ -81,10 +93,17 @@ def main() -> None:
         launch()
         wait_for_initial_database()
         adb("shell", "am", "force-stop", APP)
+        # Instrument the actual installed previous app with the same debug
+        # signer. Its Android Keystore generates the synthetic credential.
+        adb("install", "-t", str(args.instrumentation))
+        instrument("seedLegacyCredential", "mangoLegacyUpgradeSeed")
+        cipher = pull(CIPHER_FILE).decode("utf-8")
+        adb("shell", "run-as", APP, "rm", "-f", f"files/{CIPHER_FILE}")
+        adb("shell", "am", "force-stop", APP)
         previous_db = snapshot(before)
         if not ready(previous_db):
             raise RuntimeError("the previous app did not initialize its storage")
-        seed(previous_db)
+        seed(previous_db, cipher, True)
         adb("shell", "run-as", APP, "rm", "-f",
             "files/folio.sqlite-wal", "files/folio.sqlite-shm")
         adb("shell", "run-as", APP, "sh", "-c",
@@ -95,10 +114,14 @@ def main() -> None:
         wait_for_initial_database()
         adb("shell", "am", "force-stop", APP)
         upgraded_db = snapshot(after)
-        for attachment in check(upgraded_db):
+        for attachment in check(upgraded_db, cipher, True):
             if pull(attachment) != FILE:
                 raise RuntimeError("stored attachment changed after Android upgrade")
-        print("Android x86_64 debug upgrade kept the previous note, tags and attachment")
+        # The candidate's own native decrypt must still accept the
+        # credential sealed by the previous installation's Keystore.
+        instrument("verifyLegacyCredential", "mangoLegacyUpgradeVerify")
+        adb("shell", "am", "force-stop", APP)
+        print("Android in-place upgrade retained WebDAV settings, encrypted credential, baseline and notes")
 
 
 if __name__ == "__main__":

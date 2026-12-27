@@ -48,6 +48,7 @@ internal sealed class FlutterWindow : Form
     IntPtr controller, child, messenger;
     readonly Engine.MessageCallback callback;
     FileDropTarget? fileDrop;
+    readonly VoiceAudio voiceAudio = new();
     bool closing;
     bool closingRequested;
     TaskCompletionSource<bool>? pendingCloseReply;
@@ -496,6 +497,11 @@ internal sealed class FlutterWindow : Form
                 var a = json.RootElement.GetProperty("args");
                 switch (method)
                 {
+                    case "voiceStartCapture": case "voiceCaptureStatus": case "voiceFinishCapture":
+                    case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
+                    case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
+                        value = await voiceAudio.Handle(method, a);
+                        break;
                     case "renderPdfPage":
                         value = await PdfPreview.Render(a.GetProperty("data").GetString()!,
                             a.GetProperty("index").GetInt32(), a.GetProperty("maxEdge").GetInt32());
@@ -875,8 +881,22 @@ internal sealed class FlutterWindow : Form
         Close();
     }
 
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        voiceAudio?.Resume();
+    }
+
+    protected override async void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        try { if (voiceAudio != null) await voiceAudio.Suspend(); }
+        catch { /* The voice service already stopped or the window closed. */ }
+    }
+
     protected override void Dispose(bool disposing)
     {
+        if (disposing) voiceAudio.Dispose();
         StopQuickNoteAnimation();
         redraw.Stop();
         redraw.Dispose();

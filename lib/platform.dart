@@ -19,7 +19,8 @@ class Native {
       'export',
       'authenticate',
       'unprotect',
-    ].contains(method);
+    ].contains(method) ||
+        (method == 'googleDriveAuthorize' && args['interactive'] == true);
     if (interactive) _interactive++;
     String? response;
     try {
