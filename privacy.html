@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MANGOnotes Privacy Policy</title>
+  <style>
+    :root{color-scheme:light dark;font:17px/1.6 system-ui,sans-serif}
+    body{max-width:760px;margin:0 auto;padding:32px 22px}
+    h1,h2{line-height:1.25} h1{font-size:clamp(1.9rem,6vw,2.7rem)}
+    a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+    footer{margin-top:42px;border-top:1px solid #999;padding-top:20px}
+  </style>
+</head>
+<body>
+  <header><p><a href="index.html">MANGOnotes homepage</a></p><h1>Privacy policy</h1><p>Effective 27 December 2026.</p><p>This policy describes data handling in MANGOnotes, including its optional Google Drive synchronization when available.</p></header>
+  <main>
+    <h2>Local use</h2>
+    <p>MANGOnotes stores your notes, attachments, organization and preferences on your device. Local use does not require an online account. The application does not operate a developer-hosted note storage service or include advertising or analytics telemetry. The developer does not receive your note library.</p>
+    <h2>Google Drive access</h2>
+    <p>Google Drive is optional. When you select it, MANGOnotes uses Google's native application authorization flow. Google handles account sign-in and consent; the app does not collect your Google password. The app requests only the <code>drive.file</code> scope for specific files it manages. It reads the selected Drive account's stable permission identifier and email address to verify account identity, display the selected account and prevent synchronization with the wrong account.</p>
+    <p>After you explicitly confirm the account and synchronization, the app uses Google Drive directly to create or locate its designated folder in your own Drive. Data synchronized by the app can include unprotected notes, note formatting and organization metadata, folders, selected tag color settings, attachments (including recordings), content hashes, revision information and deletion markers. It downloads and uploads these records to synchronize your library across your authorized devices, detect changes, validate integrity and resolve concurrent edits. It does not search arbitrary private documents in your Drive or request unrestricted access to the whole account. The separate test application uses a different designated folder.</p>
+    <p>Google processes data stored in Drive in accordance with Google's own terms and privacy policy. MANGOnotes does not send this data to a developer-operated server. WebDAV, if selected instead, connects to the server you configure; its operator's policies apply to that storage. The app uses one active sync provider at a time.</p>
+    <h2>Use and sharing</h2>
+    <p>The app uses Google user data only to provide the synchronization and account-selection functionality you request. The developer does not sell Google user data, provide it to advertisers or data brokers, use it for advertising or credit-related decisions, or use it to develop or train AI or machine learning models. The developer does not routinely inspect your Google Drive data. If you ask for support, share only the specific information you choose and redact sensitive content.</p>
+    <p>MANGOnotes' use of information received from Google Workspace APIs complies with the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including applicable Limited Use requirements.</p>
+    <h2>Security and protection</h2>
+    <p>Google authorization and Drive requests use HTTPS. Windows stores connection credentials under Windows DPAPI protection; Android uses Google Play services and device-local protection for account binding. Short-lived access tokens are used in memory. Google connection credentials are not included in note files or application note backups. The app supports device-local protected notes and excludes currently protected notes and their protected attachments from Google Drive sync. Unprotected note data in synchronization records is not separately end-to-end encrypted by MANGOnotes. Revisions previously uploaded while a note was unprotected may remain in Drive after the note is protected.</p>
+    <h2>Retention and deletion</h2>
+    <p>Your local library and its backups are retained on your device until you remove them. Synchronization maintains immutable revision history in your designated Drive folder. Removing a note or emptying recently deleted notes can create a deletion marker so other devices stop using it; it does not securely erase every historical copy in Drive. This version does not automatically prune Drive history. Disconnecting Google Drive clears the local connection credentials; it does not delete your synced cloud files or copies on other devices.</p>
+    <p>You can stop Google Drive sync, disconnect the account in the app, and revoke MANGOnotes' access in <a href="https://myaccount.google.com/connections">Google Account connections</a>. Revocation may affect your other authorized devices. To remove the cloud library and its retained revisions, first stop synchronization on all devices and export any backup you want to keep. Then delete the designated MANGOnotes folder in your own Drive and empty the relevant Drive trash, as appropriate; Google's retention rules may still apply. Removing local app data does not delete copies in Drive or your independently stored backups. You can export your notes with the app's export and backup features.</p>
+    <h2>Other network features</h2>
+    <p>When you explicitly paste a supported public website URL, the app may request that site directly to retrieve its page title. That website receives the normal network request; the app does not send your note library or Google authorization to it. Opening external links transfers you to the chosen site or application. The project website is hosted by GitHub Pages; GitHub's privacy policy applies to its hosting service.</p>
+    <h2>Changes and contact</h2>
+    <p>If we change how MANGOnotes uses Google user data, we will update this policy and obtain any required consent before using data for a new purpose. For privacy questions or requests, email <a href="mailto:timlilkor@gmail.com">timlilkor@gmail.com</a>. For general support, you may also consult the <a href="https://github.com/KTL-deep/MANGOnotes">MANGOnotes project</a> and its <a href="https://github.com/KTL-deep/MANGOnotes/issues">issue tracker</a>. Do not post private notes, tokens or passwords in public issues.</p>
+  </main>
+  <footer><a href="index.html">Homepage</a> · <a href="https://github.com/KTL-deep/MANGOnotes">Source code</a></footer>
+</body></html>
