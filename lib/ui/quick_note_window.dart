@@ -297,6 +297,9 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
       home: Builder(
         builder: (context) {
           final cs = Theme.of(context).colorScheme;
+          // Narrow or high-DPI floating windows must also keep every header
+          // action reachable; trim only the title and pointer button hitboxes.
+          final narrow = MediaQuery.sizeOf(context).width < 380;
           return CallbackShortcuts(
             bindings: {
               const SingleActivator(LogicalKeyboardKey.escape): _hideQuickNote,
@@ -332,18 +335,29 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                           ),
                         ),
                       ),
-                      child: Row(
+                      child: IconButtonTheme(
+                        data: IconButtonThemeData(style: narrow ? IconButton.styleFrom(
+                          minimumSize: Size.zero,
+                          fixedSize: const Size(28, 32),
+                          maximumSize: const Size(28, 32),
+                          padding: EdgeInsets.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ) : Theme.of(context).iconButtonTheme.style),
+                        child: Row(
                         children: [
                           Icon(AppIcons.quickNote, size: 18, color: cs.primary),
                           const SizedBox(width: 5),
-                          Text(
-                            lib.t('Quick Note', 'Быстрая заметка'),
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
+                          Expanded(
+                            child: Text(
+                              lib.t('Quick Note', 'Быстрая заметка'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                          const Spacer(),
                           IconButton(
                             key: const ValueKey('qn-new-btn'),
                             tooltip: lib.t(
@@ -417,6 +431,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                           ),
                         ],
                       ),
+                      ),
                     ),
                     Expanded(
                       child: NoteEditor(
@@ -424,6 +439,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
                         note: note,
                         lib: lib,
                         changed: () => lib.changed(note),
+                        compactToolbar: true,
                       ),
                     ),
                   ],

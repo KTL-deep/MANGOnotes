@@ -794,6 +794,8 @@ class NoteEditor extends StatefulWidget {
   final String globalSearchQuery;
   final Future<String?> Function(String)? linkTitleLookup;
   final VoiceAudioBackend? voiceAudioBackend;
+  /// Smaller pointer-oriented formatter for the floating Quick Note window.
+  final bool compactToolbar;
   const NoteEditor({
     super.key,
     required this.note,
@@ -807,6 +809,7 @@ class NoteEditor extends StatefulWidget {
     this.globalSearchQuery = '',
     this.linkTitleLookup,
     this.voiceAudioBackend,
+    this.compactToolbar = false,
   });
   @override
   State<NoteEditor> createState() => NoteEditorState();
@@ -6052,6 +6055,7 @@ class NoteEditorState extends State<NoteEditor> {
           key:_focusToolbarKey,
           onBeforeTool:_hideEditorSelectionToolbar,
           phone: phone,
+          compact: widget.compactToolbar,
           paragraphMenuKey: _paragraphMenuKey,
           paragraphStyle: FocusTool(
             'focus-format',

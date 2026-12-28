@@ -30,6 +30,7 @@ class FocusTool {
 
 class FocusToolbar extends StatefulWidget {
   final bool phone;
+  final bool compact;
   final FocusTool paragraphStyle;
   final GlobalKey<PopupMenuButtonState<FocusTool>> paragraphMenuKey;
   final List<FocusTool> tools;
@@ -38,6 +39,7 @@ class FocusToolbar extends StatefulWidget {
   const FocusToolbar({
     super.key,
     required this.phone,
+    this.compact = false,
     required this.paragraphStyle,
     required this.paragraphMenuKey,
     required this.tools,
@@ -70,10 +72,10 @@ class FocusToolbarState extends State<FocusToolbar> {
     final anchor=overlay.globalToLocal(box.localToGlobal(Offset.zero)) & box.size;
     final screen=overlay.size;
     final safe=MediaQuery.paddingOf(context);
-    final width=math.min(310.0,screen.width-safe.horizontal-12);
+    final width=math.min(widget.compact ? 250.0 : 310.0,screen.width-safe.horizontal-12);
     final left=(anchor.left+(anchor.width-width)/2).clamp(safe.left+6,
         screen.width-safe.right-width-6).toDouble();
-    final available=math.max(44.0,anchor.top-safe.top-8);
+    final available=math.max(widget.compact ? 34.0 : 44.0,anchor.top-safe.top-8);
     final motion=AppMotion.duration(context,const Duration(milliseconds:180));
     final cs=Theme.of(context).colorScheme;
     widget.onBeforeTool?.call();
@@ -100,18 +102,18 @@ class FocusToolbarState extends State<FocusToolbar> {
             child:ConstrainedBox(
               constraints:BoxConstraints(maxHeight:available),
               child:ListView(
-                primary:false,shrinkWrap:true,padding:const EdgeInsets.symmetric(vertical:6),
+                primary:false,shrinkWrap:true,padding:EdgeInsets.symmetric(vertical:widget.compact ? 3 : 6),
                 children:[
                   for(final item in tool.choices)
                     TextFieldTapRegion(child:InkWell(
                       key:ValueKey(item.id),
                       onTap:item.invoke==null?null:()=>Navigator.pop(ctx,item),
                       child:ConstrainedBox(
-                        constraints:const BoxConstraints(minHeight:48),
-                        child:Padding(padding:const EdgeInsets.symmetric(horizontal:14,vertical:5),
+                        constraints:BoxConstraints(minHeight:widget.compact ? 34 : 48),
+                        child:Padding(padding:EdgeInsets.symmetric(horizontal:widget.compact ? 10 : 14,vertical:widget.compact ? 3 : 5),
                           child:Row(children:[
-                            Icon(item.icon,size:18,color:item.tint??cs.onSurfaceVariant),
-                            const SizedBox(width:10),
+                            Icon(item.icon,size:widget.compact ? 15 : 18,color:item.tint??cs.onSurfaceVariant),
+                            SizedBox(width:widget.compact ? 6 : 10),
                             Expanded(child:Text(item.label)),
                             if(item.selected==true)...[
                               const SizedBox(width:8),Icon(Icons.check_rounded,size:18,color:cs.primary),
@@ -184,13 +186,19 @@ class FocusToolbarState extends State<FocusToolbar> {
   ) {
     final cs = Theme.of(context).colorScheme;
     final selected = tool.selected == true;
-    final glyph = tool.glyph == null
+    Widget glyph = tool.glyph == null
         ? Icon(tool.icon, size: iconSize)
         : Text(
             tool.glyph!,
             textScaler: TextScaler.noScaling,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+            style: TextStyle(fontSize: widget.compact ? iconSize : 18, fontWeight: FontWeight.w600),
           );
+    if (widget.compact && tool.glyph != null) {
+      glyph = SizedBox.square(
+        dimension: slot - 4,
+        child: FittedBox(fit: BoxFit.scaleDown, child: glyph),
+      );
+    }
     if (tool.choices.isEmpty) {
       return SizedBox.square(
         dimension: slot,
@@ -217,7 +225,7 @@ class FocusToolbarState extends State<FocusToolbar> {
       );
     }
 
-    const itemHeight = 44.0;
+    final itemHeight = widget.compact ? 34.0 : 44.0;
     final insets = MediaQuery.viewInsetsOf(context);
     final safe = MediaQuery.paddingOf(context);
     final maxMenuHeight = math.max(
@@ -260,8 +268,8 @@ class FocusToolbarState extends State<FocusToolbar> {
             : PopupMenuPosition.under,
         offset: widget.phone ? Offset(0, -menuHeight - 4) : Offset.zero,
         constraints: BoxConstraints(
-          minWidth: 235,
-          maxWidth: 310,
+          minWidth: widget.compact ? 210 : 235,
+          maxWidth: widget.compact ? 250 : 310,
           maxHeight: maxMenuHeight,
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -284,7 +292,7 @@ class FocusToolbarState extends State<FocusToolbar> {
                   children: [
                     Icon(
                       choice.icon,
-                      size: 18,
+                      size: widget.compact ? 15 : 18,
                       color: choice.tint ?? cs.onSurfaceVariant,
                     ),
                     const SizedBox(width: 10),
@@ -318,15 +326,32 @@ class FocusToolbarState extends State<FocusToolbar> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.compact) return _buildBar(context);
+    // Use real available width, not screen width: the Windows floating
+    // window can be resized, snapped, or moved to a higher-DPI display.
+    return LayoutBuilder(builder: (context, constraints) =>
+        _buildBar(context, compactWidth: constraints.maxWidth));
+  }
+
+  Widget _buildBar(BuildContext context, {double? compactWidth}) {
     final cs = Theme.of(context).colorScheme;
     final dark = cs.brightness == Brightness.dark;
     final phone = widget.phone;
-    final inset = phone
+    final compact = compactWidth != null;
+    final inset = compact ? 4.0 : phone
         ? (MediaQuery.sizeOf(context).width < 340 ? 1.0 : 7.0)
         : 14.0;
-    final slot = phone ? 44.0 : 38.0;
-    final iconSize = phone ? 20.0 : 19.0;
-    final height = phone ? 52.0 : 46.0;
+    final horizontalPadding = compact ? 2.0 : 4.0;
+    // Include both one-pixel borders in the actual inner width. At normal
+    // 454dp client width 20 tools fit; narrower windows scroll all remaining
+    // tools rather than shrinking pointer targets below 22dp or wrapping.
+    final slot = compact
+        ? ((compactWidth - 2 * inset - 2 * horizontalPadding - 2) /
+              (widget.tools.length + 1)).clamp(22.0, 28.0)
+        : phone ? 44.0 : 38.0;
+    final iconSize = compact ? (slot * .66).clamp(15.0, 17.0)
+        : phone ? 20.0 : 19.0;
+    final height = compact ? slot + 10 : phone ? 52.0 : 46.0;
     final selectedFill = cs.primary.withValues(alpha: dark ? .21 : .17);
     final keyboard = phone && MediaQuery.viewInsetsOf(context).bottom > 40;
     final scrollBehavior = ScrollConfiguration.of(context);
@@ -335,17 +360,17 @@ class FocusToolbarState extends State<FocusToolbar> {
         canRequestFocus: false,
         descendantsAreFocusable: false,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(inset, 4, inset, keyboard ? 4 : 8),
+          padding: EdgeInsets.fromLTRB(inset, compact ? 2 : 4, inset, compact ? 3 : keyboard ? 4 : 8),
           child: Align(
             alignment: Alignment.center,
             heightFactor: 1,
             child: Container(
               key: const ValueKey('editor-toolbar'),
               height: height,
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              padding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 2),
               decoration: BoxDecoration(
                 color: dark ? cs.surfaceContainer : cs.surface,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(compact ? 10 : 16),
                 border: Border.all(
                   color: cs.outlineVariant.withValues(alpha: .75),
                 ),
