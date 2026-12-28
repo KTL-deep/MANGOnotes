@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/data/accent_color.dart';
 import 'package:folio/library.dart';
@@ -167,6 +168,104 @@ void main() {
       }
     }
   });
+
+  for (final width in [320.0, 360.0, 390.0, 430.0]) {
+    for (final scale in [1.0, 1.3, 1.5, 2.0]) {
+      testWidgets('One entire Android palette row $width dp / text $scale', (
+        tester,
+      ) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 850);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final lib = _Library()
+          ..language = 'en'
+          ..customAccentHex = '#ABCDEF';
+        addTearDown(lib.dispose);
+        await tester.pumpWidget(app.Folio(lib: lib));
+        await tester.pumpAndSettle();
+        await tap(tester, key('folders-more-menu'));
+        await tap(tester, find.text('Settings').first);
+        final row = key('accent-color-row');
+        final buttons = [
+          for (final option in FolioTheme.accents) key('accent-' + option.id),
+          key('accent-custom'),
+        ];
+        for (final dark in [false, true]) {
+          await lib.preference('theme', dark ? 'dark' : 'light');
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(row);
+          await tester.pumpAndSettle();
+          final bounds = tester.getRect(row);
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.right, lessThanOrEqualTo(width));
+          final rects = buttons.map(tester.getRect).toList();
+          for (var i = 0; i < buttons.length; i++) {
+            final rect = rects[i];
+            expect(rect.top, closeTo(rects.first.top, .01));
+            expect(rect.bottom, closeTo(rects.first.bottom, .01));
+            expect(rect.left, greaterThanOrEqualTo(bounds.left - .01));
+            expect(rect.right, lessThanOrEqualTo(bounds.right + .01));
+            expect(rect.height, 48);
+            expect(rect.width, greaterThanOrEqualTo(40));
+            expect(buttons[i].hitTestable(), findsOneWidget);
+            if (i > 0) {
+              expect(rect.left, greaterThanOrEqualTo(rects[i - 1].right - .01));
+            }
+            final tip = find.ancestor(
+              of: buttons[i],
+              matching: find.byType(Tooltip),
+            );
+            expect(tip, findsOneWidget);
+            final semantic = find.ancestor(
+              of: buttons[i],
+              matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.button == true,
+              ),
+            );
+            expect(semantic, findsOneWidget);
+            expect(
+              tester.widget<Semantics>(semantic).properties.label,
+              isNotEmpty,
+            );
+          }
+          // No horizontal scrolling or per-option ensureVisible is used.
+          for (var i = 0; i < 6; i++) {
+            await tester.tap(buttons[i]);
+            await tester.pumpAndSettle();
+            expect(lib.accent, FolioTheme.accents[i].id);
+            final semantic = find.ancestor(
+              of: buttons[i],
+              matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.selected == true,
+              ),
+            );
+            expect(semantic, findsOneWidget);
+            expect(
+              swatch(tester, 'accent-custom-swatch'),
+              const Color(0xffabcdef),
+            );
+          }
+          await tester.tap(buttons.last);
+          await tester.pumpAndSettle();
+          expect(key('custom-accent-dialog'), findsOneWidget);
+          await tap(tester, key('custom-accent-confirm'));
+          expect(lib.accent, '#ABCDEF');
+          expect(tester.takeException(), isNull);
+        }
+        Navigator.of(tester.element(key('settings-dialog'))).pop();
+        await tester.pumpAndSettle();
+        expect(key('settings-dialog'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        debugDefaultTargetPlatformOverride = null;
+      });
+    }
+  }
 
   for (final (width, scale, menu) in [
     (1280.0, 1.0, 'workspace-more-menu'),

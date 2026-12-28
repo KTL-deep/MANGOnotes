@@ -5828,128 +5828,162 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: PanelSpacing.field),
-            Wrap(
-              spacing: PanelSpacing.tight,
-              runSpacing: PanelSpacing.tight,
-              children: [
-                for (final option in FolioTheme.accents)
-                  Tooltip(
-                    message: lib.t(option.en, option.ru),
-                    child: InkWell(
-                      key: ValueKey('accent-${option.id}'),
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () async {
-                        await lib.preference('accent', option.id);
-                        update(() {});
-                      },
-                      child: SizedBox(
-                        width: PanelSpacing.touch(context) ? 48 : 34,
-                        height: PanelSpacing.touch(context) ? 48 : 34,
-                        child: Center(
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: option.seed,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: lib.accent == option.id
-                                    ? Theme.of(context).colorScheme.onSurface
-                                    : Colors.transparent,
-                                width: 2.5,
-                              ),
-                            ),
-                            child: lib.accent == option.id
-                                ? Icon(
-                                    Icons.check,
-                                    size: 18,
-                                    color: FolioTheme.contrastingOnColor(option.seed),
-                                  )
-                                : null,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                Tooltip(
-                  message: lib.t('Custom color', 'Свой цвет'),
-                  child: Semantics(
-                    button: true,
-                    selected: AccentHex.normalize(lib.accent) != null,
-                    label:
-                        '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
-                    child: InkWell(
-                      key: const ValueKey('accent-custom'),
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () async {
-                        final initial =
-                            lib.customAccentHex ??
-                            AccentHex.fromArgb(
-                              FolioTheme.resolveAccent(
-                                lib.accent,
-                              ).seed.toARGB32(),
-                            );
-                        final chosen = await showDialog<String>(
-                          context: context,
-                          builder: (_) => CustomAccentDialog(
-                            initialHex: initial,
-                            russian: lib.language == 'ru',
-                          ),
-                        );
-                        if (chosen == null || !context.mounted) return;
-                        await guard(() => lib.setCustomAccent(chosen));
-                        if (context.mounted) update(() {});
-                      },
-                      child: SizedBox(
-                        width: PanelSpacing.touch(context) ? 48 : 34,
-                        height: PanelSpacing.touch(context) ? 48 : 34,
-                        child: Center(
-                          child: Container(
-                            key: const ValueKey('accent-custom-swatch'),
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: lib.customAccentHex == null
-                                  ? Theme.of(
-                                      context,
-                                    ).colorScheme.surfaceContainerHighest
-                                  : FolioTheme.resolveAccent(
-                                      lib.customAccentHex!,
-                                    ).seed,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: AccentHex.normalize(lib.accent) != null
-                                    ? Theme.of(context).colorScheme.onSurface
-                                    : Theme.of(
-                                        context,
-                                      ).colorScheme.outlineVariant,
-                                width: AccentHex.normalize(lib.accent) != null
-                                    ? 2.5
-                                    : 1,
-                              ),
-                            ),
-                            child: Icon(
-                              AccentHex.normalize(lib.accent) != null
-                                  ? Icons.check
-                                  : lib.customAccentHex == null
-                                  ? Icons.add
-                                  : Icons.edit_outlined,
-                              size: 18,
-                              color: lib.customAccentHex == null
-                                  ? Theme.of(context).colorScheme.onSurface
-                                  : FolioTheme.contrastingOnColor(
-                                      FolioTheme.resolveAccent(
-                                        lib.customAccentHex!,
-                                      ).seed,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final target = PanelSpacing.touch(context) ? 48.0 : 34.0;
+                final count = FolioTheme.accents.length + 1;
+                // Keep all seven choices in one row. On a narrow phone,
+                // distribute the available width across their touch targets.
+                final width = constraints.maxWidth;
+                final gap = ((width - count * target) / (count - 1))
+                    .clamp(0.0, PanelSpacing.tight)
+                    .toDouble();
+                final cell = ((width - (count - 1) * gap) / count)
+                    .clamp(0.0, target)
+                    .toDouble();
+                final swatch = (cell - (cell < 34 ? 2 : 0))
+                    .clamp(0.0, 34.0)
+                    .toDouble();
+                final glyph = swatch == 34 ? 18.0 : (swatch * .53);
+                return Row(
+                  key: const ValueKey('accent-color-row'),
+                  spacing: gap,
+                  children: [
+                    for (final option in FolioTheme.accents)
+                      Tooltip(
+                        message: lib.t(option.en, option.ru),
+                        excludeFromSemantics: true,
+                        child: Semantics(
+                          label: lib.t(option.en, option.ru),
+                          button: true,
+                          selected: lib.accent == option.id,
+                          child: InkWell(
+                            key: ValueKey('accent-${option.id}'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
+                              await lib.preference('accent', option.id);
+                              update(() {});
+                            },
+                            child: SizedBox(
+                              width: cell,
+                              height: target,
+                              child: Center(
+                                child: Container(
+                                  width: swatch,
+                                  height: swatch,
+                                  decoration: BoxDecoration(
+                                    color: option.seed,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: lib.accent == option.id
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.onSurface
+                                          : Colors.transparent,
+                                      width: 2.5,
                                     ),
+                                  ),
+                                  child: lib.accent == option.id
+                                      ? Icon(
+                                          Icons.check,
+                                          size: glyph,
+                                          color: FolioTheme.contrastingOnColor(
+                                            option.seed,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Tooltip(
+                      message: lib.t('Custom color', 'Свой цвет'),
+                      excludeFromSemantics: true,
+                      child: Semantics(
+                        button: true,
+                        selected: AccentHex.normalize(lib.accent) != null,
+                        label:
+                            '${lib.t('Custom color', 'Свой цвет')} ${lib.customAccentHex ?? ''}',
+                        child: InkWell(
+                          key: const ValueKey('accent-custom'),
+                          borderRadius: BorderRadius.circular(20),
+                          onTap: () async {
+                            final initial =
+                                lib.customAccentHex ??
+                                AccentHex.fromArgb(
+                                  FolioTheme.resolveAccent(
+                                    lib.accent,
+                                  ).seed.toARGB32(),
+                                );
+                            final chosen = await showDialog<String>(
+                              context: context,
+                              builder: (_) => CustomAccentDialog(
+                                initialHex: initial,
+                                russian: lib.language == 'ru',
+                              ),
+                            );
+                            if (chosen == null || !context.mounted) return;
+                            await guard(() => lib.setCustomAccent(chosen));
+                            if (context.mounted) update(() {});
+                          },
+                          child: SizedBox(
+                            width: cell,
+                            height: target,
+                            child: Center(
+                              child: Container(
+                                key: const ValueKey('accent-custom-swatch'),
+                                width: swatch,
+                                height: swatch,
+                                decoration: BoxDecoration(
+                                  color: lib.customAccentHex == null
+                                      ? Theme.of(
+                                          context,
+                                        ).colorScheme.surfaceContainerHighest
+                                      : FolioTheme.resolveAccent(
+                                          lib.customAccentHex!,
+                                        ).seed,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color:
+                                        AccentHex.normalize(lib.accent) != null
+                                        ? Theme.of(
+                                            context,
+                                          ).colorScheme.onSurface
+                                        : Theme.of(
+                                            context,
+                                          ).colorScheme.outlineVariant,
+                                    width:
+                                        AccentHex.normalize(lib.accent) != null
+                                        ? 2.5
+                                        : 1,
+                                  ),
+                                ),
+                                child: Icon(
+                                  AccentHex.normalize(lib.accent) != null
+                                      ? Icons.check
+                                      : lib.customAccentHex == null
+                                      ? Icons.add
+                                      : Icons.edit_outlined,
+                                  size: glyph,
+                                  color: lib.customAccentHex == null
+                                      ? Theme.of(context).colorScheme.onSurface
+                                      : FolioTheme.contrastingOnColor(
+                                          FolioTheme.resolveAccent(
+                                            lib.customAccentHex!,
+                                          ).seed,
+                                        ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
             if (Platform.isWindows) ...[
               const SizedBox(height: PanelSpacing.section),
