@@ -330,7 +330,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Library get lib => widget.lib;
   late final ReleaseUpdateChecker? _releaseChecker;
   Future<void> _openOfficialRelease(OfficialRelease release) async {
-    try { await Native.openUrl(release.url.toString()); } catch (_) {}
+    // This Home checker is enabled only on the supported native hosts.
+    // Use the existing bridge directly so simulated Android/Windows widget
+    // surfaces can exercise the exact canonical URL handoff on Linux CI too.
+    try { await Native.call('openUrl', {'url': release.url.toString()}); } catch (_) {}
   }
   late final VoiceAudioBackend _workspaceVoiceBackend =
       widget.voiceCaptureBackend ?? NativeVoiceAudio();
