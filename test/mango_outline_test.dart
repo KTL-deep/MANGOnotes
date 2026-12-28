@@ -85,12 +85,7 @@ void main() {
                 reason: '$color dark=$dark phone=$phone',
               );
               expect(actual.a, 1.0);
-              if (color == 'amber' && !dark) {
-                expect(actual, const Color(0xff805000));
-                expect(actual, isNot(theme.colorScheme.primary));
-              } else {
-                expect(actual, theme.colorScheme.primary);
-              }
+              expect(actual, theme.colorScheme.primary);
               expect(find.bySemanticsLabel('MANGOnotes'), findsOneWidget);
               expect(find.text('MANGOnotes'), findsNothing);
             }

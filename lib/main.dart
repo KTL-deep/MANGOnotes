@@ -5850,7 +5850,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             width: 34,
                             height: 34,
                             decoration: BoxDecoration(
-                              color: option.lightPrimary,
+                              color: option.seed,
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: lib.accent == option.id
@@ -5860,10 +5860,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               ),
                             ),
                             child: lib.accent == option.id
-                                ? const Icon(
+                                ? Icon(
                                     Icons.check,
                                     size: 18,
-                                    color: Colors.white,
+                                    color: FolioTheme.contrastingOnColor(option.seed),
                                   )
                                 : null,
                           ),

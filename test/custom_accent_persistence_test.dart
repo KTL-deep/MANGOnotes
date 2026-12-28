@@ -73,6 +73,18 @@ void main() {
         expect(lib.accent, 'blue'); // pre-feature setting is unchanged
         expect(lib.customAccentHex, isNull);
         expect(writes, isEmpty);
+        // Older saved IDs (not their former color values) remain stable.
+        for (final id in ['amber','blue','sage','plum','coral','slate']) {
+          await sqlite.setting('accent', id);
+          await restart();
+          expect(lib.accent, id);
+          expect(await sqlite.getSetting('accent'), id);
+          expect(lib.customAccentHex, isNull);
+          expect(writes, isEmpty);
+        }
+        await sqlite.setting('accent', 'blue');
+        await restart();
+
         await expectLater(lib.setCustomAccent('oops'), throwsArgumentError);
         expect(writes, isEmpty);
         await lib.setCustomAccent('  abCd12 ');
