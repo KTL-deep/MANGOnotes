@@ -53,7 +53,7 @@ import 'ui/screen_capture_policy.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.3',
+  defaultValue: '1.12.4',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();

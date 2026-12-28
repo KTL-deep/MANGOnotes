@@ -123,6 +123,23 @@ class FolioTheme {
     return la > lb ? (la + .05) / (lb + .05) : (lb + .05) / (la + .05);
   }
 
+  /// Accent stroke for small graphical marks on an actual surface. Bright
+  /// fills (notably amber in light mode) use the existing contrast-safe action
+  /// token; custom accents are already adapted by the theme.
+  static Color accentStrokeColor(ThemeData theme, Color background) {
+    final scheme = theme.colorScheme;
+    if (contrastRatio(scheme.primary, background) >= 3) {
+      return scheme.primary;
+    }
+    final action = theme.textButtonTheme.style?.foregroundColor
+        ?.resolve(const <WidgetState>{});
+    if (action != null && contrastRatio(action, background) >= 3) {
+      return action;
+    }
+    return contrastRatio(scheme.onSurface, background) >= 3
+        ? scheme.onSurface : contrastingOnColor(background);
+  }
+
   /// Keep dense note previews quiet without lowering normal-text contrast
   /// below WCAG. Resolve against the actual row, including custom accent tint.
   static Color notePreviewColor(Color foreground, Color background) {

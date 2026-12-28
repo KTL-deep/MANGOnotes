@@ -75,102 +75,118 @@ Future<NoteEditorState> openEditor(
 void main() {
   for (final phone in [false, true]) {
     for (final dark in [false, true]) {
-      testWidgets('Headings keep the text axis; only quotes have an amber rule '
-          '(phone: $phone, dark: $dark)', (tester) async {
-        final first = paragraph('head', 'Основные направления', heading: true);
-        final next = paragraph('next', 'Следующие шаги', heading: true);
-        final body = paragraph('body', 'Обычный текст');
-        final quote = paragraph('quote', 'Цитата')..['quote'] = true;
-        final note = Note(
-          id: 'aligned-heading',
-          title: 'План',
-          blocks: [first, body, quote, next],
-        );
-        final editor = await openEditor(
-          tester,
-          note,
-          size: phone ? const Size(390, 844) : const Size(1400, 900),
-          dark: dark,
-          accent: 'blue',
-          platform: phone ? TargetPlatform.android : TargetPlatform.windows,
-        );
-        Finder field(TextEditingController c) =>
-            find.byWidgetPredicate((w) => w is TextField && w.controller == c);
-        final title = field(editor.title);
-        final heading = field(editor.controller(first));
-        final followingHeading = field(editor.controller(next));
-        final paragraphField = field(editor.controller(body));
-        final textLeft = tester.getTopLeft(title).dx;
-        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
-        expect(tester.getTopLeft(followingHeading).dx, closeTo(textLeft, .01));
-        expect(tester.getTopLeft(paragraphField).dx, closeTo(textLeft, .01));
+      testWidgets(
+        'Headings keep the text axis; only quotes have a theme accent rule '
+        '(phone: $phone, dark: $dark)',
+        (tester) async {
+          final first = paragraph(
+            'head',
+            'Основные направления',
+            heading: true,
+          );
+          final next = paragraph('next', 'Следующие шаги', heading: true);
+          final body = paragraph('body', 'Обычный текст');
+          final quote = paragraph('quote', 'Цитата')..['quote'] = true;
+          final note = Note(
+            id: 'aligned-heading',
+            title: 'План',
+            blocks: [first, body, quote, next],
+          );
+          final editor = await openEditor(
+            tester,
+            note,
+            size: phone ? const Size(390, 844) : const Size(1400, 900),
+            dark: dark,
+            accent: 'blue',
+            platform: phone ? TargetPlatform.android : TargetPlatform.windows,
+          );
+          Finder field(TextEditingController c) => find.byWidgetPredicate(
+            (w) => w is TextField && w.controller == c,
+          );
+          final title = field(editor.title);
+          final heading = field(editor.controller(first));
+          final followingHeading = field(editor.controller(next));
+          final paragraphField = field(editor.controller(body));
+          final textLeft = tester.getTopLeft(title).dx;
+          expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+          expect(
+            tester.getTopLeft(followingHeading).dx,
+            closeTo(textLeft, .01),
+          );
+          expect(tester.getTopLeft(paragraphField).dx, closeTo(textLeft, .01));
 
-        final quoteWidget = find.byKey(const ValueKey('quote-quote'));
-        final decoration =
-            tester.widget<Container>(quoteWidget).decoration! as BoxDecoration;
-        final amber = FolioTheme.resolveAccent('amber');
-        expect(
-          (decoration.border! as Border).left,
-          BorderSide(
-            width: 4,
-            color: dark ? amber.darkPrimary : amber.lightPrimary,
-          ),
-        );
-        expect(tester.getTopLeft(quoteWidget).dx, closeTo(textLeft, .01));
-        expect(
-          find.byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                ((w.decoration! as BoxDecoration).border is Border) &&
-                ((w.decoration! as BoxDecoration).border! as Border)
-                        .left
-                        .color ==
-                    (dark ? amber.darkPrimary : amber.lightPrimary) &&
-                ((w.decoration! as BoxDecoration).border! as Border)
-                        .left
-                        .width ==
-                    4,
-          ),
-          findsOneWidget,
-        );
+          final quoteWidget = find.byKey(const ValueKey('quote-quote'));
+          final decoration =
+              tester.widget<Container>(quoteWidget).decoration!
+                  as BoxDecoration;
+          final quoteTheme = FolioTheme.build(dark: dark, accentId: 'blue');
+          final quoteTint = quoteTheme.colorScheme.primary.withValues(
+            alpha: dark ? .14 : .09,
+          );
+          final quoteStroke = FolioTheme.accentStrokeColor(
+            quoteTheme,
+            Color.alphaBlend(quoteTint, quoteTheme.colorScheme.surface),
+          );
+          expect(
+            (decoration.border! as Border).left,
+            BorderSide(width: 4, color: quoteStroke),
+          );
+          expect(tester.getTopLeft(quoteWidget).dx, closeTo(textLeft, .01));
+          expect(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  ((w.decoration! as BoxDecoration).border is Border) &&
+                  ((w.decoration! as BoxDecoration).border! as Border)
+                          .left
+                          .color ==
+                      (quoteStroke) &&
+                  ((w.decoration! as BoxDecoration).border! as Border)
+                          .left
+                          .width ==
+                      4,
+            ),
+            findsOneWidget,
+          );
 
-        final chevron = find.byKey(const ValueKey('collapse-head'));
-        final mouse = phone
-            ? null
-            : await tester.createGesture(kind: PointerDeviceKind.mouse);
-        if (mouse != null) {
-          expect(chevron, findsNothing);
-          await mouse.addPointer(location: tester.getCenter(heading));
+          final chevron = find.byKey(const ValueKey('collapse-head'));
+          final mouse = phone
+              ? null
+              : await tester.createGesture(kind: PointerDeviceKind.mouse);
+          if (mouse != null) {
+            expect(chevron, findsNothing);
+            await mouse.addPointer(location: tester.getCenter(heading));
+            await tester.pumpAndSettle();
+          }
+          expect(chevron.hitTestable(), findsOneWidget);
+          expect(tester.getTopRight(chevron).dx, lessThanOrEqualTo(textLeft));
+          expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+          await tester.tap(chevron);
           await tester.pumpAndSettle();
-        }
-        expect(chevron.hitTestable(), findsOneWidget);
-        expect(tester.getTopRight(chevron).dx, lessThanOrEqualTo(textLeft));
-        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
-        await tester.tap(chevron);
-        await tester.pumpAndSettle();
-        if (mouse != null) {
-          await mouse.removePointer();
+          if (mouse != null) {
+            await mouse.removePointer();
+            await tester.pumpAndSettle();
+          }
+          expect(first['collapsed'], isTrue);
+          expect(paragraphField, findsNothing);
+          expect(quoteWidget, findsNothing);
+          expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+          expect(chevron.hitTestable(), findsOneWidget);
+          await tester.tap(chevron);
           await tester.pumpAndSettle();
-        }
-        expect(first['collapsed'], isTrue);
-        expect(paragraphField, findsNothing);
-        expect(quoteWidget, findsNothing);
-        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
-        expect(chevron.hitTestable(), findsOneWidget);
-        await tester.tap(chevron);
-        await tester.pumpAndSettle();
-        expect(first['collapsed'], isFalse);
-        expect(paragraphField, findsOneWidget);
-        expect(quoteWidget, findsOneWidget);
-        expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
+          expect(first['collapsed'], isFalse);
+          expect(paragraphField, findsOneWidget);
+          expect(quoteWidget, findsOneWidget);
+          expect(tester.getTopLeft(heading).dx, closeTo(textLeft, .01));
 
-        final continuous = find.byKey(
-          const ValueKey('continuous-document-mode'),
-        );
-        expect(continuous, findsNothing);
-        expect(tester.takeException(), isNull);
-      });
+          final continuous = find.byKey(
+            const ValueKey('continuous-document-mode'),
+          );
+          expect(continuous, findsNothing);
+          expect(tester.takeException(), isNull);
+        },
+      );
     }
     testWidgets('Continuous editing still saves regular text (phone: $phone)', (
       tester,

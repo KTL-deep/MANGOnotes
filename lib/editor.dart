@@ -42,6 +42,8 @@ import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
+const double _compactHeadingHeight = 1.14;
+
 /// A native editable text field with persisted formatting ranges,
 /// multi-color highlights, fonts/sizes/colors, rich paste, and spellcheck underlines.
 class MarkController extends SearchHighlightController {
@@ -743,6 +745,11 @@ class MarkController extends SearchHighlightController {
       });
     }
     if (bold) s = s.copyWith(fontWeight: FontWeight.w700);
+    // Large rich text needs its own compact leading rather than inheriting
+    // the paragraph's 1.32/1.38 line-height (with a non-forced strut).
+    if ((s.fontSize ?? 17) > 17) {
+      s = s.copyWith(height: _compactHeadingHeight);
+    }
     if (isLink) {
       s = s.copyWith(color: linkColor);
       if (!decorations.contains(TextDecoration.underline)) {
@@ -3524,6 +3531,7 @@ class NoteEditorState extends State<NoteEditor> {
     return TextStyle(
       fontSize: phone ? 30 : 40,
       fontWeight: FontWeight.w600,
+      // Preserve compact title rhythm with a non-forced strut.
       height: 1.18,
       letterSpacing: phone ? -.65 : -1,
     );
@@ -3543,11 +3551,13 @@ class NoteEditorState extends State<NoteEditor> {
       fontSize: fontSize,
       fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.normal,
       fontStyle: isQuote ? FontStyle.italic : null,
-      height: isListOrCheck
-          ? 1.25
-          : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
-                ? 1.32
-                : 1.38),
+      height: lvl <= 2
+          ? _compactHeadingHeight
+          : isListOrCheck
+              ? 1.25
+              : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
+                    ? 1.32
+                    : 1.38),
     );
   }
 
@@ -7090,6 +7100,8 @@ class NoteEditorState extends State<NoteEditor> {
                                     style: _titleTextStyle().copyWith(
                                       color: cs.onSurface,
                                     ),
+                                    // Let fallback fonts use their actual metrics.
+                                    strutStyle: const StrutStyle(forceStrutHeight: false),
                                     decoration: InputDecoration(
                                       hintText: lib.t('Title', 'Название'),
                                       border: InputBorder.none,
@@ -7978,6 +7990,16 @@ class NoteEditorState extends State<NoteEditor> {
           focusNode: focus(b['id']),
           maxLines: null,
           keyboardType: TextInputType.multiline,
+          // EditableText's default forced strut locks every visual line to
+          // this 17dp base font. A 28dp H1 span would then overlap the next
+          // line. Disable the forced strut only for blocks with larger rich
+          // text so ordinary checklist/paragraph spacing stays unchanged.
+          strutStyle: c.marks.any((mark) {
+            final kind = mark['s'] as String;
+            return const ['title','heading','subheading'].contains(kind) ||
+                (kind.startsWith('size:') &&
+                    (double.tryParse(kind.substring(5)) ?? 17) > 17);
+          }) ? const StrutStyle(forceStrutHeight: false) : null,
           style: TextStyle(
             fontSize: 17,
             height: isListOrCheck
@@ -8136,15 +8158,18 @@ class NoteEditorState extends State<NoteEditor> {
         );
 
         if (isQuote) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final amber = FolioTheme.resolveAccent('amber');
-          final mango = isDark ? amber.darkPrimary : amber.lightPrimary;
+          final theme = Theme.of(context);
+          final isDark = theme.brightness == Brightness.dark;
+          final quoteTint = cs.primary.withValues(alpha: isDark ? .14 : .09);
+          final quoteStroke = FolioTheme.accentStrokeColor(
+            theme, Color.alphaBlend(quoteTint, cs.surface),
+          );
           contentRow = Container(
             key: ValueKey('quote-${b['id']}'),
             padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
             decoration: BoxDecoration(
-              color: mango.withValues(alpha: isDark ? .14 : .09),
-              border: Border(left: BorderSide(color: mango, width: 4)),
+              color: quoteTint,
+              border: Border(left: BorderSide(color: quoteStroke, width: 4)),
               borderRadius: const BorderRadius.horizontal(
                 right: Radius.circular(8),
               ),
