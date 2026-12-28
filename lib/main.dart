@@ -10,6 +10,7 @@ import 'data/collaboration_api.dart';
 import 'data/google_drive_api.dart' show mangoDriveQaMode;
 import 'data/image_cache.dart';
 import 'data/search_query.dart';
+import 'data/release_update_checker.dart';
 import 'data/note_grouping.dart';
 import 'ui/note_grouping_dialog.dart';
 import 'ui/search_highlight.dart';
@@ -35,6 +36,7 @@ import 'ui/mobile_new_folder_sheet.dart';
 import 'ui/motion.dart';
 import 'ui/note_window.dart';
 import 'ui/quick_note_window.dart';
+import 'ui/release_update_widgets.dart';
 import 'ui/share_link_sheet.dart';
 import 'ui/smart_folder_dialog.dart';
 import 'ui/split_divider.dart';
@@ -107,6 +109,9 @@ void main(List<String> args) async {
       lib: lib,
       error: error,
       noteWindowId: noteWindowId,
+      enableReleaseChecks: (Platform.isWindows || Platform.isAndroid) &&
+          !args.contains('--qa') && !args.contains('--secondary-qa') &&
+          captureIndex < 0 && !mangoDriveQaMode,
       initialDirectory: dataIndex >= 0 && dataIndex + 1 < args.length
           ? args[dataIndex + 1]
           : captureIndex >= 0 && captureIndex + 1 < args.length
@@ -152,12 +157,14 @@ class Folio extends StatefulWidget {
   final String? error;
   final String? noteWindowId;
   final String? initialDirectory;
+  final bool enableReleaseChecks;
   const Folio({
     super.key,
     required this.lib,
     this.error,
     this.noteWindowId,
     this.initialDirectory,
+    this.enableReleaseChecks = false,
   });
   @override
   State<Folio> createState() => _FolioState();
@@ -298,7 +305,8 @@ class _FolioState extends State<Folio> {
               ))
             : widget.noteWindowId != null
             ? NoteWindowScreen(lib: widget.lib, noteId: widget.noteWindowId!)
-            : IosSheetScaleScope(child: Home(lib: widget.lib)),
+            : IosSheetScaleScope(child: Home(lib: widget.lib,
+                enableReleaseChecks: widget.enableReleaseChecks)),
       ),
     ),
   );
@@ -307,7 +315,10 @@ class _FolioState extends State<Folio> {
 class Home extends StatefulWidget {
   final Library lib;
   final VoiceAudioBackend? voiceCaptureBackend;
-  const Home({super.key, required this.lib, this.voiceCaptureBackend});
+  final bool enableReleaseChecks;
+  final ReleaseUpdateChecker? updateChecker;
+  const Home({super.key, required this.lib, this.voiceCaptureBackend,
+    this.enableReleaseChecks = false, this.updateChecker});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -317,6 +328,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   static const double _wideBreakpoint = 800.0;
 
   Library get lib => widget.lib;
+  late final ReleaseUpdateChecker? _releaseChecker;
+  Future<void> _openOfficialRelease(OfficialRelease release) async {
+    try { await Native.openUrl(release.url.toString()); } catch (_) {}
+  }
   late final VoiceAudioBackend _workspaceVoiceBackend =
       widget.voiceCaptureBackend ?? NativeVoiceAudio();
   late final VoiceCaptureController _workspaceVoice;
@@ -776,6 +791,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _releaseChecker = widget.updateChecker ?? (widget.enableReleaseChecks &&
+        lib.dataDirectory.isNotEmpty ? ReleaseUpdateChecker(
+          currentVersion: kAppVersion, readSetting: lib.db.getSetting,
+          writeSetting: lib.db.setting,
+        ) : null);
+    if (_releaseChecker != null) WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_releaseChecker.start());
+    });
     FocusManager.instance.addLateKeyEventHandler(_focusEscapeFallback);
     _workspaceVoice = VoiceCaptureController(
       backend: _workspaceVoiceBackend,
@@ -3163,6 +3186,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
+                  if (_releaseChecker != null && !focusActive)
+                    ReleaseUpdateNotice(checker: _releaseChecker,
+                      translate: lib.t, openRelease: _openOfficialRelease),
                   if (lib.status.isNotEmpty)
                     MaterialBanner(
                       content: Text(lib.status),
@@ -6764,6 +6790,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       style: const TextStyle(fontSize: 11),
                     ),
                   ],
+                  if (_releaseChecker != null)
+                    ReleaseUpdateSettings(checker: _releaseChecker,
+                      translate: lib.t, openRelease: _openOfficialRelease),
                   if (recognitionLegalNotice != null)
                     recognitionLegalNotice!(context, lib.t),
                   const SizedBox(height: PanelSpacing.tight),
@@ -6867,6 +6896,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _releaseChecker?.dispose();
     FocusManager.instance.removeLateKeyEventHandler(_focusEscapeFallback);
     _voiceFolder = null;
     _clearPendingWidgetVoice();
