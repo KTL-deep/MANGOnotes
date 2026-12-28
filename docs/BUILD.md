@@ -77,8 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1 -Edition
 
 `Voice` в параметре скрипта означает speech flavor. Официальное приложение называется Mango и
 публикуется одной сборкой под двумя прежними именами APK с одинаковым SHA-256.
-Отдельный исходный flavor Standard доступен разработчикам без TinyASR; он не является второй сборкой релиза
-1.12.0. Google SDK и OAuth не нужны ни для одной сборки.
+Для разработки без TinyASR сохранена точка входа Dart lib/main.dart. Отдельной Android Gradle-сборки Standard в 1.12.0 нет. Google SDK и OAuth не нужны ни для одной сборки.
 
 ## Obtainium
 

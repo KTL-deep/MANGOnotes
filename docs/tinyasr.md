@@ -37,7 +37,7 @@ notices; the exact published MIT notice is preserved in native/tinyasr/SILERO-LI
 (from https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE). The exact upstream sources,
 training materials/model card and third-party notices must remain accessible.
 The Android Google Play Services auth libraries are not included in either the
-Windows or Android release build. The source-development standard Android flavor also omits Google SDKs. Seven Maven POMs resolve to the Android SDK License rather than a
+Windows or Android release build. The source-only Dart entrypoint lib/main.dart is not a separate Android Gradle flavor. Seven Maven POMs resolve to the Android SDK License rather than a
 GPL-compatible grant; do not combine those AARs with the GPL native library.
 Exact hosted Dart package LICENSE files at the locked versions were reviewed:
 35 MIT, BSD or Apache-2.0 packages, including development/test dependencies.
