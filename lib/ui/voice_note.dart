@@ -369,6 +369,7 @@ class VoiceAttachmentPlayer extends StatefulWidget {
     this.globalSearch,
     this.onOpen,
     this.onSave,
+    this.onTranscribe,
     this.onDelete,
   });
   final VoiceAudioBackend backend;
@@ -378,7 +379,7 @@ class VoiceAttachmentPlayer extends StatefulWidget {
   final bool Function() isAllowed;
   final int durationMs;
   final SearchQuery? globalSearch;
-  final Future<void> Function()? onOpen, onSave;
+  final Future<void> Function()? onOpen, onSave, onTranscribe;
   final VoidCallback? onDelete;
 
   @override
@@ -510,6 +511,7 @@ class _VoiceAttachmentPlayerState extends State<VoiceAttachmentPlayer> {
     final hasActions =
         widget.onOpen != null ||
         widget.onSave != null ||
+        widget.onTranscribe != null ||
         widget.onDelete != null;
     // Keep an accessible attachment name and search-hit outline without adding
     // a lengthy timestamp or file name to the visible audio controls.
@@ -626,6 +628,9 @@ class _VoiceAttachmentPlayerState extends State<VoiceAttachmentPlayer> {
                             case 'save':
                               widget.onSave?.call();
                               break;
+                            case 'transcribe':
+                              widget.onTranscribe?.call();
+                              break;
                             case 'delete':
                               widget.onDelete?.call();
                               break;
@@ -643,6 +648,11 @@ class _VoiceAttachmentPlayerState extends State<VoiceAttachmentPlayer> {
                               child: Text(
                                 t('Save to Downloads', 'Скачать в Загрузки'),
                               ),
+                            ),
+                          if (widget.onTranscribe != null)
+                            PopupMenuItem(
+                              value: 'transcribe',
+                              child: Text(t('Transcribe', 'Расшифровать')),
                             ),
                           if (widget.onDelete != null)
                             PopupMenuItem(

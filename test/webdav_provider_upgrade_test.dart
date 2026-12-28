@@ -12,7 +12,7 @@ import 'package:folio/models.dart';
 import 'package:folio/platform.dart';
 import 'package:folio/sync/google_drive_auth.dart';
 
-import 'google_drive_sync_test.dart' show MemoryDrive;
+import 'google_drive_sync_test.dart' show MemoryDrive,run;
 
 const _url = 'https://cloud.example.test/remote.php/dav/files/fixture/MANGOnotes/sync-v2.folio';
 const _user = 'fixture';
@@ -31,13 +31,15 @@ class _AuthStore implements DriveAuthStore {
 
 class _Backend implements DriveAuthBackend {
   bool cancelChooser = false;
+  int requests = 0;
+  int clears = 0;
   @override
   bool get usesRefreshToken => false;
   @override
   Future<DriveAuthAvailability> availability() async =>
       const DriveAuthAvailability(DriveAuthAvailabilityReason.ready);
   @override
-  Future<void> clearCachedToken(String accessToken) async {}
+  Future<void> clearCachedToken(String accessToken) async { clears++; }
   @override
   Future<DriveTokens?> request({
     required bool interactive,
@@ -46,6 +48,7 @@ class _Backend implements DriveAuthBackend {
     String? refreshToken,
     String? previousAccessToken,
   }) async {
+    requests++;
     if (interactive && cancelChooser) return null;
     return DriveTokens(
       accessToken:'synthetic-google-token',
@@ -83,8 +86,8 @@ class _TrackedDrive extends MemoryDrive {
 }
 
 class _UpgradeLibrary extends Library {
-  _UpgradeLibrary(GoogleDriveAuth auth,_TrackedDrive drive)
-      :super(driveAuth:auth,driveStoreFactory:(_)=>drive);
+  _UpgradeLibrary(GoogleDriveAuth auth,_TrackedDrive drive,{bool speech=false})
+      :super(driveAuth:auth,driveStoreFactory:(_)=>drive,androidSpeechFlavor:speech);
   int webDavCalls = 0;
   bool offline = false;
   String? baselineKey;
@@ -214,9 +217,9 @@ void main() {
           expect(token,'synthetic-google-token');
           return const DriveAccount('synthetic-account','fixture@example.test');
         });
-      Future<_UpgradeLibrary> openApp({bool seed=false}) async {
+      Future<_UpgradeLibrary> openApp({bool seed=false,bool speech=false}) async {
         await openDisk(seed:seed);
-        final result=_UpgradeLibrary(auth(),drive)
+        final result=_UpgradeLibrary(auth(),drive,speech:speech)
           ..baselineKey=nextcloudKey..expectedBaseline=legacyBaseline;
         lib=result;
         await result.open(directory:directory.path);
@@ -314,6 +317,97 @@ void main() {
         expect(app.activeSyncOnEdit,false);
         await checkLegacy(app);
 
+        // Voice flavor is a separate build, without Google auth. Installing
+        // it over a Drive-active profile must pause, never migrate to WebDAV,
+        // and must retain BOTH providers' credentials/causal baselines verbatim.
+        final driveSettings = <String,String?>{
+          for (final k in [
+            'googleDriveAccountId','googleDriveAccountEmail','googleDriveFolderId',
+            'googleDriveHasHistory','googleDriveSyncOnStartup','googleDriveSyncOnEdit',
+          ]) k: await sqlite.getSetting(k),
+          for (final row in await sqlite.query("SELECT id FROM settings WHERE id GLOB 'driveV1:*' OR id GLOB 'driveRoot:*' OR id GLOB 'drivePendingRoot:*'"))
+            row: await sqlite.getSetting(row),
+        };
+        expect(driveSettings.keys.any((k)=>k.startsWith('driveV1:')),true);
+        final oldAuth=storage.saved, oldRequests=backend.requests,
+            oldClears=backend.clears, oldDriveCalls=drive.calls;
+        await closeApp();
+        app=await openApp(speech:true);
+        expect(app.googleDriveAvailable,false);
+        expect(app.androidSpeechFlavor,true);
+        expect(app.syncProviderChoicePending,true);
+        expect(await sqlite.getSetting('syncProviderChoicePending'),'true');
+        expect(app.syncProvider,'none');
+        expect(await sqlite.getSetting('syncProvider'),'none');
+        expect(app.hasGoogleDriveConfig,true,reason:'inactive profile is preserved');
+        expect(app.activeSyncOnStartup,false);
+        expect(app.activeSyncOnEdit,false);
+        await expectOffline(app);
+        await expectLater(app.connectGoogleDrive(),throwsStateError);
+        await expectLater(app.setActiveSyncProvider('googleDrive'),throwsStateError);
+        await expectLater(app.disconnectGoogleDrive(),throwsStateError);
+        await expectLater(app.saveGoogleDrivePreferences(syncOnStartup:true),throwsStateError);
+        final speechNote=app.create();
+        speechNote.title='Created in Voice while sync is paused';
+        app.changed(speechNote);
+        await app.flush();
+        expect(app.syncPending,false);
+        await expectOffline(app);
+        expect(backend.requests,oldRequests);
+        expect(backend.clears,oldClears);
+        expect(storage.saved,oldAuth);
+        expect(drive.calls,oldDriveCalls);
+        for(final e in driveSettings.entries) {
+          expect(await sqlite.getSetting(e.key),e.value,reason:e.key);
+        }
+        await checkLegacy(app);
+
+        // A restart must retain the gate, including return to Standard before
+        // the user has made a choice. Direct dispatch cannot exchange bytes.
+        await closeApp();
+        app=await openApp();
+        expect(app.syncProviderChoicePending,true);
+        expect(app.googleDriveAvailable,true);
+        await expectOffline(app);
+        expect(app.notes.any((n)=>n.id==speechNote.id),true);
+        // Return to speech APK and exercise both choices across fixtures.
+        await closeApp();
+        app=await openApp(speech:true);
+        expect(app.syncProviderChoicePending,true);
+        if(expectedStartup) {
+          await app.setActiveSyncProvider('webdav');
+          await expectWebDavOnly(app);
+        } else {
+          await app.setActiveSyncProvider('none');
+          await expectOffline(app);
+        }
+        expect(app.syncProviderChoicePending,false);
+        expect(await sqlite.getSetting('syncProviderChoicePending'),'false');
+        expect(backend.requests,oldRequests);
+        expect(backend.clears,oldClears);
+        expect(storage.saved,oldAuth);
+        expect(drive.calls,oldDriveCalls);
+        for(final e in driveSettings.entries) {
+          expect(await sqlite.getSetting(e.key),e.value,reason:e.key);
+        }
+        await checkLegacy(app);
+        await closeApp();
+        app=await openApp();
+        expect(app.syncProviderChoicePending,false);
+        expect(app.googleDriveAvailable,true);
+        expect(app.syncProvider,expectedStartup?'webdav':'none');
+        expect(app.hasGoogleDriveConfig,true);
+        expect(app.notes.any((n)=>n.id==speechNote.id),true);
+        await app.setActiveSyncProvider('googleDrive');
+        expect(app.syncProvider,'googleDrive');
+        expect(app.hasActiveSyncConfig,true);
+        await app.syncSilent();
+        expect(drive.calls,greaterThan(oldDriveCalls));
+        expect(app.notes.where((n)=>n.id==locked.id).single.cipher,'sealed-note-fixture');
+        // Protected notes must still be excluded after the round trip, and
+        // their sealed local records remain byte-identical.
+        expect((await run(drive,{})).notes.any((n)=>n['id']==locked.id),false);
+        await checkLegacy(app);
         await app.setActiveSyncProvider('none');
         await expectOffline(app);
         final existing=app.notes.firstWhere((n)=>n.id==local.id);
@@ -364,7 +458,7 @@ void main() {
         expect(app.activeSyncOnStartup,expectedStartup);
         expect(app.activeSyncOnEdit,expectedEdit);
         expect(app.notes.firstWhere((n)=>n.id==local.id).title,'Edited while offline');
-        expect(secretsUnsealed,[_cipher,_cipher,_cipher]);
+        expect(secretsUnsealed,List.filled(7,_cipher));
         await checkLegacy(app,unchangedRecords:false);
         await expectWebDavOnly(app);
 

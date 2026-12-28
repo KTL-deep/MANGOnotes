@@ -13,8 +13,9 @@ if [[ "${MANGO_GOOGLE_DRIVE_QA:-}" == "true" ]]; then
 fi
 
 for attempt in 1 2; do
-  if flutter build apk --release --target-platform android-arm64 \
+  if flutter build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64 \
       --dart-define="APP_VERSION=$version" "${drive_defines[@]}" 2>&1 | tee "$log"; then
+    cp build/app/outputs/flutter-apk/app-standard-release.apk build/app/outputs/flutter-apk/app-release.apk
     exit 0
   fi
   if [[ "$attempt" -eq 1 ]] && grep -Eq \

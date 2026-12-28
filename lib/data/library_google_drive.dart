@@ -15,6 +15,21 @@ extension GoogleDriveLibrary on Library {
     syncProvider=const {'webdav','googleDrive','none'}.contains(provider)
         ?provider!:(mangoDriveQaMode?'none':'webdav');
     if(mangoDriveQaMode && syncProvider=='webdav')syncProvider='none';
+    _syncProviderChoicePending=(await db.getSetting('syncProviderChoicePending'))=='true';
+    // An incompatible upgrade is an offline transition, never a cloud
+    // migration. Persist both values atomically, before startup/edit sync can
+    // execute. A later Standard install must not resume Drive automatically
+    // if the choice was never resolved. Keep account, folder, auth, histories,
+    // settings and all notes intact.
+    if(!googleDriveAvailable && syncProvider=='googleDrive') {
+      syncProvider='none';
+      _syncProviderChoicePending=true;
+      await _writeWebDavSettings({
+        'syncProvider':'none',
+        'syncProviderChoicePending':'true',
+      });
+    }
+    if(syncProviderChoicePending)syncProvider='none';
     final id=await db.getSetting('googleDriveAccountId');
     final email=await db.getSetting('googleDriveAccountEmail');
     final folder=await db.getSetting('googleDriveFolderId');
@@ -58,7 +73,15 @@ extension GoogleDriveLibrary on Library {
     };
   }
 
+  void _requireGoogleDriveAvailable() {
+    if(!googleDriveAvailable) {
+      throw StateError(t('Google Drive is unavailable in Mango Voice.',
+          'Google Диск недоступен в Mango Voice.'));
+    }
+  }
+
   DriveSyncStore _driveStore(DriveAccount account) {
+    _requireGoogleDriveAvailable();
     return _driveStoreFactory?.call(account) ?? GoogleDriveApi(
       expectedAccountId:account.id,
       accessToken:({required bool forceRefresh})=>googleDriveAuth.accessToken(
@@ -92,6 +115,7 @@ extension GoogleDriveLibrary on Library {
     bool chooseAccount=false,
     Future<bool> Function(DriveAccount account)? confirmAccount,
   }) async {
+    _requireGoogleDriveAvailable();
     if(syncing || changingSyncProvider) {
       throw StateError(t('Sync is already running.','Обмен уже идёт.'));
     }
@@ -131,6 +155,7 @@ extension GoogleDriveLibrary on Library {
         _driveRootKey(candidate.id):root,
         _drivePendingKey(candidate.id):root,
         'syncProvider':'googleDrive',
+        if(syncProviderChoicePending)'syncProviderChoicePending':'false',
         'googleDriveSyncOnStartup':googleDriveSyncOnStartup.toString(),
         'googleDriveSyncOnEdit':googleDriveSyncOnEdit.toString(),
       });
@@ -139,6 +164,7 @@ extension GoogleDriveLibrary on Library {
       googleDriveFolderId=root;
       googleDriveHasHistory=true;
       syncProvider='googleDrive';
+      _syncProviderChoicePending=false;
       activated=true;
     } finally {
       try {
@@ -158,6 +184,7 @@ extension GoogleDriveLibrary on Library {
   /// background operation on them is scheduled. UI confirmation is required
   /// before selecting a different saved cloud destination.
   Future<void> setActiveSyncProvider(String provider) async {
+    if(provider=='googleDrive')_requireGoogleDriveAvailable();
     if(mangoDriveQaMode && provider=='webdav') {
       throw StateError('WebDAV is disabled in the isolated Google Drive test build.');
     }
@@ -167,7 +194,7 @@ extension GoogleDriveLibrary on Library {
     if(syncing || changingSyncProvider) {
       throw StateError(t('Sync is already running.','Обмен уже идёт.'));
     }
-    if(provider==syncProvider)return;
+    if(provider==syncProvider && !syncProviderChoicePending)return;
     if(provider=='webdav' && !hasWebDavConfig ||
         provider=='googleDrive' && !hasGoogleDriveConfig) {
       throw StateError(t('Set up this sync provider first.',
@@ -176,9 +203,13 @@ extension GoogleDriveLibrary on Library {
     _switchingSyncProvider=true;
     _notifyDriveListeners();
     try {
-      await _writeWebDavSettings({'syncProvider':provider});
+      await _writeWebDavSettings({
+        'syncProvider':provider,
+        if(syncProviderChoicePending)'syncProviderChoicePending':'false',
+      });
       _resetSyncStatusForProvider();
       syncProvider=provider;
+      _syncProviderChoicePending=false;
     } finally {
       _switchingSyncProvider=false;
       _notifyDriveListeners();
@@ -189,6 +220,7 @@ extension GoogleDriveLibrary on Library {
     bool? syncOnStartup,
     bool? syncOnEdit,
   }) async {
+    _requireGoogleDriveAvailable();
     if(changingSyncProvider || syncing)throw StateError('Sync is already running.');
     await _writeWebDavSettings({
       if(syncOnStartup!=null)'googleDriveSyncOnStartup':syncOnStartup.toString(),
@@ -207,6 +239,7 @@ extension GoogleDriveLibrary on Library {
   }
 
   Future<void> disconnectGoogleDrive() async {
+    _requireGoogleDriveAvailable();
     if(syncing || changingSyncProvider)throw StateError('Sync is already running.');
     _connectingGoogleDrive=true;
     try {
@@ -231,10 +264,10 @@ extension GoogleDriveLibrary on Library {
   }
 
   Future<void> syncActiveProvider() async {
-    if(syncing || changingSyncProvider)return;
+    if(syncProviderChoicePending || syncing || changingSyncProvider)return;
     if(syncProvider=='webdav' && hasWebDavConfig) {
       await sync(webDavUrl,webDavUser,webDavPassword);
-    } else if(syncProvider=='googleDrive' && hasGoogleDriveConfig) {
+    } else if(googleDriveAvailable && syncProvider=='googleDrive' && hasGoogleDriveConfig) {
       await _syncGoogleDrive();
     }
   }
@@ -242,7 +275,8 @@ extension GoogleDriveLibrary on Library {
   Future<void> _syncGoogleDrive() async {
     final account=googleDriveAccount;
     final folder=googleDriveFolderId;
-    if(account==null || folder==null || syncProvider!='googleDrive' ||
+    if(!googleDriveAvailable || syncProviderChoicePending ||
+        account==null || folder==null || syncProvider!='googleDrive' ||
         syncing || changingSyncProvider)return;
     if(_driveRetryAt?.isAfter(DateTime.now())??false) {
       throw StateError(t('Google Drive is temporarily rate limited. Try again later.',
@@ -294,7 +328,8 @@ extension GoogleDriveLibrary on Library {
       final previous=saved==null||saved.isEmpty?<String,String>{}:
           GoogleDriveSync.parseBaseline(jsonDecode(saved));
       void assertCanWrite() {
-        if(syncProvider!='googleDrive' || googleDriveAccount?.id!=account.id ||
+        if(!googleDriveAvailable || syncProviderChoicePending ||
+            syncProvider!='googleDrive' || googleDriveAccount?.id!=account.id ||
             googleDriveFolderId!=folder) {
           throw StateError('Google Drive connection changed during sync.');
         }

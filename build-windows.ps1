@@ -16,6 +16,7 @@ if(!$SkipCompile){
   # protected build environment. It is not a confidential server/user secret:
   # installed binaries are inspectable. Do not copy it to logs/the source.
   $driveDefines = @()
+  if($env:MANGO_TINYASR_ENABLED -ceq "true"){$driveDefines += "-DMANGO_TINYASR_ENABLED=true"}
   $desktopCredential = [string]$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET
   $credentialBuild = ![string]::IsNullOrEmpty($desktopCredential)
   if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "-DMANGO_GOOGLE_DRIVE_QA=true"}
@@ -27,12 +28,13 @@ if(!$SkipCompile){
     if(!$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -or $desktopCredential -cnotmatch "^[A-Za-z0-9._~-]{8,512}$"){throw 'Invalid protected Google Desktop build configuration.'}
     $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_SECRET=$desktopCredential"
   }
+  $entrypoint = if($env:MANGO_TINYASR_ENABLED -ceq "true"){"lib/main_voice.dart"}else{"lib/main.dart"}
   $compileLog = 'build\compile.log'
   $snapshotLog = 'build\snapshot.log'
   try {
     # Never accept a stale intermediate if this frontend invocation fails.
     Remove-Item -LiteralPath 'build/app.dill' -Force -ErrorAction SilentlyContinue
-    '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error lib/main.dart *> $compileLog
+    '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error $entrypoint *> $compileLog
     if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw $(if($credentialBuild){'Flutter frontend failed in credential build.'}else{'Flutter frontend failed. See build/compile.log.'})}
     if(Select-String -Path $compileLog -Pattern 'Error:'){
       if(!$credentialBuild){Get-Content $compileLog | Select-String 'Error:' -Context 0,3}
@@ -67,6 +69,18 @@ function Copy-IfChanged([string]$Source, [string]$Destination) {
     }
   }
   Copy-Item $Source $Destination -Force
+}
+if($env:MANGO_TINYASR_ENABLED -ceq "true"){
+  if($SkipCompile){throw 'TinyASR requires a fresh AOT build.'}
+  cargo +1.91.1 build --manifest-path native/tinyasr/Cargo.toml --release --features c-api --locked
+  if($LASTEXITCODE -ne 0){throw 'TinyASR build failed.'}
+  Copy-IfChanged "$PSScriptRoot\native\tinyasr\target\release\tinyasr.dll" $out
+  Copy-IfChanged "$PSScriptRoot\native\tinyasr\LICENSE" "$out\LICENSE-TinyASR-GPLv3.txt"
+  Copy-IfChanged "$PSScriptRoot\docs\tinyasr.md" "$out\TinyASR-NOTICE.md"
+  Copy-IfChanged "$PSScriptRoot\LICENSE" "$out\LICENSE-Mango-MIT.txt"
+  & "$PSScriptRoot\.github\scripts\collect-windows-asr-licenses.ps1" -FlutterSdk $sdk -Output $out
+}else{
+  Remove-Item "$out\tinyasr.dll","$out\LICENSE-TinyASR-GPLv3.txt","$out\TinyASR-NOTICE.md","$out\LICENSE-Mango-MIT.txt" -Force -ErrorAction SilentlyContinue
 }
 Copy-IfChanged "$engine\windows-x64-release\flutter_windows.dll" $out
 Copy-IfChanged "$engine\windows-x64\icudtl.dat" "$out\data"

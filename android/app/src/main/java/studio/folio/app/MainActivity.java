@@ -31,6 +31,7 @@ public class MainActivity extends FlutterActivity {
   AndroidFileDrop fileDrop;
   final GoogleDriveAuthBridge googleDriveAuth = new GoogleDriveAuthBridge(this);
   final VoiceAudio voiceAudio = new VoiceAudio(this);
+  final SpeechAudio speechAudio = new SpeechAudio(this);
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
@@ -66,6 +67,7 @@ public class MainActivity extends FlutterActivity {
   protected void onDestroy() {
     googleDriveAuth.destroy();
     voiceAudio.close();
+    speechAudio.close();
     widgetReady=false;
     if (widgetHost.get()==this) widgetHost.clear();
     handler.removeCallbacks(refreshWidgets);
@@ -78,6 +80,7 @@ public class MainActivity extends FlutterActivity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     voiceAudio.clearOldCache();
+    speechAudio.clearOldCache();
     if (fileDrop != null) fileDrop.attach(findViewById(android.R.id.content));
     if (!isDriveQa()) widgetHost = new java.lang.ref.WeakReference<>(this);
     captureIntentPayload(getIntent(), false);
@@ -158,6 +161,8 @@ public class MainActivity extends FlutterActivity {
           case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
           case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
             voiceAudio.handle(j.getString("method"), a, reply); break;
+          case "asrLibraryPath": case "asrDecode": case "asrCancel": case "asrRelease":
+            speechAudio.handle(j.getString("method"), a, reply); break;
           case "setFileDropTarget": ok(reply, fileDrop.setTarget(a)); break;
           case "clearFileDropTarget": ok(reply, fileDrop.clearTarget(a.getString("token"))); break;
           case "renderPdfPage": {

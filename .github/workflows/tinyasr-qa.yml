@@ -1,0 +1,72 @@
+name: TinyASR Windows QA only
+on:
+  push:
+    branches: [codex/tinyasr-transcription]
+permissions:
+  contents: read
+concurrency:
+  group: tinyasr-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dart-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: python3 .github/scripts/verify-dart-entrypoints.py
+      - run: dart analyze lib test
+      - run: flutter test --no-pub
+  windows-native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter precache --windows
+      - run: flutter test --no-pub test/voice_transcription_test.dart test/voice_note_test.dart
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Native M4A decoding and real offline model checks
+        shell: pwsh
+        run: |
+          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
+          $env:MANGO_TINYASR_QA = 'true'
+          $env:MANGO_TINYASR_QA_AUDIO = (Resolve-Path test/fixtures/tinyasr-english.m4a).Path
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\test-windows.ps1 -RunName tinyasr-qa
+      - name: Native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinyasr-native-test-results
+          path: |
+            shots/tinyasr-qa/results.json
+            shots/tinyasr-qa/editor.png
+            shots/tinyasr-qa/russian-dark.png
+            shots/tinyasr-qa/phone.png
+            shots/tinyasr-qa/phone-list.png
+      - name: Build opt-in Windows QA executable
+        shell: pwsh
+        run: |
+          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
+          $env:MANGO_TINYASR_ENABLED = 'true'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ZipName MANGOnotes-TinyASR-Windows-QA.zip
+          git archive --format=zip --output=packages/MANGOnotes-TinyASR-corresponding-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: tinyasr-windows-qa-source
+          path: |
+            packages/MANGOnotes-TinyASR-corresponding-source.zip
+          retention-days: 7

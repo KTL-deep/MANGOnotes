@@ -8,6 +8,7 @@ import 'package:folio/editor.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/ui/voice_note.dart';
+import 'package:folio/ui/optional_transcription.dart';
 import 'package:folio/data/webdav_incremental.dart' as dav;
 import 'package:folio/data/attachment_store.dart';
 import 'package:folio/data/notes_backup.dart';
@@ -139,6 +140,60 @@ Future<void> tap(WidgetTester tester, Finder f) async {
 String ru(String en, String ru) => ru;
 
 void main() {
+  testWidgets('Edition-specific recording action inserts edited text after audio, preserving undo', (tester) async {
+    final lib = Library()..autoCorrect = false..language = 'ru';
+    addTearDown(lib.dispose);
+    final original = {'id': 'voice', 'type': 'file', 'name': 'voice.m4a',
+      'mime': 'audio/mp4', 'data': silence(), 'voiceDurationMs': 1200};
+    final note = Note(id: 'voice-asr-action', title: 'Пример', blocks: [
+      {'id': 'before', 'type': 'text', 'text': 'До', 'marks': <dynamic>[]},
+      original,
+      {'id': 'after', 'type': 'text', 'text': 'После', 'marks': <dynamic>[]},
+    ]);
+    final baseline = jsonEncode(note.blocks);
+    final fake = FakeVoice();
+    addTearDown(() => openTranscription = null);
+    Future<void> mount() => tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: NoteEditor(note: note, lib: lib, changed: () {},
+        voiceAudioBackend: fake)),
+    ));
+    await mount();
+    await tap(tester, key('voice-attachment-actions'));
+    expect(find.text('Расшифровать'), findsNothing);
+    Navigator.of(tester.element(find.text('Открыть файл'))).pop();
+    await tester.pumpAndSettle();
+    // Voice entry point registers the generic callback. Cancel leaves original
+    // audio and document byte-for-byte unchanged.
+    String? preview;
+    openTranscription = (context, loadAudio, allowed, translate) async {
+      expect(allowed(), isTrue);
+      expect(await loadAudio(), silence());
+      return preview;
+    };
+    await tester.pumpWidget(const SizedBox.shrink());
+    await mount();
+    await tester.pumpAndSettle();
+    await tap(tester, key('voice-attachment-actions'));
+    await tap(tester, find.text('Расшифровать'));
+    expect(jsonEncode(note.blocks), baseline);
+    preview = 'Исправленная расшифровка';
+    await tap(tester, key('voice-attachment-actions'));
+    await tap(tester, find.text('Расшифровать'));
+    expect(note.blocks.length, 4);
+    expect(note.blocks[1], original);
+    expect(note.blocks[2]['text'], preview);
+    expect(note.blocks[3]['text'], 'После');
+    final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+    editor.undo();
+    await tester.pumpAndSettle();
+    expect(jsonEncode(note.blocks), baseline);
+    editor.redo();
+    await tester.pumpAndSettle();
+    expect(note.blocks[1]['data'], silence());
+    expect(note.blocks[2]['text'], preview);
+  });
+
+
   testWidgets(
     'No mic access before explicit record; denial and cancel leave note untouched',
     (tester) async {

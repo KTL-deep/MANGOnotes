@@ -49,6 +49,7 @@ internal sealed class FlutterWindow : Form
     readonly Engine.MessageCallback callback;
     FileDropTarget? fileDrop;
     readonly VoiceAudio voiceAudio = new();
+    readonly AsrDecode asrDecode;
     bool closing;
     bool closingRequested;
     TaskCompletionSource<bool>? pendingCloseReply;
@@ -80,6 +81,7 @@ internal sealed class FlutterWindow : Form
     public FlutterWindow(WindowManager manager, string[] args, string? noteId, string initialTitle, bool isQuickNote = false)
     {
         this.manager = manager;
+        asrDecode = new AsrDecode(manager.DataDirectory);
         this.noteId = noteId;
         this.isQuickNote = isQuickNote;
         arguments = args;
@@ -497,6 +499,12 @@ internal sealed class FlutterWindow : Form
                 var a = json.RootElement.GetProperty("args");
                 switch (method)
                 {
+                    case "asrLibraryPath":
+                        value = AsrDecode.Supported ? AsrDecode.LibraryPath : null;
+                        break;
+                    case "asrDecode": case "asrCancel": case "asrRelease":
+                        value = await asrDecode.Handle(method, a);
+                        break;
                     case "voiceStartCapture": case "voiceCaptureStatus": case "voiceFinishCapture":
                     case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
                     case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
@@ -896,7 +904,7 @@ internal sealed class FlutterWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) voiceAudio.Dispose();
+        if (disposing) { asrDecode.Dispose(); voiceAudio.Dispose(); }
         StopQuickNoteAnimation();
         redraw.Stop();
         redraw.Dispose();
