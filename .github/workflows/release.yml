@@ -292,7 +292,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.12.0' # Previous stable unified Mango, synthetic archived-provider data.
+          $tag = 'v1.12.1' # Previous stable unified Mango, synthetic archived-provider data.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
@@ -321,7 +321,7 @@ jobs:
       contents: read
 
   android-signed-upgrade:
-    name: Upgrade real 1.12.0 Mango and Voice alias with the signed unified APK
+    name: Upgrade real 1.12.1 Mango and Voice alias with the signed unified APK
     if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
     needs: build-android
     permissions:
@@ -344,7 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p old
-          gh release download v1.12.0 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
+          gh release download v1.12.1 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
           if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
             "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
@@ -455,7 +455,7 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done > release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          - Чекбокс применяется к текущей строке, а не добавляется в конец. Быстрый ввод `-- ` создаёт задачу; существующие варианты Markdown также сохранены.
+          - Стандартный синтаксис Markdown: `- [ ] ` создаёт чекбокс, `- [x] ` — выполненную задачу. Нестандартное сокращение из двух дефисов больше не создаёт чекбокс. Кнопка чекбокса по-прежнему превращает текущую строку в задачу.
           - Соседние строки, форматирование, вложенность и состояние других задач сохраняются.
           - Windows и Android: Nextcloud/WebDAV и офлайн-расшифровка TinyASR остаются. Google Drive по-прежнему в архиве, без удаления заметок, прежней конфигурации или облачных файлов.
           - Android: MANGOnotes-Android-arm64-v8a.apk. Второй файл Mango-Voice-Android-arm64-v8a.apk — тот же APK, оставлен для совместимости обновлений. Перед обновлением сделайте резервную копию; приложение не удаляйте.

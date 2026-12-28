@@ -26,10 +26,10 @@ def verify_signer(candidate, previous):
     verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
     sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME']
     tools=Path(sdk)/'build-tools'/'35.0.0'
-    if verifier.inspect(previous,tools,production=True)!=(48,'1.12.0'):
-        raise ValueError('Expected actual v1.12.0 production APK')
-    if verifier.inspect(candidate,tools,production=True)!=(49,'1.12.1'):
-        raise ValueError('Expected v1.12.1 production candidate')
+    if verifier.inspect(previous,tools,production=True)!=(49,'1.12.1'):
+        raise ValueError('Expected actual v1.12.1 production APK')
+    if verifier.inspect(candidate,tools,production=True)!=(50,'1.12.2'):
+        raise ValueError('Expected v1.12.2 production candidate')
 
 def ui():
     file='/data/local/tmp/mango-production-smoke.xml'
@@ -111,5 +111,5 @@ def main():
         # Install without uninstalling, data clearing or downgrade flag.
         adb('install','-r',a.candidate);launch();verify_note(title,body)
         adb('shell','am','force-stop',APP);adb('uninstall',APP)
-        print(f'Published {edition} v1.12.0 -> signed unified Mango 1.12.1: in-place ARM64 upgrade and UI note retention passed.')
+        print(f'Published {edition} v1.12.1 -> signed unified Mango 1.12.2: in-place ARM64 upgrade and UI note retention passed.')
 if __name__=='__main__':main()
