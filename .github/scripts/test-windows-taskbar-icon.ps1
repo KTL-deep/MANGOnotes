@@ -128,7 +128,15 @@ public static class MangoTaskbarIconProbe {
   static string ReadValue(IPropertyStore store,uint pid){
     var k=new PropertyKey{fmtid=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),pid=pid};PropVariant v;
     int hr=store.GetValue(ref k,out v);if(hr!=0)Marshal.ThrowExceptionForHR(hr);
-    try{return v.vt==31?Marshal.PtrToStringUni(v.pwszVal):null;}finally{PropVariantClear(ref v);}
+    try{
+      // Inno Setup persists PKEY_AppUserModel_ID as VT_BSTR (8), while
+      // the live window property uses VT_LPWSTR (31). Both carry Unicode
+      // strings, but BSTR must be decoded with its length prefix.
+      if(v.pwszVal==IntPtr.Zero)return null;
+      if(v.vt==31)return Marshal.PtrToStringUni(v.pwszVal);
+      if(v.vt==8)return Marshal.PtrToStringBSTR(v.pwszVal);
+      return null;
+    }finally{PropVariantClear(ref v);}
   }
   public static string ReadWindowProperty(IntPtr h,uint pid){
     var iid=new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");IPropertyStore store;
