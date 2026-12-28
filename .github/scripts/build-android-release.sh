@@ -5,9 +5,10 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 for attempt in 1 2; do
-  if flutter build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64 \
+  if flutter build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 \
+      --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true \
       --dart-define="APP_VERSION=$version" 2>&1 | tee "$log"; then
-    cp build/app/outputs/flutter-apk/app-standard-release.apk build/app/outputs/flutter-apk/app-release.apk
+    test -s build/app/outputs/flutter-apk/app-speech-release.apk
     exit 0
   fi
   if [[ "$attempt" -eq 1 ]] && grep -Eq \
