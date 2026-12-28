@@ -63,7 +63,7 @@ jobs:
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -77,6 +77,16 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Install pinned TinyASR toolchain for the x86_64 test device
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup target add --toolchain 1.91.1 x86_64-linux-android
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+          if [[ ! -x "$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'ndk;28.2.13676358'
+          fi
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
