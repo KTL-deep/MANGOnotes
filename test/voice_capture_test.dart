@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/ui/voice_capture.dart';
 import 'package:folio/ui/voice_note.dart';
@@ -132,29 +133,42 @@ void main() {
     expect(backend.finishes, 1);
   });
 
-  testWidgets('panel stays compact and stop appears only after lock/ready', (tester) async {
+  testWidgets('transparent panel preserves stop/cancel accessibility but no visible controls', (tester) async {
     final backend = FakeVoice();
     final controller = VoiceCaptureController(backend: backend, isAllowed: () => true);
     addTearDown(controller.dispose);
     var stop = 0;
     var cancel = 0;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(
-      child: SizedBox(width: 260, child: VoiceCapturePanel(controller: controller,
+      child: SizedBox(width: 224, child: VoiceCapturePanel(controller: controller,
         translate: (en, ru) => en, onCancel: () { cancel++; }, onStop: () { stop++; })),
     ))));
     expect(await controller.start(), true);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('voice-capture-panel')), findsOneWidget);
-    expect(find.byKey(const ValueKey('voice-hold-stop')), findsNothing);
+    final panel = find.byKey(const ValueKey('voice-capture-panel'));
+    expect(panel, findsOneWidget);
+    for (final name in ['voice-hold-time', 'voice-hold-cancel', 'voice-hold-stop']) {
+      expect(find.byKey(ValueKey(name)), findsNothing);
+    }
+    expect(find.descendant(of: panel, matching: find.byType(Material)), findsNothing);
+    expect(find.descendant(of: panel, matching: find.byType(IconButton)), findsNothing);
+    expect(tester.getSize(panel).height, 56);
+    List<MapEntry<CustomSemanticsAction, VoidCallback>> actions() {
+      final node = tester.widget<Semantics>(find.ancestor(of: panel,
+        matching: find.byType(Semantics)).first);
+      return node.properties.customSemanticsActions!.entries.toList();
+    }
+    expect(actions().map((entry) => entry.key.label), contains('Cancel'));
+    expect(actions().map((entry) => entry.key.label), isNot(contains('Stop and save')));
     controller.lock();
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byKey(const ValueKey('voice-capture-panel'))).height, lessThanOrEqualTo(54));
-    await tester.tap(find.byKey(const ValueKey('voice-hold-stop')));
+    actions().singleWhere((entry) => entry.key.label == 'Stop and save').value();
     expect(stop, 1);
-    await tester.tap(find.byKey(const ValueKey('voice-hold-cancel')));
+    actions().singleWhere((entry) => entry.key.label == 'Cancel').value();
     expect(cancel, 1);
+    expect(find.byKey(const ValueKey('voice-hold-stop')), findsNothing);
     await controller.cancel();
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('voice-capture-panel')), findsNothing);
+    expect(panel, findsNothing);
   });
 }

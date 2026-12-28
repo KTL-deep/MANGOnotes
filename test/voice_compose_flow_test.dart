@@ -91,6 +91,11 @@ class _ComposeLibrary extends Library {
   }
 }
 
+class _SignalVoice extends FakeVoice {
+  @override
+  double? get captureAmplitude => 0.32;
+}
+
 class _DeferredVoice extends FakeVoice {
   final startReply = Completer<bool>();
 
@@ -160,7 +165,7 @@ Future<TestGesture> _lockHold(WidgetTester tester) async {
   await gesture.moveBy(const Offset(0, -90));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 180));
-  expect(_k('voice-hold-stop'), findsOneWidget);
+  expect(_k('voice-compose-stop'), findsOneWidget);
   return gesture;
 }
 
@@ -203,18 +208,38 @@ void main() {
   );
 
   testWidgets(
-    'Real mobile FAB hold changes glyph and release saves exactly one voice note',
+    'Real mobile FAB hold shows only the waveform and release saves exactly one voice note',
     (tester) async {
-      final voice = FakeVoice();
+      final voice = _SignalVoice();
       final lib = await _open(tester, voice);
       final gesture = await _hold(tester);
       expect(voice.starts, 1);
       expect(voice.recording, isTrue);
       expect(lib.captures, isEmpty);
       expect(_k('voice-compose-mic'), findsOneWidget);
-      expect(_k('voice-hold-time'), findsOneWidget);
-      expect(_k('voice-hold-cancel'), findsOneWidget);
+      expect(_k('voice-capture-panel'), findsOneWidget);
+      expect(_k('voice-signal-wave'), findsOneWidget);
+      final panel = _k('voice-capture-panel');
+      expect(
+        find.descendant(of: panel, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: panel, matching: find.byType(IconButton)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: panel, matching: find.byType(Material)),
+        findsNothing,
+      );
+      expect(
+        tester.getRect(_k('voice-signal-wave')).right,
+        lessThanOrEqualTo(tester.getRect(_k('focus-compose-mobile')).left),
+      );
+      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-hold-cancel'), findsNothing);
       expect(_k('voice-hold-stop'), findsNothing);
+      expect(_k('voice-compose-stop'), findsNothing);
       expect(
         tester.widget<AnimatedOpacity>(_k('voice-recording-scrim')).opacity,
         1,
@@ -222,7 +247,7 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
       _verifyOneCapture(lib, voice);
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
       expect(
         tester.widget<NoteEditor>(find.byType(NoteEditor)).note,
         same(lib.voiceNotes.single),
@@ -244,8 +269,8 @@ void main() {
       expect(voice.finishes, 0);
       expect(lib.captures, isEmpty);
       expect(lib.ordinary, isEmpty);
-      expect(_k('voice-hold-stop'), findsOneWidget);
-      await tester.tap(_k('voice-hold-stop'));
+      expect(_k('voice-compose-stop'), findsOneWidget);
+      await tester.tap(_k('focus-compose-mobile'));
       await tester.pumpAndSettle();
       _verifyOneCapture(lib, voice);
       expect(find.byType(NoteEditor), findsOneWidget);
@@ -254,14 +279,15 @@ void main() {
   );
 
   testWidgets(
-    'Cancel on locked capture discards audio without creating a note',
+    'System Back cancels locked capture without creating a note',
     (tester) async {
       final voice = FakeVoice();
       final lib = await _open(tester, voice);
       final gesture = await _lockHold(tester);
       await gesture.up();
       await tester.pump();
-      await tester.tap(_k('voice-hold-cancel'));
+      expect(_k('voice-hold-cancel'), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(voice.recording, false);
       expect(voice.cancels, greaterThanOrEqualTo(1));
@@ -269,7 +295,32 @@ void main() {
       expect(lib.captures, isEmpty);
       expect(lib.ordinary, isEmpty);
       expect(lib.notes, hasLength(1));
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
+      expect(_k('focus-compose-mobile'), findsOneWidget);
+    },
+    variant: _android,
+  );
+
+  testWidgets(
+    'Horizontal swipe left cancels the recording before locking without creating a note',
+    (tester) async {
+      final voice = FakeVoice();
+      final lib = await _open(tester, voice);
+      final gesture = await _hold(tester);
+      expect(voice.recording, isTrue);
+      expect(_k('voice-compose-mic'), findsOneWidget);
+      await gesture.moveBy(const Offset(-90, -8));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(voice.recording, false);
+      expect(_k('voice-capture-panel'), findsNothing);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(voice.cancels, greaterThanOrEqualTo(1));
+      expect(voice.finishes, 0);
+      expect(lib.captures, isEmpty);
+      expect(lib.ordinary, isEmpty);
+      expect(lib.notes, hasLength(1));
       expect(_k('focus-compose-mobile'), findsOneWidget);
     },
     variant: _android,
@@ -283,7 +334,7 @@ void main() {
       final gesture = await _hold(tester);
       expect(voice.starts, 1);
       expect(voice.recording, false);
-      expect(_k('voice-hold-time'), findsOneWidget);
+      expect(_k('voice-hold-time'), findsNothing);
       expect(
         tester.widget<AnimatedOpacity>(_k('voice-recording-scrim')).opacity,
         0,
@@ -298,7 +349,7 @@ void main() {
       expect(lib.captures, isEmpty);
       expect(lib.ordinary, isEmpty);
       expect(lib.notes, hasLength(1));
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
     },
     variant: _android,
   );
@@ -348,7 +399,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
     },
     variant: _android,
   );
@@ -368,7 +419,7 @@ void main() {
       await tester.pump();
       expect(voice.recording, isTrue);
       expect(lib.captures, isEmpty);
-      await tester.tap(_k('voice-hold-stop'));
+      await tester.tap(_k('focus-compose-mobile'));
       await tester.pumpAndSettle();
       _verifyOneCapture(lib, voice);
     },
@@ -399,11 +450,11 @@ void main() {
       expect(voice.starts, 1);
       expect(voice.recording, isTrue);
       expect(lib.ordinary, isEmpty);
-      expect(_k('voice-hold-cancel'), findsOneWidget);
+      expect(_k('voice-hold-cancel'), findsNothing);
       await gesture.up();
       await tester.pumpAndSettle();
       _verifyOneCapture(lib, voice);
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
       expect(tester.takeException(), isNull);
     },
     variant: _windows,
@@ -424,7 +475,7 @@ void main() {
       expect(lib.captures, isEmpty);
       expect(lib.ordinary, isEmpty);
       expect(lib.notes, hasLength(1));
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
     },
     variant: _windows,
   );
@@ -457,7 +508,7 @@ void main() {
       expect(lib.notes, hasLength(1));
       Navigator.of(context).pop();
       await tester.pumpAndSettle();
-      expect(_k('voice-hold-time'), findsNothing);
+      expect(_k('voice-capture-panel'), findsNothing);
     },
     variant: _android,
   );

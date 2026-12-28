@@ -322,6 +322,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? _voiceFolder, _voiceHoldOwner;
   bool _voiceWidgetOpen = false, _voiceWidgetAllowed = false,
       _voicePersisting = false, _voiceFinishing = false, _voiceForeground = true;
+  bool _voiceBackBlocked = false, _voiceErrorScheduled = false;
   int _voiceLifecycleGeneration = 0;
   String view = 'all', query = '';
   Note? selected;
@@ -751,7 +752,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       backend: _workspaceVoiceBackend,
       isAllowed: () => _voiceAllowed && _voiceFolder != null &&
           (ModalRoute.of(context)?.isCurrent ?? true),
-    );
+    )..addListener(_voicePhaseChanged);
     _collaboration = NoteCollaboration(
       lib,
       onChanged: _refreshSharedEditor,
@@ -1779,11 +1780,49 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _moveVoiceHold(String owner, LongPressMoveUpdateDetails details) {
     if (_voiceHoldOwner != owner || _workspaceVoice.isLocked ||
-        details.offsetFromOrigin.dy > -72) return;
-    if (_workspaceVoice.phase == VoiceCapturePhase.starting ||
-        _workspaceVoice.phase == VoiceCapturePhase.recording) {
+        (_workspaceVoice.phase != VoiceCapturePhase.starting &&
+         _workspaceVoice.phase != VoiceCapturePhase.recording)) return;
+    final offset = details.offsetFromOrigin;
+    if (offset.dx <= -72 && offset.dx.abs() > offset.dy.abs()) {
+      AppMotion.hapticSelection();
+      unawaited(_cancelVoiceHold());
+    } else if (offset.dy <= -72 && offset.dy.abs() >= offset.dx.abs()) {
       _workspaceVoice.lock();
       AppMotion.hapticSelection();
+    }
+  }
+
+  bool get _voiceStopOnTap => _workspaceVoice.isLocked ||
+      _workspaceVoice.phase == VoiceCapturePhase.ready;
+
+  void _voiceButtonTap() {
+    if (_voiceStopOnTap) {
+      unawaited(_finishVoiceHold());
+    } else if (_workspaceVoice.phase == VoiceCapturePhase.idle) {
+      newNote();
+    }
+  }
+
+  void _voicePhaseChanged() {
+    if (!mounted) return;
+    final blocked = _workspaceVoice.phase != VoiceCapturePhase.idle;
+    // Rebuild PopScope only on phase entry/exit, not on audio-meter samples.
+    if (_voiceBackBlocked != blocked) setState(() => _voiceBackBlocked = blocked);
+    if (_workspaceVoice.phase == VoiceCapturePhase.error && !_voiceErrorScheduled) {
+      _voiceErrorScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _voiceErrorScheduled = false;
+        if (!mounted || _workspaceVoice.phase != VoiceCapturePhase.error) return;
+        final message = switch (_workspaceVoice.error) {
+          'permission' => lib.t('Microphone access was not granted.', 'Доступ к микрофону не предоставлен.'),
+          'start' => lib.t('Could not start recording.', 'Не удалось начать запись.'),
+          'interrupted' => lib.t('The recording was interrupted.', 'Запись была прервана.'),
+          'save' => lib.t('Could not save this recording.', 'Не удалось сохранить запись.'),
+          _ => lib.t('No recording was saved.', 'Запись не сохранена.'),
+        };
+        if (_voiceForeground) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        unawaited(_cancelVoiceHold());
+      });
     }
   }
 
@@ -1904,19 +1943,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     // The usual FAB/Tooltip long-press recognizer would win the gesture
     // arena over hold-to-record. Keep hover help and accessibility without
     // registering a second competing long-press recognizer.
-    return Tooltip(
-      message: lib.t('New note', 'Новая заметка'),
-      triggerMode: TooltipTriggerMode.manual,
-      child: Listener(
-      onPointerCancel: (_) => _cancelVoicePointer(owner),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onLongPressStart: (_) => _beginVoiceHold(owner),
-        onLongPressMoveUpdate: (details) => _moveVoiceHold(owner, details),
-        onLongPressEnd: (_) => _endVoiceHold(owner),
-        onLongPressCancel: () => _cancelVoicePointer(owner),
-        child: child,
-      ),
+    return ListenableBuilder(
+      listenable: _workspaceVoice,
+      child: child,
+      builder: (context, child) => Tooltip(
+        message: _voiceStopOnTap ? lib.t('Stop and save', 'Стоп и сохранить')
+            : lib.t('New note', 'Новая заметка'),
+        triggerMode: TooltipTriggerMode.manual,
+        child: Listener(
+          onPointerCancel: (_) => _cancelVoicePointer(owner),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPressStart: (_) => _beginVoiceHold(owner),
+            onLongPressMoveUpdate: (details) => _moveVoiceHold(owner, details),
+            onLongPressEnd: (_) => _endVoiceHold(owner),
+            onLongPressCancel: () => _cancelVoicePointer(owner),
+            child: child,
+          ),
+        ),
       ),
     );
   }
@@ -1934,7 +1978,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               opacity: animation,
               child: ScaleTransition(scale: animation, child: child),
             ),
-            child: active
+            child: _voiceStopOnTap
+                ? Icon(Icons.stop_rounded, key: const ValueKey('voice-compose-stop'), size: size, color: color)
+                : active
                 ? Icon(Icons.mic, key: const ValueKey('voice-compose-mic'), size: size, color: color)
                 : FolioIcon(FolioGlyph.compose, key: const ValueKey('voice-compose-glyph'), size: size, color: color),
           );
@@ -2841,8 +2887,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           autofocus: Platform.isWindows,
           skipTraversal: true,
           child: PopScope(
-          canPop: medium || mobilePage == 0,
+          canPop: !_voiceBackBlocked && (medium || mobilePage == 0),
           onPopInvokedWithResult: (didPop, result) {
+            if (!didPop && _voiceBackBlocked) {
+              unawaited(_cancelVoiceHold());
+              return;
+            }
             if (!didPop && !medium) {
               FocusManager.instance.primaryFocus?.unfocus();
               AppMotion.hapticSelection();
@@ -4226,7 +4276,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   _voiceComposeGesture('desktop-header', IconButton(
                     key: const ValueKey('notes-compose'),
                     tooltip: _workspaceVoiceBackend.supported ? null : lib.t('New note', 'Новая заметка'),
-                    onPressed: newNote,
+                    onPressed: _voiceButtonTap,
                     icon: _voiceComposeGlyph(context, 21),
                   )),
                 if (phone && lib.hasActiveSyncConfig)
@@ -4850,7 +4900,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 (_workspaceVoice.phase == VoiceCapturePhase.recording ||
                  _workspaceVoice.phase == VoiceCapturePhase.locked);
             return IgnorePointer(
-              ignoring: !recording,
+              // Desktop compose lives inside the list header; don't block its
+              // locked stop button. Phone FAB is above the visual barrier.
+              ignoring: !recording || !phone,
               child: AnimatedOpacity(
                 key: const ValueKey('voice-recording-scrim'),
                 opacity: recording ? 1 : 0,
@@ -4866,7 +4918,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: _voiceComposeGesture('mobile', FloatingActionButton(
               key: const ValueKey('focus-compose-mobile'), heroTag: null,
               tooltip: _workspaceVoiceBackend.supported ? null : lib.t('New note', 'Новая заметка'),
-              onPressed: newNote, elevation: 3,
+              onPressed: _voiceButtonTap, elevation: 3,
               foregroundColor: cs.onPrimary, backgroundColor: cs.primary,
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brLg),
               child: _voiceComposeGlyph(context, 25),
@@ -6745,6 +6797,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _voiceFolder = null;
     _voiceWidgetOpen = _voiceWidgetAllowed = false;
+    _workspaceVoice.removeListener(_voicePhaseChanged);
     _workspaceVoice.dispose();
     _collaboration.dispose();
     _foldersScroll.dispose();

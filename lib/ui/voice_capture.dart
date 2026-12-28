@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 
 import '../models.dart';
 import 'voice_note.dart';
@@ -28,7 +29,7 @@ class VoiceCaptureController extends ChangeNotifier {
   VoiceCapturePhase get phase => _phase;
   int _durationMs = 0;
   int get durationMs => _durationMs;
-  static const int maxLevels = 8;
+  static const int maxLevels = 14;
   final List<double> _levels = [];
   List<double> get levels => List.unmodifiable(_levels);
   bool get hasSignalLevel => _levels.isNotEmpty;
@@ -42,6 +43,7 @@ class VoiceCaptureController extends ChangeNotifier {
     _levels.add(amplitude.clamp(0, 1).toDouble());
     if (_levels.length > maxLevels) _levels.removeAt(0);
   }
+
   bool _locked = false;
   bool get isLocked => _locked;
   bool get active => _session != null;
@@ -272,8 +274,8 @@ class VoiceCaptureController extends ChangeNotifier {
   }
 }
 
-/// Inline feedback without opening a new route (the hold pointer stays owned
-/// by the caller). No filename, no audio is persisted by this surface.
+/// Transparent inline feedback. The original FAB owns the pointer and all
+/// visible recording controls; this surface only shows measured sound levels.
 class VoiceCapturePanel extends StatelessWidget {
   const VoiceCapturePanel({
     super.key,
@@ -288,137 +290,68 @@ class VoiceCapturePanel extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onStop;
 
-  String _message(String? error) => switch (error) {
-    'permission' => translate(
-      'Microphone access was not granted.',
-      'Доступ к микрофону не предоставлен.',
-    ),
-    'start' => translate(
-      'Could not start recording.',
-      'Не удалось начать запись.',
-    ),
-    'interrupted' => translate(
-      'The recording was interrupted.',
-      'Запись прервана.',
-    ),
-    'empty' => translate('No recording was saved.', 'Запись не сохранена.'),
-    'save' => translate(
-      'Could not save this recording.',
-      'Не удалось сохранить запись.',
-    ),
-    _ => '',
-  };
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
       final phase = controller.phase;
       if (phase == VoiceCapturePhase.idle) return const SizedBox.shrink();
-      final cs = Theme.of(context).colorScheme;
-      final accent = FolioTheme.accentStrokeColor(Theme.of(context), cs.surfaceContainerHigh);
+      final theme = Theme.of(context);
+      final dimmedSurface = Color.alphaBlend(
+        Colors.black.withValues(alpha: .28),
+        theme.colorScheme.surface,
+      );
+      final accent = FolioTheme.accentStrokeColor(theme, dimmedSurface);
       final recording =
           phase == VoiceCapturePhase.recording ||
           phase == VoiceCapturePhase.locked;
-      final showStop =
+      final canStop =
           phase == VoiceCapturePhase.locked || phase == VoiceCapturePhase.ready;
-      final label = phase == VoiceCapturePhase.starting
-          ? translate('Waiting for microphone…', 'Ожидание микрофона…')
-          : phase == VoiceCapturePhase.saving
-          ? translate('Saving…', 'Сохранение…')
-          : phase == VoiceCapturePhase.error
-          ? _message(controller.error)
-          : voiceTime(controller.durationMs);
-      return Material(
-        key: const ValueKey('voice-capture-panel'),
-        color: cs.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Semantics(
-                label: recording ? translate('Microphone active', 'Микрофон включён') : null,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 150),
-                  child: Icon(
-                    recording ? Icons.mic : Icons.mic_none,
-                    key: ValueKey(recording),
-                    color: recording ? accent : cs.onSurfaceVariant,
-                    size: 20,
-                  ),
-                ),
-              ),
-              if (recording && controller.hasSignalLevel) ...[
-                const SizedBox(width: 3),
-                VoiceSignalWave(levels: controller.levels, color: accent),
-              ],
-              const SizedBox(width: 6),
-              Flexible(
-                child: Semantics(
-                  label: recording || phase == VoiceCapturePhase.ready
-                      ? translate('Recording time', 'Время записи') : null,
-                  child: recording || phase == VoiceCapturePhase.ready
-                      ? FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(label, key: const ValueKey('voice-hold-time'),
-                            style: Theme.of(context).textTheme.labelLarge),
-                        )
-                      : Text(label, key: const ValueKey('voice-hold-time'),
-                          maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelLarge),
-                ),
-              ),
-              if (controller.isLocked &&
-                  (recording || phase == VoiceCapturePhase.starting))
-                Icon(Icons.lock_rounded, size: 15, color: cs.onSurfaceVariant)
-              else if (recording || phase == VoiceCapturePhase.starting)
-                Tooltip(
-                  message: translate(
-                    'Slide up to lock',
-                    'Смахните вверх, чтобы закрепить',
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.keyboard_arrow_up,
-                        size: 19,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      Icon(
-                        Icons.lock_open_rounded,
-                        size: 15,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-              IconButton(
-                key: const ValueKey('voice-hold-cancel'),
-                tooltip: translate('Cancel', 'Отмена'),
-                onPressed: onCancel,
-                icon: const Icon(Icons.close),
-                iconSize: 20,
-              ),
-              if (showStop)
-                IconButton.filled(
-                  key: const ValueKey('voice-hold-stop'),
-                  tooltip: translate('Stop and save', 'Стоп и сохранить'),
-                  onPressed: onStop,
-                  icon: const Icon(Icons.stop),
-                  iconSize: 20,
-                ),
-            ],
-          ),
+      final label = switch (phase) {
+        VoiceCapturePhase.starting => translate(
+          'Waiting for microphone',
+          'Ожидание микрофона',
+        ),
+        VoiceCapturePhase.recording || VoiceCapturePhase.locked =>
+          '${translate('Microphone active', 'Микрофон включён')}, ${voiceTime(controller.durationMs)}',
+        VoiceCapturePhase.ready =>
+          '${translate('Recording ready', 'Запись готова')}, ${voiceTime(controller.durationMs)}',
+        VoiceCapturePhase.saving => translate(
+          'Saving recording',
+          'Сохранение записи',
+        ),
+        VoiceCapturePhase.error => translate(
+          'Recording unavailable',
+          'Запись недоступна',
+        ),
+        VoiceCapturePhase.idle => '',
+      };
+      return Semantics(
+        container: true,
+        label: label,
+        customSemanticsActions: {
+          CustomSemanticsAction(label: translate('Cancel', 'Отмена')): onCancel,
+          if (canStop)
+            CustomSemanticsAction(
+              label: translate('Stop and save', 'Стоп и сохранить'),
+            ): onStop,
+        },
+        child: SizedBox(
+          key: const ValueKey('voice-capture-panel'),
+          width: 220,
+          height: 56,
+          child: recording && controller.hasSignalLevel
+              ? VoiceSignalWave(levels: controller.levels, color: accent)
+              : const SizedBox.shrink(),
         ),
       );
     },
   );
 }
 
-/// Recent measured peak levels only; absent backends show no fabricated wave.
+/// One centred row of equally spaced dots. Each real measured peak smoothly
+/// extends its dot into a symmetrical capsule; unfilled history and silence
+/// remain circular, never a moving invented waveform or a connected line.
 class VoiceSignalWave extends StatelessWidget {
   const VoiceSignalWave({super.key, required this.levels, required this.color});
   final List<double> levels;
@@ -426,29 +359,56 @@ class VoiceSignalWave extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
-    child: SizedBox(
-      key: const ValueKey('voice-signal-wave'),
-      width: 3.0 * VoiceCaptureController.maxLevels,
-      height: 20,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          for (int i = 0; i < levels.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: .5),
-              child: AnimatedContainer(
-                key: ValueKey('voice-level-$i'),
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                width: 2,
-                height: 3 + 15 * levels[i],
-                decoration: BoxDecoration(color: color,
-                    borderRadius: BorderRadius.circular(1)),
-              ),
-            ),
-        ],
-      ),
+    child: LayoutBuilder(
+      builder: (context, box) {
+        if (levels.isEmpty) return const SizedBox.shrink();
+        final width = box.maxWidth.isFinite ? box.maxWidth : 220.0;
+        const count = VoiceCaptureController.maxLevels;
+        final slot = (width / count).clamp(0.0, 12.0).toDouble();
+        if (slot <= 0) return const SizedBox.shrink();
+        final dot = (slot / 3).clamp(0.0, 4.0).toDouble();
+        final height = (dot * 11).clamp(dot, 44.0).toDouble();
+        final recent = levels.length > count
+            ? levels.sublist(levels.length - count)
+            : levels;
+        final padding = count - recent.length;
+        return SizedBox(
+          key: const ValueKey('voice-signal-wave'),
+          width: width,
+          height: 56,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              for (int i = 0; i < count; i++)
+                SizedBox(
+                  width: slot,
+                  child: Center(
+                    child: AnimatedContainer(
+                      key: ValueKey('voice-level-$i'),
+                      duration: const Duration(milliseconds: 190),
+                      curve: Curves.easeOutCubic,
+                      width: dot,
+                      height:
+                          dot +
+                          (height - dot) *
+                              (i < padding
+                                  ? 0
+                                  : ((recent[i - padding] - .015) / .985).clamp(
+                                      0.0,
+                                      1.0,
+                                    )),
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(dot / 2),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     ),
   );
 }

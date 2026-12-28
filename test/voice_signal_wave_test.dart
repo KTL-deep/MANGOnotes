@@ -25,28 +25,28 @@ void main() {
     expect(controller.levels, [0.0]);
     expect(controller.hasSignalLevel, true);
     backend.level = .75;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.levels, [0.0, .75]);
     backend.level = 2;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.levels.last, 1.0);
-    for (var i = 0; i < 10; i++) {
-      backend.level = i / 10;
-      await tester.pump(const Duration(milliseconds: 260));
+    for (var i = 0; i < 20; i++) {
+      backend.level = (i % 10) / 10;
+      await tester.pump(const Duration(milliseconds: 250));
     }
     expect(controller.levels.length, VoiceCaptureController.maxLevels);
     expect(controller.levels.last, .9);
     backend.level = null;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.hasSignalLevel, false);
     backend.level = double.nan;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.levels, isEmpty);
     backend.level = .2;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.levels, [.2]);
     allowed = false;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.levels, isEmpty);
     expect(controller.phase, VoiceCapturePhase.idle);
     allowed = true;
@@ -57,7 +57,7 @@ void main() {
     expect(await controller.start(), true);
     backend.recording = false;
     backend.ready = true;
-    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pump(const Duration(milliseconds: 250));
     expect(controller.phase, VoiceCapturePhase.ready);
     expect(controller.levels, isEmpty);
     await controller.cancel();
@@ -65,7 +65,7 @@ void main() {
 
   for (final (dark, scale) in [(false, 1.0), (true, 2.0)]) {
     testWidgets(
-      '224dp compact real wave follows custom primary dark=$dark scale=$scale',
+      '224dp transparent real wave follows custom primary dark=$dark scale=$scale',
       (tester) async {
         final backend = LevelVoice()..level = 0;
         final controller = VoiceCaptureController(
@@ -106,24 +106,57 @@ void main() {
         expect(await controller.start(), true);
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('voice-signal-wave')), findsOneWidget);
+        final count = VoiceCaptureController.maxLevels;
+        expect(count, 14);
         final silence = tester.widget<AnimatedContainer>(
           find.byKey(const ValueKey('voice-level-0')),
         );
-        expect(silence.constraints?.maxHeight, 3.0);
+        final dot = silence.constraints!.maxWidth;
+        expect(dot, 4.0);
+        for (var i = 0; i < count; i++) {
+          final finder = find.byKey(ValueKey('voice-level-$i'));
+          final rect = tester.getRect(finder);
+          expect(rect.width, dot);
+          expect(rect.height, dot);
+          if (i > 0) {
+            final previous = tester.getRect(
+              find.byKey(ValueKey('voice-level-${i - 1}')),
+            );
+            expect(rect.center.dx - previous.center.dx, 12.0);
+            expect(rect.center.dy, previous.center.dy);
+            expect(rect.left, greaterThan(previous.right));
+          }
+        }
         expect(
           (silence.decoration as BoxDecoration).color,
           FolioTheme.accentStrokeColor(
             theme,
-            theme.colorScheme.surfaceContainerHigh,
+            Color.alphaBlend(
+              Colors.black.withValues(alpha: .28),
+              theme.colorScheme.surface,
+            ),
           ),
         );
         backend.level = .8;
         await tester.pump(const Duration(milliseconds: 260));
         await tester.pumpAndSettle();
         final peak = tester.widget<AnimatedContainer>(
-          find.byKey(const ValueKey('voice-level-1')),
+          find.byKey(ValueKey('voice-level-${count - 1}')),
         );
-        expect(peak.constraints?.maxHeight, 15.0);
+        expect(peak.constraints?.maxWidth, dot);
+        expect(
+          peak.constraints?.maxHeight,
+          closeTo(dot + (44 - dot) * (.8 - .015) / .985, .01),
+        );
+        final peakRect = tester.getRect(
+          find.byKey(ValueKey('voice-level-${count - 1}')),
+        );
+        final quietRect = tester.getRect(
+          find.byKey(const ValueKey('voice-level-0')),
+        );
+        expect(peakRect.center.dy, quietRect.center.dy);
+        expect(peakRect.height, greaterThan(quietRect.height));
+        expect(peakRect.height, lessThanOrEqualTo(44));
         controller.lock();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -137,19 +170,65 @@ void main() {
           tester
               .getSize(find.byKey(const ValueKey('voice-capture-panel')))
               .height,
-          lessThanOrEqualTo(54),
+          lessThanOrEqualTo(56),
         );
         backend.level = null;
         await tester.pump(const Duration(milliseconds: 260));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('voice-signal-wave')), findsNothing);
-        expect(find.byKey(const ValueKey('voice-hold-time')), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-hold-time')), findsNothing);
         await controller.cancel();
         await tester.pumpAndSettle();
       },
     );
   }
 
+  testWidgets('dots animate symmetrically and fit narrow widths', (
+    tester,
+  ) async {
+    Future<void> show(double width, List<double> samples) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: width,
+              child: VoiceSignalWave(levels: samples, color: Colors.amber),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final last = find.byKey(const ValueKey('voice-level-13'));
+    final first = find.byKey(const ValueKey('voice-level-0'));
+    for (final width in [72.0, 120.0, 220.0]) {
+      await show(width, [0]);
+      await tester.pumpAndSettle();
+      final idle = tester.getRect(last);
+      expect(idle.height, idle.width);
+      expect(
+        tester.getRect(first).left,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byKey(const ValueKey('voice-signal-wave'))).left,
+        ),
+      );
+      await show(width, [1]);
+      await tester.pump(const Duration(milliseconds: 75));
+      final mid = tester.getRect(last);
+      expect(mid.height, greaterThan(idle.height));
+      await tester.pumpAndSettle();
+      final peak = tester.getRect(last);
+      expect(peak.height, greaterThan(mid.height));
+      expect(peak.height, lessThanOrEqualTo(44));
+      expect(peak.center.dy, closeTo(idle.center.dy, .001));
+      expect(peak.width, idle.width);
+      expect(tester.getRect(first).height, idle.width);
+      await show(width, [0]);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(last), idle);
+      expect(tester.takeException(), isNull);
+    }
+  });
   testWidgets(
     'live waveform follows six presets, Natural Tones seeds and custom HEX in both modes',
     (tester) async {
@@ -202,13 +281,19 @@ void main() {
           );
           final expected = FolioTheme.accentStrokeColor(
             theme,
-            theme.colorScheme.surfaceContainerHigh,
+            Color.alphaBlend(
+              Colors.black.withValues(alpha: .28),
+              theme.colorScheme.surface,
+            ),
           );
           expect(wave.color, expected, reason: '$accent dark=$dark');
           expect(
             FolioTheme.contrastRatio(
               wave.color,
-              theme.colorScheme.surfaceContainerHigh,
+              Color.alphaBlend(
+                Colors.black.withValues(alpha: .28),
+                theme.colorScheme.surface,
+              ),
             ),
             greaterThanOrEqualTo(3),
           );
