@@ -11,7 +11,7 @@ class ListUtils {
     final hit = _pastedPrefix.firstMatch(line);
     if (hit == null) return null;
     final kind = switch ((hit[2], hit[3], hit[4])) {
-      (final String _, _, _) || (_, '-' || '☐' || '☑', _) => 'check',
+      (final String _, _, _) || (_, '☐' || '☑', _) => 'check',
       (_, '—' || '–', _) => 'dash',
       (_, _, final String _) => 'number',
       _ => 'bullet',
@@ -59,23 +59,16 @@ class ListUtils {
     return target;
   }
 
-  /// Detects automatic list/checklist prefix triggers typed at line start:
-  /// - `1. ` (or `<digits>. `) -> numbered list (`kind: 'number'`)
-  /// - `- ` -> interactive checklist (`kind: 'check'`)
-  /// - `* ` -> bulleted list (`kind: 'bullet'`)
+  /// Visual Markdown: consume only a completed marker, never the user's text.
   static ({String kind, int prefixLength})? detectAutoListPrefix(String line) {
-    if (line.startsWith('- ')) {
-      return (kind: 'check', prefixLength: 2);
-    }
-    if (line.startsWith('* ')) {
-      return (kind: 'bullet', prefixLength: 2);
-    }
-    final numMatch = RegExp(r'^(\d+)\.\s').firstMatch(line);
-    if (numMatch != null) {
-      return (kind: 'number', prefixLength: numMatch.end);
-    }
-    return null;
+    final hit = RegExp(r'^([-*+] \[([ xX])\] |[-*+] |[0-9]{1,9}[.)] )').firstMatch(line);
+    if (hit == null) return null;
+    final task = hit[2];
+    return (kind: task != null ? (task == ' ' ? 'check' : 'checked')
+        : RegExp(r'^[0-9]').hasMatch(line) ? 'number' : 'bullet',
+        prefixLength: hit.end);
   }
+
 }
 
 class ChecklistUtils {
@@ -91,64 +84,67 @@ class ChecklistUtils {
     return changed;
   }
 
-  /// Automatically moves completed checklist items (along with their nested
-  /// subtasks) to the bottom of their contiguous checklist run, and moves
-  /// unchecked items back above completed items.
+  static int _depth(Map<String, dynamic> block) =>
+      (block['indent'] as num?)?.toInt() ?? 0;
+
+  /// Render-only completion. A deeper block belongs to the nearest preceding
+  /// shallower block, until a sibling or ancestor level is reached.
+  /// Neither a child's own done flag nor persisted marks are modified.
+  static Set<String> completedTextIds(List<Map<String, dynamic>> blocks) {
+    final active = <int>[];
+    final result = <String>{};
+    for (final block in blocks) {
+      final depth = _depth(block);
+      while (active.isNotEmpty && active.last >= depth) {
+        active.removeLast();
+      }
+      final own = block['type'] == 'check' && block['done'] == true;
+      if ((own || active.isNotEmpty) &&
+          (block['type'] == 'check' || block['type'] == 'text')) {
+        result.add(block['id'] as String);
+      }
+      if (own) active.add(depth);
+    }
+    return result;
+  }
+
+  /// Stable partition of adjacent *sibling* checklists at the toggled depth.
+  /// Move a task's entire subtree, including nested prose and mixed lists,
+  /// never an isolated checkbox. Non-task sibling/ancestor blocks delimit runs.
   static bool sortContiguousRun(
     List<Map<String, dynamic>> blocks,
     int toggledIndex,
   ) {
-    if (toggledIndex < 0 || toggledIndex >= blocks.length) return false;
-    if (blocks[toggledIndex]['type'] != 'check') return false;
-
+    if (toggledIndex < 0 || toggledIndex >= blocks.length ||
+        blocks[toggledIndex]['type'] != 'check') return false;
+    final level = _depth(blocks[toggledIndex]);
+    bool sibling(int i) => i >= 0 && i < blocks.length &&
+        _depth(blocks[i]) == level && blocks[i]['type'] == 'check';
     int start = toggledIndex;
-    while (start > 0 && blocks[start - 1]['type'] == 'check') {
-      start--;
-    }
-    int end = toggledIndex + 1;
-    while (end < blocks.length && blocks[end]['type'] == 'check') {
-      end++;
-    }
-    if (end - start <= 1) return false;
-
-    final run = blocks.sublist(start, end);
-    // Group each top-level (or minimum-indent) checklist item with its deeper nested children.
-    final minIndent = run
-        .map((b) => b['indent'] as int? ?? 0)
-        .reduce((a, b) => a < b ? a : b);
-    final groups = <List<Map<String, dynamic>>>[];
-    for (final item in run) {
-      final ind = item['indent'] as int? ?? 0;
-      if (groups.isEmpty || ind <= minIndent) {
-        groups.add([item]);
-      } else {
-        groups.last.add(item);
+    while (start > 0) {
+      int prev = start - 1;
+      while (prev >= 0 && _depth(blocks[prev]) > level) {
+        prev--;
       }
+      if (!sibling(prev)) break;
+      start = prev;
     }
 
-    final unchecked = <List<Map<String, dynamic>>>[];
-    final checked = <List<Map<String, dynamic>>>[];
-    for (final g in groups) {
-      if (g.first['done'] == true) {
-        checked.add(g);
-      } else {
-        unchecked.add(g);
+    int end = start;
+    final pending = <Map<String,dynamic>>[];
+    final done = <Map<String,dynamic>>[];
+    while (sibling(end)) {
+      final root = end++;
+      while (end < blocks.length && _depth(blocks[end]) > level) {
+        end++;
       }
+      (blocks[root]['done'] == true ? done : pending)
+          .addAll(blocks.getRange(root,end));
     }
-
-    final sorted = <Map<String, dynamic>>[
-      for (final g in unchecked) ...g,
-      for (final g in checked) ...g,
-    ];
-    bool changed = false;
-    for (int i = 0; i < sorted.length; i++) {
-      if (!identical(sorted[i], run[i])) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) return false;
-    blocks.replaceRange(start, end, sorted);
+    final sorted = [...pending,...done];
+    if (sorted.asMap().entries.every((entry) =>
+        identical(entry.value,blocks[start+entry.key]))) return false;
+    blocks.replaceRange(start,end,sorted);
     return true;
   }
 }

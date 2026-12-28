@@ -2757,7 +2757,7 @@ void main(List<String> args) async {
     final chkAutoBlk = <String, dynamic>{
       'id': uid(),
       'type': 'text',
-      'text': 'Intro\n- ',
+      'text': 'Intro\n- [ ] ',
       'marks': <dynamic>[],
     };
     n.blocks.add(chkAutoBlk);
@@ -2765,8 +2765,8 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 100));
     final chkAutoCtrl = s5Editor.controller(chkAutoBlk);
     chkAutoCtrl.value = const TextEditingValue(
-      text: 'Intro\n- ',
-      selection: TextSelection.collapsed(offset: 8),
+      text: 'Intro\n- [ ] ',
+      selection: TextSelection.collapsed(offset: 12),
     );
     final chkTriggered = s5Editor.handleAutoListShortcut(
       chkAutoBlk,
@@ -2780,7 +2780,7 @@ void main(List<String> args) async {
           spawnedCheck['type'] == 'check' &&
           spawnedCheck['done'] == false &&
           spawnedCheck['text'] == '',
-      'Typing "- " on a new line automatically activates an interactive checklist',
+      'Typing "- [ ] "  on a new line automatically activates an interactive checklist',
     );
     n.blocks.remove(spawnedCheck);
     n.blocks.remove(chkAutoBlk);
