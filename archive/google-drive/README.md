@@ -1,11 +1,10 @@
-# Google Drive / OAuth: paused in development builds
+# Google Drive / OAuth: archived since v1.12.0
 
 The last published implementation is recoverable at Git commit
 `26023ce0bd295f33d9a5fa0195714af41207b6b6` (release v1.11.0).
 The old [protocol](../../docs/GOOGLE_DRIVE_SYNC.md) and Android GMS bridge in
 this directory are reference material, not active configuration. Production app
-code has no backing Drive auth or transport factory. Neither Android edition
-depends on Play Services Auth. The Windows build does not use or request OAuth
+code has no backing Drive auth or transport factory. The single Android release build does not depend on Play Services Auth. The Windows build does not use or request OAuth
 configuration. Historical protocol tests inject synthetic clients only.
 
 **Upgrade:** existing Nextcloud profiles keep their destination and switches.
@@ -26,5 +25,5 @@ or touch remote notes as part of this source-only archive.
 **Release gates:** test fresh, WebDAV-active and Drive-active upgrades and a
 rollback; exercise startup/edit/manual sync, the local/Nextcloud choices, and
 existing credentials. Inspect the final APK class tables and merged manifests in
-both editions for zero GMS, plus run the speech engine and Windows regression
-checks. Existing stable binaries and both Android edition names are unchanged.
+the single Android release APK for zero GMS, plus run the speech engine and Windows regression
+checks. The two historical Android asset names are byte-identical aliases of the same TinyASR-enabled Mango APK; application ID and release certificate remain compatible with both official v1.11.0 editions.

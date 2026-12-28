@@ -5,20 +5,23 @@
 
   [![Windows](https://img.shields.io/badge/Windows-x64-64748b?style=flat-square)](#скачать)
   [![Android](https://img.shields.io/badge/Android-9%2B-64748b?style=flat-square)](#скачать)
-  [![Stable release](https://img.shields.io/badge/stable-1.11.0-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.11.0)
+  [![Stable release](https://img.shields.io/badge/stable-1.12.0-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.0)
 
   **[Скачать](#скачать) · [Что умеет Mango](#возможности) · [English](#english)**
 </div>
 
-## Тестовая ветка: синхронизация через Google приостановлена
+## Что нового в 1.12.0
 
-Информация ниже описывает опубликованную 1.11.0. В сборках **из этой ветки** Google-входа и обмена с Google Диском нет на обеих платформах. Заметки остаются на устройстве; синхронизация через Nextcloud работает по-прежнему. [Переход и сохранность данных](archive/google-drive/README.md).
+- Редактор распознаёт привычные сокращения Markdown при наборе: списки, чек-листы, три уровня заголовков, цитаты, жирный, курсив, зачёркивание, цветовое выделение и код. После завершения сокращения остаётся только визуальное форматирование. Обычные кнопки оформления тоже работают без служебных символов.
+- При выполнении задачи зачёркивается текст её вложенных пунктов, в том числе нумерованных списков. Сами вложенные галочки сохраняют собственный статус.
+- В Android теперь одна версия Mango: с Nextcloud и офлайн-расшифровкой речи, как на Windows.
+- Синхронизация через Google Диск приостановлена; локальные заметки и облачные файлы не удаляются. [Подробнее о переходе](archive/google-drive/README.md).
 
 ## Возможности
 
 - **Быстрые заметки.** Папки, умные папки, цветные теги, поиск, закрепление и обратные ссылки.
 - **Удобный редактор.** Форматирование текста, списки и задачи, таблицы, рисунки, картинки, файлы и ссылки.
-- **Голосовые заметки.** Записывайте и воспроизводите аудио прямо внутри заметки; в Windows и Mango Voice текст можно расшифровать офлайн.
+- **Голосовые заметки.** Записывайте и воспроизводите аудио прямо внутри заметки; на Windows и Android запись можно расшифровать офлайн.
 - **Быстрый доступ.** Виджеты на Android, плавающее окно Quick Note и многооконность в Windows.
 - **Настройка под себя.** Светлая и тёмная темы, свой акцентный цвет, компактный интерфейс.
 - **Ваши данные.** Локальное хранение, защищённые заметки, резервные копии, экспорт в PDF, HTML, Markdown и TXT. Облако необязательно.
@@ -28,33 +31,24 @@
 
 ## Скачать
 
-Актуальная версия — **[1.11.0](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.11.0)**.
+Актуальная версия — **[1.12.0](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.0)**.
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Windows-x64-portable.zip) |
-| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Android-arm64-v8a.apk) |
-| Android 9+ (ARM64) · Mango Voice | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/Mango-Voice-Android-arm64-v8a.apk) |
+| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Windows-x64-portable.zip) |
+| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Android-arm64-v8a.apk) |
 
-## Mango или Mango Voice?
+## Обновление Android и Windows
 
-| Возможность | Mango · Android | Mango Voice · Android | Windows |
-|---|:---:|:---:|:---:|
-| Заметки, редактор, запись и воспроизведение голоса | ✓ | ✓ | ✓ |
-| Nextcloud / WebDAV | ✓ | ✓ | ✓ |
-| Google Drive | ✓ | — | ✓ |
-| Офлайн-расшифровка речи TinyASR | — | ✓ | ✓ |
+Mango 1.12.0 устанавливается поверх совместимых официальных сборок 1.11.0. Перед обновлением сделайте резервную копию; не удаляйте приложение. Оба ранее использовавшихся имени Android APK сохранены как **два одинаковых файла одной сборки Mango**. Поэтому прежние ссылки обновления Mango и Mango Voice продолжают работать.
 
-На Android это два отдельных APK одного приложения. **Mango** для Google Drive и Nextcloud, **Mango Voice** для Nextcloud и офлайн-расшифровки. Одновременно устанавливается один вариант.
-
-Чтобы сменить вариант, установите другой APK поверх текущего; перед переходом сделайте резервную копию. Не удаляйте приложение: заметки, папки, вложения и сохранённые настройки остаются на устройстве. Если Google Drive выбран, Mango Voice приостановит обмен до вашего выбора Nextcloud или локального режима. Данные не переносятся между облаками автоматически.
+Вход через Google и обмен с Google Диском недоступны на обеих платформах. Если у вас уже настроен Nextcloud / WebDAV, он сохраняется. Если ранее был выбран Google Диск, приложение приостанавливает обмен; выберите локальную работу или Nextcloud явно. Данные не переносятся между облаками автоматически.
 
 Для первой расшифровки потребуется скачать около **35 МБ** модели. Далее интернет не нужен. Выберите русский, английский или украинский язык, проверьте текст и вставьте его в заметку.
 
-Обновление на Android через [Obtainium](https://obtainium.imranr.dev/): выберите один точный фильтр APK для своего варианта.
-
-- Mango: `^MANGOnotes-Android-arm64-v8a\.apk$`
-- Mango Voice: `^Mango-Voice-Android-arm64-v8a\.apk$`
+Обновление на Android через [Obtainium](https://obtainium.imranr.dev/): оставьте **один** точный фильтр APK; оба имени совместимы:
+- Рекомендуемый: `^MANGOnotes-Android-arm64-v8a\.apk$`
+- Прежний Mango Voice: `^Mango-Voice-Android-arm64-v8a\.apk$`
 
 ## Конфиденциальность
 
@@ -62,16 +56,18 @@ Mango не требует облачного аккаунта для локал�
 
 ## Сборка из исходников
 
-Разработчикам: [сборка, подпись и устройство проекта](docs/BUILD.md) · [подробный справочник возможностей](docs/PRODUCT_REFERENCE.md) · [архитектура](ARCHITECTURE.md) · [Nextcloud](WEBDAV_V2.md) · [Google Drive](docs/GOOGLE_DRIVE_SYNC.md) · [TinyASR и лицензии](docs/tinyasr.md) · [тестирование](TEST_PLAN.md) · [изменения версий](CHANGELOG.md).
+Разработчикам: [сборка, подпись и устройство проекта](docs/BUILD.md) · [подробный справочник возможностей](docs/PRODUCT_REFERENCE.md) · [архитектура](ARCHITECTURE.md) · [Nextcloud](WEBDAV_V2.md) · [архив Google Drive](archive/google-drive/README.md) · [TinyASR и лицензии](docs/tinyasr.md) · [тестирование](TEST_PLAN.md) · [изменения версий](CHANGELOG.md).
 
-Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/SHA256SUMS.txt).
+Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/SHA256SUMS.txt).
 
 ## English
 
 **MANGOnotes** is a compact, offline-first note-taking app for Windows and Android: rich-text editing, folders and tags, backlinks, search, checklists, tables, attachments, voice recordings, local backups and optional cloud sync.
 
-Download **v1.11.0**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/MANGOnotes-Android-arm64-v8a.apk) · [Mango Voice APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.11.0/Mango-Voice-Android-arm64-v8a.apk).
+Download **v1.12.0**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/MANGOnotes-Android-arm64-v8a.apk) · [legacy APK alias](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.0/Mango-Voice-Android-arm64-v8a.apk).
 
-Two Android editions: **Mango** (Nextcloud and Google Drive, no TinyASR) and **Mango Voice** (Nextcloud and offline TinyASR, no Google Drive). Switching editions preserves local notes and saved settings; automatic cloud migration is not performed. Windows retains both sync providers and supports speech transcription. A one-time model download of around 35 MB is needed; afterwards recognition is local. Transcribed text is editable before insertion.
+One Android edition: **Mango**, with Nextcloud/WebDAV and local TinyASR transcription, like Windows. Both historic APK filenames contain the same binary to preserve updater compatibility. Google Drive is paused on both platforms without deleting local or remote data; formerly active Drive profiles require an explicit choice of local mode or Nextcloud. Back up before updating over the installed version.
+
+Visual Markdown typing now converts supported list, checkbox, heading, quote and inline-style shortcuts into native formatting, without keeping completed markup visible. Completing a task also strikes text in its indented descendants without changing their own checkbox states. A one-time model download of around 35 MB is needed before local speech recognition.
 
 [Source build instructions](docs/BUILD.md) · [Licensing and TinyASR](docs/tinyasr.md) · [Privacy policy](https://ktl-deep.github.io/MANGOnotes/privacy.html)

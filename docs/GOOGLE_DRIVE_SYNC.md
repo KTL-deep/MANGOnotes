@@ -1,5 +1,7 @@
 # Google Drive synchronization (Drive v1)
 
+> **Archived since v1.12.0.** Historical reference for the v1.11.0 implementation, not instructions for configuring current builds. Google Drive login and sync are disabled on Android and Windows. Do not register credentials for this release. See [migration and data preservation](../archive/google-drive/README.md).
+
 Google Drive is an alternative to Nextcloud / WebDAV, not an automatic migration,
 bridge, backup import, or second simultaneous sync. The library stores one
 active provider. Existing installations retain their saved WebDAV settings.
