@@ -26,12 +26,24 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - uses: android-actions/setup-android@v3
+      - name: Locate preinstalled Android SDK manager
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          tool="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$tool"
+          "$tool" --sdk_root="$sdk" --version
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: Pinned Rust and Android NDK
         run: |
           rustup toolchain install 1.91.1 --profile minimal
           rustup target add --toolchain 1.91.1 x86_64-linux-android
-          sdkmanager --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'build-tools;35.0.0'
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          tool="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          packages=()
+          [[ -d "$sdk/ndk/28.2.13676358/toolchains/llvm" ]] || packages+=('ndk;28.2.13676358')
+          [[ -x "$sdk/build-tools/35.0.0/apksigner" && -x "$sdk/build-tools/35.0.0/aapt" ]] || packages+=('build-tools;35.0.0')
+          if (( ${#packages[@]} )); then "$tool" --sdk_root="$sdk" "${packages[@]}"; fi
       - run: python3 .github/scripts/fetch-tinyasr-qa.py "$RUNNER_TEMP/tinyasr-models"
       - name: Build previous stable source for old-to-new migration
         run: |
@@ -76,12 +88,24 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - uses: android-actions/setup-android@v3
+      - name: Locate preinstalled Android SDK manager
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          tool="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$tool"
+          "$tool" --sdk_root="$sdk" --version
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: Pinned Rust and Android NDK
         run: |
           rustup toolchain install 1.91.1 --profile minimal
           rustup target add --toolchain 1.91.1 aarch64-linux-android
-          sdkmanager --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'build-tools;35.0.0'
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
+          tool="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          packages=()
+          [[ -d "$sdk/ndk/28.2.13676358/toolchains/llvm" ]] || packages+=('ndk;28.2.13676358')
+          [[ -x "$sdk/build-tools/35.0.0/apksigner" && -x "$sdk/build-tools/35.0.0/aapt" ]] || packages+=('build-tools;35.0.0')
+          if (( ${#packages[@]} )); then "$tool" --sdk_root="$sdk" "${packages[@]}"; fi
       - name: Build and verify both ARM64 release-mode artifacts (debug-signed, not published)
         run: |
           mkdir -p "$RUNNER_TEMP/mango-editions"

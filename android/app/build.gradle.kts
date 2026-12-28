@@ -109,6 +109,9 @@ val speechNotices = tasks.register<Sync>("prepareMangoVoiceNotices") {
         "LICENSE" to "Mango-MIT.txt",
         "native/tinyasr/LICENSE" to "TinyASR-GPLv3.txt",
         "native/tinyasr/SILERO-LICENSE.txt" to "Silero-MIT.txt",
+        "native/tinyasr/notices/Rust-LICENSE-MIT" to "Rust-LICENSE-MIT",
+        "native/tinyasr/notices/Rust-LICENSE-APACHE" to "Rust-LICENSE-APACHE",
+        "native/tinyasr/notices/Rust-COPYRIGHT" to "Rust-COPYRIGHT",
         "native/tinyasr/ORIGIN.md" to "TinyASR-Origin.md",
         "docs/tinyasr.md" to "Corresponding-Source.md"
     )

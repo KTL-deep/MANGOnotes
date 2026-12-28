@@ -44,6 +44,34 @@ GPL-compatible grant; do not combine those AARs with the GPL native library.
 Exact hosted Dart package LICENSE files at the locked versions were reviewed:
 35 MIT, BSD or Apache-2.0 packages, including development/test dependencies.
 Flutter, Dart and .NET notices and Noto font OFL notices must accompany builds.
+The statically linked Rust standard library notices are pinned to 1.91.1:
+https://github.com/rust-lang/rust/tree/1.91.1. Exact MIT, Apache-2.0 and
+copyright notices are preserved under native/tinyasr/notices/.
+
+## Android source separation
+The ordinary APK is compiled from `lib/main.dart`, with the Android
+`standard` flavor. Its source-closure verification excludes all GPL recognition
+implementation. The speech APK is compiled from `lib/main_voice.dart`, with
+the Android `speech` flavor. It has no GMS SDK dependencies or GMS-defined
+DEX classes. Both use the same application ID, package data format and (for
+official production releases) signing certificate, which are checked before
+publication.
+
+Developer builds on Linux with Flutter 3.44.1, JDK 17, SDK and NDK
+28.2.13676358, and Rust 1.91.1:
+
+```bash
+flutter pub get
+flutter build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64 --dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true
+rustup toolchain install 1.91.1 --profile minimal
+rustup target add --toolchain 1.91.1 aarch64-linux-android
+bash .github/scripts/build-tinyasr-android.sh arm64-v8a
+flutter build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
+```
+
+On Windows use `build-android.ps1 -Edition Standard` or
+`build-android.ps1 -Edition Voice` with that pinned toolchain.
+
 
 ## Reproduce
 On Windows x64, install Flutter 3.44.1, .NET 10 SDK, MSVC toolchain and Rust

@@ -32,6 +32,7 @@ if(!(Test-Path (Join-Path $folder 'dart-sky_engine/LICENSE'))){
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $folder 'Mango-MIT.txt') -Force
 Copy-Item (Join-Path $root 'native/tinyasr/LICENSE') (Join-Path $folder 'TinyASR-GPLv3.txt') -Force
 Copy-Item (Join-Path $root 'native/tinyasr/SILERO-LICENSE.txt') (Join-Path $folder 'Silero-VAD-MIT.txt') -Force
+Copy-Item (Join-Path $root 'native/tinyasr/notices/Rust-*') $folder -Force
 Copy-Item (Join-Path $root 'native/tinyasr/ORIGIN.md') (Join-Path $folder 'TinyASR-Origin.md') -Force
 Copy-Item (Join-Path $root 'docs/tinyasr.md') (Join-Path $folder 'TinyASR-NOTICE.md') -Force
 Copy-Item (Join-Path $root 'pubspec.lock') (Join-Path $folder 'pubspec.lock') -Force

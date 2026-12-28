@@ -32,6 +32,9 @@ NOTICES = {
     'Mango-MIT.txt': 'LICENSE',
     'TinyASR-GPLv3.txt': 'native/tinyasr/LICENSE',
     'Silero-MIT.txt': 'native/tinyasr/SILERO-LICENSE.txt',
+    'Rust-LICENSE-MIT': 'native/tinyasr/notices/Rust-LICENSE-MIT',
+    'Rust-LICENSE-APACHE': 'native/tinyasr/notices/Rust-LICENSE-APACHE',
+    'Rust-COPYRIGHT': 'native/tinyasr/notices/Rust-COPYRIGHT',
     'TinyASR-Origin.md': 'native/tinyasr/ORIGIN.md',
     'Corresponding-Source.md': 'docs/tinyasr.md',
 }
