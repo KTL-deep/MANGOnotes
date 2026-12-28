@@ -7,6 +7,7 @@ import '../library.dart';
 import '../models.dart';
 import '../platform.dart';
 import 'icons.dart';
+import 'screen_capture_policy.dart';
 
 /// Dedicated secondary window showing a single note independently.
 class NoteWindowScreen extends StatefulWidget {
@@ -120,7 +121,10 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final n = note;
-    return CallbackShortcuts(
+    return ScreenCapturePolicy(
+      locked: n?.locked == true && !lib.unlocked.contains(n?.id),
+      protectOnBackground: n?.locked == true,
+      child: CallbackShortcuts(
       bindings: {
         const PhysicalShortcutActivator(
           LogicalKeyboardKey.keyW,
@@ -328,6 +332,7 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
             ),
           ),
         ),
+      ),
       ),
     );
   }

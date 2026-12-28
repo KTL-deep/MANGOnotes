@@ -1592,6 +1592,135 @@ class NoteEditorState extends State<NoteEditor> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  // Native keyboard clipboard suggestions can commit an entire paste
+  // through TextInputClient rather than invoking Flutter's Paste action.
+  // Never guess rich formatting from text without actual Markdown markers.
+  ({
+    String id,
+    TextEditingValue before,
+    TextEditingValue after,
+    List<Map<String, dynamic>> marks,
+    List<Map<String, dynamic>> fragment,
+    String documentBefore,
+    int restoreVersion,
+  })? _imeMarkdownInsertion;
+  ({String id, String text})? _imeLiteralInsertion;
+
+  bool _recognizeImeMarkdown(
+    Map<String, dynamic> block,
+    MarkController c,
+    TextEditingValue old,
+    TextEditingValue next,
+  ) {
+    _imeMarkdownInsertion = null;
+    _imeLiteralInsertion = null;
+    final platform = Theme.of(context).platform;
+    if ((platform != TargetPlatform.android && platform != TargetPlatform.windows) ||
+        !_canFind ||
+        _hasComposition(old) ||
+        _hasComposition(next) ||
+        !old.selection.isValid ||
+        !next.selection.isValid ||
+        !next.selection.isCollapsed ||
+        old.text == next.text) return false;
+    final start = old.selection.start;
+    final end = old.selection.end;
+    final insertedLength = next.text.length - old.text.length + end - start;
+    if (start < 0 || end > old.text.length || insertedLength < 4 ||
+        start + insertedLength > next.text.length ||
+        next.selection.extentOffset != start + insertedLength) return false;
+    final inserted = next.text.substring(start, start + insertedLength);
+    if (old.text.replaceRange(start, end, inserted) != next.text) return false;
+    // A bulk keyboard commit in literal code (including the end caret),
+    // a link or an existing quote stays literal; do not let the ordinary
+    // visual-typing formatter consume markers from that pasted text.
+    if (c.pendingStyles.contains('mono') || block['quote'] == true ||
+        c.marks.any((m) =>
+            (m['s'] == 'mono' || LinkUtils.isLinkStyle(m['s'] as String)) &&
+            (start == end
+                ? (m['a'] as int) <= start && (m['b'] as int) >= start
+                : (m['a'] as int) < end && (m['b'] as int) > start))) {
+      _imeLinkInsertion = null;
+      _imeLiteralInsertion = (id: block['id'] as String, text: next.text);
+      return true;
+    }
+    final fragment = MarkdownImporter.parseClipboard(inserted);
+    if (fragment == null ||
+        !fragment.any((b) => b['type'] != 'text' ||
+            ((b['text'] as String?)?.isNotEmpty ?? false))) return false;
+    _imeLinkInsertion = null;
+    _imeMarkdownInsertion = (
+      id: block['id'] as String,
+      before: old,
+      after: next,
+      marks: c.marks.map((m) => Map<String, dynamic>.from(m)).toList(),
+      fragment: fragment,
+      documentBefore: document(),
+      restoreVersion: _restoreVersion,
+    );
+    return true;
+  }
+
+  void _completeImeMarkdown(
+    Map<String, dynamic> block,
+    MarkController current,
+  ) {
+    final pending = _imeMarkdownInsertion;
+    if (pending == null || pending.id != block['id'] ||
+        pending.after != current.value) return;
+    final committedDocument = document();
+    final targetNote = note;
+    scheduleMicrotask(() {
+      if (!mounted || !identical(note, targetNote) ||
+          _imeMarkdownInsertion != pending ||
+          !_canFind || pending.restoreVersion != _restoreVersion ||
+          !note.blocks.contains(block) || current.value != pending.after ||
+          document() != committedDocument) {
+        // The raw commit is already saved. If another input superseded the
+        // paste, leave the original text untouched rather than dropping it.
+        if (_imeMarkdownInsertion == pending) _imeMarkdownInsertion = null;
+        return;
+      }
+      _imeMarkdownInsertion = null;
+      // The controller listener recorded the exact raw commit. Replace that
+      // history entry with the formatted result, so one undo restores the
+      // original selection's contents rather than displaying Markdown source.
+      if (_history.length < 2 || _history.last != committedDocument ||
+          _history[_history.length - 2] != pending.documentBefore) return;
+      _history.removeLast();
+      final fragment = pending.fragment;
+      final single = fragment.length == 1 ? fragment.single : null;
+      final inline = single != null && single['type'] == 'text' &&
+          single['list'] == null && single['quote'] != true &&
+          !(single['marks'] as List).any((m) =>
+              m['s'] == 'title' || m['s'] == 'heading' ||
+              m['s'] == 'subheading') &&
+          !(single['text'] as String).contains('\n');
+      if (inline) {
+        final staged = MarkController(pending.before.text, pending.marks)
+          ..selection = pending.before.selection
+          ..insertTextWithMode(single['text'] as String,
+              insertedMarks: single['marks'] as List<Map<String, dynamic>>);
+        _atomicEditDepth++;
+        try {
+          block['text'] = staged.text;
+          block['marks'] = staged.marks;
+          current.marks = staged.marks;
+          current.previous = staged.text;
+          current.value = staged.value;
+        } finally {
+          _atomicEditDepth--;
+          staged.dispose();
+        }
+        recordChange();
+      } else if (!_pasteMarkdownBlocks(block, current, fragment,
+          originalValue: pending.before, originalMarks: pending.marks)) {
+        // The original commit stays available if conversion is no longer safe.
+        _history.add(committedDocument);
+      }
+    });
+  }
+
   // Android IMEs can paste by committing a complete URL in a single text
   // update rather than invoking Flutter's Paste action. Only a whole explicit
   // committed URL insertion qualifies; incremental typing/composition does not.
@@ -1643,6 +1772,9 @@ class NoteEditorState extends State<NoteEditor> {
           _updateInlineCompletions(c);
           _scheduleSpellCheck(block, c);
           recordChange();
+          if (_imeMarkdownInsertion?.id == id) {
+            _completeImeMarkdown(block, c);
+          }
           if(imeUrl) {
             // Complete the same committed insertion, not a second undo step.
             unawaited(_completePastedLinkTitle(block,c,ime.url,ime.start,
@@ -4431,18 +4563,46 @@ class NoteEditorState extends State<NoteEditor> {
       if (stored != null) {
         marks = stored;
       } else {
-        final parsed = (clip.html?.isNotEmpty ?? false)
-            ? RichClipboard.parseHtml(clip.html!)
-            : null;
         final normalizedPlain = text.replaceAll(RegExp(r'\r\n?'), '\n');
-        // If HTML has already rendered the markup, retain that rich paste.
-        // If it just wraps the literal source (e.g. copied code), parse it.
-        final fragment = parsed == null ||
-                parsed.text.isEmpty ||
-                parsed.text.trim() == normalizedPlain.trim()
-            ? MarkdownImporter.parseClipboard(text)
+        final html = clip.html;
+        // Rich clipboard HTML is inert, bounded formatting metadata. Strip
+        // embedded/non-content elements and preserve readable block boundaries
+        // for the rare clipboard which carries HTML without a plain flavour.
+        final parsed = html != null && html.isNotEmpty &&
+                html.length <= 2 * 1024 * 1024
+            ? RichClipboard.parseHtml(
+                html
+                    .replaceAll(RegExp(
+                      r'<(script|style|iframe|object|svg|template|head|noscript)\b[^>]*>[\s\S]*?</\1\s*>',
+                      caseSensitive: false,
+                    ), '')
+                    .replaceAllMapped(RegExp(
+                      r'</(?:li|h[1-6]|blockquote|pre|tr)\s*>',
+                      caseSensitive: false,
+                    ), (m) => '${m.group(0)}<br>'),
+              )
             : null;
+        // The actual plain clipboard may contain genuine Markdown which is
+        // lost by a platform's flattened HTML representation. Prefer it.
+        final fragment = MarkdownImporter.parseClipboard(text);
         final single = fragment?.length == 1 ? fragment!.single : null;
+        if (single != null && single['type'] != 'divider' &&
+            single['type'] != 'table' && parsed != null &&
+            single['text'] == parsed.text) {
+          // A rendered HTML copy (e.g. <li><b>Text</b></li>) may expose
+          // additional inline marks over exactly the native fragment's text.
+          final combined = (single['marks'] as List<Map<String, dynamic>>);
+          for (final m in parsed.marks) {
+            if ((m['a'] as int) >= 0 &&
+                (m['b'] as int) <= parsed.text.length &&
+                (m['b'] as int) > (m['a'] as int) &&
+                !combined.any((old) =>
+                    old['a'] == m['a'] && old['b'] == m['b'] &&
+                    old['s'] == m['s'])) {
+              combined.add(Map<String, dynamic>.from(m));
+            }
+          }
+        }
         if (single != null &&
             single['type'] == 'text' &&
             single['list'] == null &&
@@ -4455,12 +4615,38 @@ class NoteEditorState extends State<NoteEditor> {
           marks = single['marks'] as List<Map<String, dynamic>>;
         } else if (fragment != null && _pasteMarkdownBlocks(b, c, fragment)) {
           return;
-        } else if (parsed != null) {
-          if (parsed.text.isNotEmpty) text = parsed.text;
-          marks = parsed.marks;
+        } else if (parsed != null && parsed.text.isNotEmpty) {
+          // Only use HTML marks when its actual text aligns. A flattened or
+          // truncated HTML flavour must never discard part of the plain copy.
+          if (text.isEmpty) {
+            text = parsed.text;
+            marks = [
+              for (final m in parsed.marks)
+                if ((m['a'] as int) >= 0 &&
+                    (m['b'] as int) <= parsed.text.length &&
+                    (m['b'] as int) > (m['a'] as int))
+                  Map<String, dynamic>.from(m),
+            ];
+          } else {
+            final at = normalizedPlain.indexOf(parsed.text);
+            if (at >= 0 &&
+                normalizedPlain.substring(0, at).trim().isEmpty &&
+                normalizedPlain.substring(at + parsed.text.length).trim().isEmpty) {
+              text = normalizedPlain;
+              marks = [
+                for (final m in parsed.marks)
+                  if ((m['a'] as int) >= 0 &&
+                      (m['b'] as int) <= parsed.text.length &&
+                      (m['b'] as int) > (m['a'] as int))
+                    {...m, 'a': (m['a'] as int) + at, 'b': (m['b'] as int) + at},
+              ];
+            }
+          }
         }
       }
     }
+    // Empty/unsupported HTML is not a request to delete the selection.
+    if (text.isEmpty) return;
     final raw=clip.text.trim();
     if(mode=='original' && text.trim()==raw &&
         RegExp(r'^https?://[^\s]+$',caseSensitive:false).hasMatch(raw) &&
@@ -4489,12 +4675,14 @@ class NoteEditorState extends State<NoteEditor> {
   bool _pasteMarkdownBlocks(
     Map<String, dynamic> block,
     MarkController current,
-    List<Map<String, dynamic>> fragment,
-  ) {
+    List<Map<String, dynamic>> fragment, {
+    TextEditingValue? originalValue,
+    List<Map<String, dynamic>>? originalMarks,
+  }) {
     final index = note.blocks.indexOf(block);
     if (index < 0 || _hasComposition(current.value)) return false;
-    final source = current.text;
-    final selection = current.selection;
+    final source = originalValue?.text ?? current.text;
+    final selection = originalValue?.selection ?? current.selection;
     final start = selection.isValid ? selection.start.clamp(0, source.length) : source.length;
     final end = selection.isValid ? selection.end.clamp(start, source.length) : start;
     final replacement = <Map<String, dynamic>>[];
@@ -4503,7 +4691,7 @@ class NoteEditorState extends State<NoteEditor> {
       ...block,
       'id': uid(),
       'text': source.substring(from, to),
-      'marks': _sliceMarks(current.marks, from, to),
+      'marks': _sliceMarks(originalMarks ?? current.marks, from, to),
     };
     if (start > 0) replacement.add(originalSlice(0, start));
     replacement.addAll(fragment);
@@ -7575,6 +7763,7 @@ class NoteEditorState extends State<NoteEditor> {
                   if(mounted && c.value==next && note.blocks.contains(b)) _applyVisualInput(b,c);
                 });
               }
+              if (_recognizeImeMarkdown(b, c, old, next)) return next;
               final listCommit=_formatInitialListPrefix(b,c,old,next);
               if(listCommit!=null) return listCommit;
               final delimiter = InlineTag.delimiter(old, next);
@@ -7604,6 +7793,13 @@ class NoteEditorState extends State<NoteEditor> {
           },
           onChanged: (v) {
             if (_hasComposition(c.value)||identical(_deferredVisual?.ctrl,c)) return;
+            if (_imeMarkdownInsertion?.id == b['id'] &&
+                _imeMarkdownInsertion?.after.text == v) return;
+            if (_imeLiteralInsertion?.id == b['id'] &&
+                _imeLiteralInsertion?.text == v) {
+              _imeLiteralInsertion = null;
+              return;
+            }
             _preferredCaretX = -1;
             final enter=_typedListEnter;
             _typedListEnter=null;

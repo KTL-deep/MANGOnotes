@@ -48,6 +48,7 @@ import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
 import 'ui/sync_provider_choice.dart';
+import 'ui/screen_capture_policy.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
@@ -237,7 +238,7 @@ class _FolioState extends State<Folio> {
           );
         },
         home: _openError != null
-            ? Scaffold(
+            ? ScreenCapturePolicy(locked: false, child: Scaffold(
                 body: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 620),
@@ -291,7 +292,7 @@ class _FolioState extends State<Folio> {
                     ),
                   ),
                 ),
-              )
+              ))
             : widget.noteWindowId != null
             ? NoteWindowScreen(lib: widget.lib, noteId: widget.noteWindowId!)
             : IosSheetScaleScope(child: Home(lib: widget.lib)),
@@ -2476,7 +2477,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
     final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
     final focusActive = _focusActive;
-    return Shortcuts(
+    final showingProtected = (medium || mobilePage == 2) && selected?.locked == true;
+    return ScreenCapturePolicy(
+      locked: showingProtected && !lib.unlocked.contains(selected?.id),
+      protectOnBackground: showingProtected,
+      child: Shortcuts(
       shortcuts: _buildShortcuts(),
       child: Actions(
         actions: {
@@ -2871,6 +2876,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         ),
         ),
+      ),
       ),
     );
   }

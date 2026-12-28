@@ -37,6 +37,31 @@ public class MainActivity extends FlutterActivity {
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
   static java.lang.ref.WeakReference<MainActivity> widgetHost = new java.lang.ref.WeakReference<>(null);
   boolean widgetReady = false;
+  // Start private until Flutter supplies the state of this activity's note.
+  private boolean screenProtected = true;
+  private boolean foreground = false;
+  private int privateAuthentications = 0;
+
+  private void applyCapturePolicy() {
+    // On older Android versions FLAG_SECURE also protects task snapshots.
+    if (screenProtected || !foreground || privateAuthentications > 0) {
+      getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    } else {
+      getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+  }
+
+  @Override protected void onResume() {
+    super.onResume();
+    foreground = true;
+    applyCapturePolicy();
+  }
+
+  @Override protected void onPause() {
+    foreground = false;
+    applyCapturePolicy();
+    super.onPause();
+  }
   static boolean sendWidgetToggle(JSONObject event) {
     MainActivity host = widgetHost.get();
     if (host == null || !host.widgetReady || host.isDestroyed() || host.nativeChannel == null) return false;
@@ -145,8 +170,9 @@ public class MainActivity extends FlutterActivity {
   @Override
   public void configureFlutterEngine(FlutterEngine engine) {
     super.configureFlutterEngine(engine);
-    // Screenshots and app-switcher thumbnails must not expose protected notes.
-    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    // Screenshots while ordinary/unlocked are allowed; task snapshots remain private.
+    applyCapturePolicy();
+    if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
     fileDrop = new AndroidFileDrop(this, engine.getDartExecutor().getBinaryMessenger());
     nativeChannel = new BasicMessageChannel<>(
         engine.getDartExecutor().getBinaryMessenger(),
@@ -157,6 +183,10 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "setScreenProtected":
+            screenProtected = a.getBoolean("protected");
+            applyCapturePolicy();
+            ok(reply, true); break;
           case "voiceStartCapture": case "voiceCaptureStatus": case "voiceFinishCapture":
           case "voiceCancelCapture": case "voiceLoadPlayback": case "voicePlaybackStatus":
           case "voiceSetPlaying": case "voiceSeek": case "voiceReleasePlayback":
@@ -178,6 +208,7 @@ public class MainActivity extends FlutterActivity {
             });
             break;
           }
+          case "readClipboardRich": ok(reply, AndroidRichClipboard.read(this)); break;
           case "directory": ok(reply, getFilesDir().getAbsolutePath()); break;
           case "widgetReady": widgetReady = true; scheduleWidgetRefresh(); ok(reply, true); break;
           case "widgetHide": HomeWidgetProvider.clearNote(this, a.getString("noteId")); ok(reply,true); break;
@@ -242,8 +273,15 @@ public class MainActivity extends FlutterActivity {
 
   void authenticate(Runnable yes, Runnable no) {
     java.util.concurrent.atomic.AtomicBoolean complete = new java.util.concurrent.atomic.AtomicBoolean(false);
-    Runnable success = () -> { if (complete.compareAndSet(false, true)) yes.run(); };
-    Runnable failure = () -> { if (complete.compareAndSet(false, true)) no.run(); };
+    privateAuthentications++;
+    applyCapturePolicy();
+    Runnable success = () -> { if (complete.compareAndSet(false, true)) {
+      try { yes.run(); } finally { privateAuthentications--; applyCapturePolicy(); }
+    } };
+    Runnable failure = () -> { if (complete.compareAndSet(false, true)) {
+      try { no.run(); } finally { privateAuthentications--; applyCapturePolicy(); }
+    } };
+    try {
     BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this)
         .setTitle("Protected note")
         .setSubtitle("Verify your identity to access this note");
@@ -263,6 +301,7 @@ public class MainActivity extends FlutterActivity {
           @Override public void onAuthenticationError(int code, CharSequence text) { failure.run(); }
         }
     );
+    } catch (RuntimeException e) { failure.run(); }
   }
 
   javax.crypto.SecretKey key() throws Exception {

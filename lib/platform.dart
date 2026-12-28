@@ -108,6 +108,12 @@ class Native {
     if (Platform.isWindows) await tryCall('setTitle', {'title': title});
   }
 
+  /// Sets the capture policy for this engine's own native window only.
+  static Future<bool> setScreenProtected(bool protected) async {
+    if (!Platform.isAndroid && !Platform.isWindows) return true;
+    return await tryCall('setScreenProtected', {'protected': protected}) == true;
+  }
+
   static Future<void> setWindowTheme({required bool dark}) async {
     if (Platform.isWindows) await tryCall('setWindowTheme', {'dark': dark});
   }
@@ -295,7 +301,7 @@ class Native {
   }
 
   static Future<({String text, String? html})> readClipboardRich() async {
-    if (!Platform.isWindows) {
+    if (!Platform.isWindows && !Platform.isAndroid) {
       final clip = await Clipboard.getData(Clipboard.kTextPlain);
       return (text: clip?.text ?? '', html: null);
     }
