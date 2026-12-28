@@ -142,6 +142,7 @@ class Library extends ChangeNotifier {
   bool showOutline = false;
   bool showFolders = true;
   bool showGlobalTags = true;
+  bool showSystemFolders = true;
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
@@ -489,6 +490,7 @@ class Library extends ChangeNotifier {
     showOutline = (await db.getSetting('showOutline')) == 'true';
     showFolders = (await db.getSetting('showFolders') ?? 'true') != 'false';
     showGlobalTags = (await db.getSetting('showGlobalTags')) != 'false';
+    showSystemFolders = (await db.getSetting('showSystemFolders')) != 'false';
     typographicReplacements =
         (await db.getSetting('typographicReplacements') ?? 'true') != 'false';
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
@@ -2085,6 +2087,15 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> preference(String key, String value) async {
+    if (key == 'showSystemFolders') {
+      // Device-only layout preference: never change the selected view or
+      // any note/folder records. Legacy/unknown values stay expanded.
+      final expanded = value != 'false';
+      await db.setting(key, expanded.toString());
+      showSystemFolders = expanded;
+      notifyListeners();
+      return;
+    }
     if (key == 'accent' && AccentHex.normalize(value) != null) {
       await setCustomAccent(value);
       return;

@@ -3198,50 +3198,91 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }(),
                   ]),
                   if (tags != null) tags,
-                  Divider(height: 11, indent: 18, endIndent: 18, color: cs.outlineVariant.withValues(alpha: .6)),
-                  group([
-                    nav(
-                      SystemFolders.recent,
-                      AppIcons.recent,
-                      lib.t('Recently Opened', 'Недавно открытые'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.pinned,
-                      AppIcons.pinned,
-                      lib.t('Pinned', 'Закреплённые'),
-                    ),
-                    nav(
-                      SystemFolders.imported,
-                      AppIcons.imported,
-                      lib.t('Imported Notes', 'Импортированные заметки'),
-                      smart: true,
-                    ),
-                    if (lib.hasCallRecordings)
-                      nav(
-                        SystemFolders.callRecordings,
-                        AppIcons.call,
-                        lib.t('Call Recordings', 'Записи разговоров'),
-                        smart: true,
+                  Semantics(
+                    button: true,
+                    expanded: lib.showSystemFolders,
+                    label: lib.t('System folders', 'Системные папки'),
+                    child: Tooltip(
+                      message: lib.showSystemFolders
+                          ? lib.t('Hide system folders', 'Скрыть системные папки')
+                          : lib.t('Show system folders', 'Показать системные папки'),
+                      excludeFromSemantics: true,
+                      child: InkWell(
+                        key: const ValueKey('system-folders-toggle'),
+                        onTap: () => guard(() => lib.preference(
+                          'showSystemFolders', (!lib.showSystemFolders).toString())),
+                        child: SizedBox(
+                          height: phone ? 30 : 24,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Divider(height: 1, indent: 18, endIndent: 18,
+                                color: cs.outlineVariant.withValues(alpha: .6)),
+                              Container(
+                                key: const ValueKey('system-folders-handle'),
+                                width: 30, height: 4,
+                                decoration: BoxDecoration(
+                                  color: cs.onSurfaceVariant.withValues(alpha: .8),
+                                  borderRadius: AppRadii.brPill,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    nav(
-                      SystemFolders.checklist,
-                      AppIcons.checklist,
-                      lib.t('Checklists', 'Списки дел'),
-                      smart: true,
                     ),
-                    nav(
-                      SystemFolders.attachments,
-                      AppIcons.attachments,
-                      lib.t('Attachments', 'Вложения'),
-                      smart: true,
-                    ),
-                    nav(
-                      SystemFolders.deleted,
-                      AppIcons.trash,
-                      lib.t('Recently Deleted', 'Недавно удалённые'),
-                    ),
-                  ]),
+                  ),
+                  AnimatedSize(
+                    alignment: Alignment.topCenter,
+                    duration: AppMotion.duration(context, AppMotion.normal),
+                    curve: AppMotion.standardCurve,
+                    child: lib.showSystemFolders
+                        ?
+                      group([
+                        nav(
+                          SystemFolders.recent,
+                          AppIcons.recent,
+                          lib.t('Recently Opened', 'Недавно открытые'),
+                          smart: true,
+                        ),
+                        nav(
+                          SystemFolders.pinned,
+                          AppIcons.pinned,
+                          lib.t('Pinned', 'Закреплённые'),
+                        ),
+                        nav(
+                          SystemFolders.imported,
+                          AppIcons.imported,
+                          lib.t('Imported Notes', 'Импортированные заметки'),
+                          smart: true,
+                        ),
+                        if (lib.hasCallRecordings)
+                          nav(
+                            SystemFolders.callRecordings,
+                            AppIcons.call,
+                            lib.t('Call Recordings', 'Записи разговоров'),
+                            smart: true,
+                          ),
+                        nav(
+                          SystemFolders.checklist,
+                          AppIcons.checklist,
+                          lib.t('Checklists', 'Списки дел'),
+                          smart: true,
+                        ),
+                        nav(
+                          SystemFolders.attachments,
+                          AppIcons.attachments,
+                          lib.t('Attachments', 'Вложения'),
+                          smart: true,
+                        ),
+                        nav(
+                          SystemFolders.deleted,
+                          AppIcons.trash,
+                          lib.t('Recently Deleted', 'Недавно удалённые'),
+                        ),
+                      ])
+                        : const SizedBox.shrink(),
+                  ),
                   const SizedBox(height: 8),
                 ],
               ),
