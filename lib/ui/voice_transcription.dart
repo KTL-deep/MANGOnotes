@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../data/tinyasr_engine.dart';
 import '../models.dart';
-
-/// The Android binary deliberately cannot link TinyASR until the bundled
-/// Google SDK license issue is resolved. No dependency or provider change.
-bool get tinyAsrEnabled => Platform.isWindows &&
-    const bool.fromEnvironment('MANGO_TINYASR_ENABLED', defaultValue: false);
 
 typedef TranscriptionRunner = Future<String> Function({
   required String Function() locale,
@@ -33,9 +27,10 @@ class VoiceTranscriptionDialog extends StatefulWidget {
 }
 
 class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
-  late final TinyAsrRequest request = TinyAsrRequest(uid());
+  TinyAsrRequest? _request;
   final controller = TextEditingController();
   Timer? _guard;
+  BuildContext? _confirmationContext;
   String language = 'ru';
   bool _initial = true, _running = false, _ready = false, _cancelled = false;
   String? _error, _stage;
@@ -49,6 +44,21 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
       final code = Localizations.localeOf(context).languageCode;
       language = tinyAsrLanguages.contains(code) ? code : 'en';
       _initial = false;
+      _guard = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (widget.isAllowed() || !mounted) return;
+        controller.clear();
+        final confirmation = _confirmationContext;
+        _confirmationContext = null;
+        if (confirmation != null && confirmation.mounted) {
+          Navigator.of(confirmation).pop(false);
+        }
+        if (_running) {
+          _cancelWork();
+        } else if (!_cancelled) {
+          _cancelled = true;
+          Navigator.pop(context);
+        }
+      });
     }
   }
 
@@ -57,7 +67,9 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
     return await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
+      builder: (context) {
+        _confirmationContext = context;
+        return AlertDialog(
         title: Text(t('Download recognition model?', 'Загрузить модель распознавания?')),
         content: Text(t('About 35 MB from the official model repository. Voice recordings and text stay on this device. Internet is not needed after installation.',
           'Около 35 МБ из официального репозитория модели. Записи и текст остаются на устройстве. После установки интернет не нужен.')),
@@ -65,8 +77,9 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
           TextButton(onPressed: () => Navigator.pop(context, false), child: Text(t('Cancel', 'Отмена'))),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(t('Download', 'Загрузить'))),
         ],
-      ),
-    ) ?? false;
+      );
+      },
+    ).whenComplete(() => _confirmationContext = null) ?? false;
   }
 
   void _cancelWork() {
@@ -74,17 +87,15 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
     if (widget.cancelRunner != null) {
       widget.cancelRunner!();
     } else {
-      request.cancel();
+      _request?.cancel();
     }
   }
 
   Future<void> _start() async {
     if (_running || !widget.isAllowed() || _cancelled) return;
     setState(() { _running = true; _ready = false; _error = null; _stage = 'prepare'; _progress = null; });
-    _guard?.cancel();
-    _guard = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (!widget.isAllowed()) _cancelWork();
-    });
+    final request = TinyAsrRequest(uid());
+    _request = request;
     try {
       final text = await (widget.runner ?? request.run)(
         locale: () => language,
@@ -108,7 +119,7 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
           'Не удалось расшифровать. Проверьте запись и установку модели.');
       });
     } finally {
-      _guard?.cancel();
+      _request = null;
       if (mounted) {
         setState(() => _running = false);
         if (_cancelled || !widget.isAllowed()) Navigator.pop(context);

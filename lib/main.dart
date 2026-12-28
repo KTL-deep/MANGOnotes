@@ -47,6 +47,7 @@ import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
 import 'ui/google_drive_settings.dart';
+import 'ui/sync_provider_choice.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
@@ -754,7 +755,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         lib.ensureNoteAttachmentsLoaded(last);
       }
     }
-    if (lib.hasActiveSyncConfig && lib.activeSyncOnStartup) {
+    if (lib.syncProviderChoicePending) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_chooseSyncProvider());
+      });
+    } else if (lib.hasActiveSyncConfig && lib.activeSyncOnStartup) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) lib.syncSilent();
       });
@@ -5732,6 +5737,39 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  bool _choosingSyncProvider = false;
+
+  /// Choice is mandatory before automatic exchange, but Back keeps the app
+  /// locally usable without acknowledging or reactivating any cloud provider.
+  Future<void> _chooseSyncProvider({bool fromSettings = false}) async {
+    if (_choosingSyncProvider || !lib.syncProviderChoicePending) return;
+    _choosingSyncProvider = true;
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => SyncProviderChoiceDialog(
+          russian: lib.ru,
+          googleDriveAvailable: lib.googleDriveAvailable && !mangoDriveQaMode,
+          hasGoogleDriveConfig: lib.hasGoogleDriveConfig,
+          hasWebDavConfig: lib.hasWebDavConfig,
+        ),
+      );
+      if (!mounted || choice == null) return;
+      await lib.setActiveSyncProvider(
+        choice == 'configureWebDav' ? 'none' : choice,
+      );
+      if (!mounted) return;
+      if (choice == 'configureWebDav' && !fromSettings) {
+        await settings();
+      }
+    } catch (e) {
+      error(e);
+    } finally {
+      _choosingSyncProvider = false;
+    }
+  }
+
   Future<void> settings() async {
     final mobileSheet = AppMotion.useMobileMotion(context);
     Widget buildBody(BuildContext context, StateSetter update) {
@@ -6170,13 +6208,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 lib.t('Sync provider: ', 'Способ синхронизации: ')+
                   switch(lib.syncProvider) {
                     'webdav' when lib.hasWebDavConfig=>'Nextcloud / WebDAV',
-                    'googleDrive' when lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
+                    'googleDrive' when lib.googleDriveAvailable && lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
                     _=>lib.t('None','Не настроен'),
                   },
                 key:const ValueKey('active-sync-provider'),
                 style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ),
+            if (lib.syncProviderChoicePending)
+              OutlinedButton(
+                key: const ValueKey('resolve-sync-provider-choice'),
+                onPressed: () async {
+                  await _chooseSyncProvider(fromSettings: true);
+                  update(() {});
+                },
+                child: Text(lib.t('Choose sync provider', 'Выбрать способ синхронизации')),
+              ),
             const SizedBox(height:PanelSpacing.field),
             if(!mangoDriveQaMode) WebDavSettings(
               library: lib,
@@ -6184,6 +6231,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (mounted) setState(() => selected = null);
               },
             ),
+            if (lib.googleDriveAvailable) ...[
             const SizedBox(height:PanelSpacing.section),
             const Divider(height:1),
             const SizedBox(height:PanelSpacing.field),
@@ -6214,6 +6262,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 onPreferences:lib.saveGoogleDrivePreferences,
               ),
             ),
+            ] else ...[
+              const SizedBox(height: PanelSpacing.field),
+              Text(
+                lib.t(
+                  'Google Drive is unavailable in Mango Voice. Saved account settings are retained for Mango.',
+                  'Google Диск недоступен в Mango Voice. Настройки аккаунта сохранены для Mango.',
+                ),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                ),
+              ),
+            ],
             const SizedBox(height: PanelSpacing.section),
             Container(
               key: const ValueKey('settings-version-card'),
@@ -6238,7 +6299,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     spacing: 8,
                     runSpacing: 6,
                     children: [
-                      const FocusBrand(),
+                      if (Platform.isAndroid || lib.androidSpeechFlavor)
+                        Text(
+                          lib.androidSpeechFlavor ? 'Mango Voice' : 'Mango',
+                          key: const ValueKey('android-flavor-label'),
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                        )
+                      else
+                        const FocusBrand(),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -6261,6 +6329,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                  if (Platform.isAndroid || lib.androidSpeechFlavor) ...[
+                    const SizedBox(height: PanelSpacing.tight),
+                    Text(
+                      lib.androidSpeechFlavor
+                          ? lib.t('Offline transcription · Nextcloud / WebDAV',
+                              'Офлайн-распознавание · Nextcloud / WebDAV')
+                          : lib.t('Google Drive · Nextcloud / WebDAV',
+                              'Google Диск · Nextcloud / WebDAV'),
+                      key: const ValueKey('android-flavor-capabilities'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ],
                   const SizedBox(height: PanelSpacing.tight),
                   Text(
                     '${lib.portableMode ? lib.t('Portable', 'Портативная версия') : lib.t('Local storage', 'Локальное хранилище')}\n${lib.dataDirectory}',

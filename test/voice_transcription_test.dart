@@ -36,6 +36,31 @@ void main() {
     expect(inserted, 'Corrected');
   });
 
+  testWidgets('A protected or removed note closes and clears the preview', (tester) async {
+    String? inserted;
+    var allowed = true;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
+      Scaffold(body: TextButton(onPressed: () async {
+        inserted = await showDialog<String>(context: context,
+          builder: (_) => VoiceTranscriptionDialog(
+            loadData: () async => 'fixture', isAllowed: () => allowed,
+            translate: (en, _) => en,
+            runner: ({required locale, required loadData, required allowed,
+                required progress, required confirmDownload}) async => 'Private preview',
+          ));
+      }, child: const Text('Open'))))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('asr-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('Private preview'), findsOneWidget);
+    allowed = false;
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(find.text('Private preview'), findsNothing);
+    expect(inserted, isNull);
+  });
+
   testWidgets('Cancel waits for work cleanup and never inserts', (tester) async {
     String? inserted;
     final result = Completer<String>();

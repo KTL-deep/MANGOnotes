@@ -111,12 +111,15 @@ void main(List<String> args) async {
     check(lib.notes.isEmpty, 'Fresh library contains no sample notes');
     if (Platform.environment['MANGO_TINYASR_QA'] == 'true') {
       final model = TinyAsrModels(path);
-      final modelSource = Platform.environment['MANGO_TINYASR_QA_MODELS']!;
-      await model.directory.create(recursive: true);
-      for (final spec in TinyAsrModels.specs) {
-        await File('$modelSource/${spec.name}').copy('${model.directory.path}/${spec.name}');
+      final modelSource = Platform.environment['MANGO_TINYASR_QA_MODELS'];
+      if (modelSource != null && modelSource.isNotEmpty) {
+        await model.directory.create(recursive: true);
+        for (final spec in TinyAsrModels.specs) {
+          await File('$modelSource/${spec.name}').copy('${model.directory.path}/${spec.name}');
+        }
       }
-      check(await model.ready(), 'TinyASR pinned expanded hashes verified');
+      final firstUse = modelSource == null || modelSource.isEmpty;
+      check(await model.ready() == !firstUse, 'TinyASR initial model state is correct');
       final fixture = Platform.environment['MANGO_TINYASR_QA_AUDIO']!;
       final audio = base64Encode(await File(fixture).readAsBytes());
       final before = await File(fixture).readAsBytes();
@@ -126,14 +129,32 @@ void main(List<String> args) async {
         locale: () => 'en', loadData: () async => audio,
         allowed: () => true,
         progress: (stage, _) => stages.add(stage),
-        confirmDownload: () async { confirmationCalled = true; return false; },
+        confirmDownload: () async { confirmationCalled = true; return firstUse; },
       );
       check(transcription.toLowerCase().contains('review the project notes') &&
           transcription.toLowerCase().contains('agree the schedule'),
           'Windows native M4A decoder and real TinyASR engine recognize the English fixture: $transcription');
-      check(!confirmationCalled && stages.contains('decode') &&
-          stages.contains('recognize') && !stages.contains('download'),
-          'Installed model recognizes offline without downloading');
+      check(await model.ready(), 'TinyASR pinned expanded hashes verified');
+      check(confirmationCalled == firstUse && stages.contains('decode') &&
+          stages.contains('recognize') && stages.contains('download') == firstUse,
+          'First-use consent/download is required only when model is missing');
+      for (final (language, name, phrase) in [
+        ('ru', 'tinyasr-russian.m4a', 'русский язык'),
+        ('uk', 'tinyasr-ukrainian.m4a', 'книга фактів'),
+      ]) {
+        final file = File('${File(fixture).parent.path}/$name');
+        final data = base64Encode(await file.readAsBytes());
+        var asked = false;
+        final result = await TinyAsrRequest('qa-asr-$language').run(
+          locale: () => language, loadData: () async => data,
+          allowed: () => true, progress: (stage, progress) {
+            if (stage == 'download') throw StateError('Unexpected download');
+          },
+          confirmDownload: () async { asked = true; return false; },
+        );
+        check(!asked && result.toLowerCase().contains(phrase),
+              'Installed TinyASR recognizes real $language speech, no model download: $result');
+      }
       check(base64Encode(before) == base64Encode(await File(fixture).readAsBytes()) &&
           lib.notes.isEmpty, 'Transcription does not modify audio or note data');
       final scratch = Directory('$path/tinyasr-volatile');
@@ -148,7 +169,6 @@ void main(List<String> args) async {
       } catch (_) { blocked = true; }
       check(blocked, 'Protected transcription fails closed');
     }
-
     final render =
         await Native.call('renderPdfPage', {
               'data': _onePagePdf(),

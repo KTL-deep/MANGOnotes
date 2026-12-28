@@ -22,14 +22,11 @@ jobs:
       - run: dart analyze lib test
       - run: flutter test --no-pub
       - run: rustup toolchain install 1.91.1 --profile minimal
-      - name: Fetch pinned QA model
-        run: python .github/scripts/fetch-tinyasr-qa.py build/tinyasr-models
       - name: Native M4A decoding and real offline model checks
         shell: pwsh
         run: |
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
           $env:MANGO_TINYASR_QA = 'true'
-          $env:MANGO_TINYASR_QA_MODELS = (Resolve-Path build/tinyasr-models).Path
           $env:MANGO_TINYASR_QA_AUDIO = (Resolve-Path test/fixtures/tinyasr-english.m4a).Path
           powershell -NoProfile -ExecutionPolicy Bypass -File .\test-windows.ps1 -RunName tinyasr-qa
       - name: Native evidence

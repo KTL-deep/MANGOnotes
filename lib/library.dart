@@ -89,14 +89,27 @@ class Library extends ChangeNotifier {
     NoteSearchIndex? searchIndex,
     GoogleDriveAuth? driveAuth,
     DriveSyncStore Function(DriveAccount account)? driveStoreFactory,
-  }) : _noteSearchIndex = searchIndex ?? NoteSearchIndex(),
+    bool androidSpeechFlavor = false,
+  }) : androidSpeechFlavor = const bool.fromEnvironment('MANGO_ANDROID_SPEECH_FLAVOR') ||
+           androidSpeechFlavor,
+       _noteSearchIndex = searchIndex ?? NoteSearchIndex(),
        _providedDriveAuth = driveAuth,
        _driveStoreFactory = driveStoreFactory;
 
+  /// Fixed at build time on Android. The constructor permits a fixture to
+  /// exercise the flavor upgrade on desktop without opening real services.
+  final bool androidSpeechFlavor;
+  bool get googleDriveAvailable => !androidSpeechFlavor;
+  bool _syncProviderChoicePending = false;
+  bool get syncProviderChoicePending => _syncProviderChoicePending;
   final GoogleDriveAuth? _providedDriveAuth;
   final DriveSyncStore Function(DriveAccount account)? _driveStoreFactory;
-  late final GoogleDriveAuth googleDriveAuth =
+  late final GoogleDriveAuth _googleDriveAuth =
       _providedDriveAuth ?? GoogleDriveAuth();
+  GoogleDriveAuth get googleDriveAuth {
+    this._requireGoogleDriveAvailable();
+    return _googleDriveAuth;
+  }
 
   static const double defaultSidebarWidth = 236;
   static const double defaultListWidth = 318;
@@ -183,15 +196,17 @@ class Library extends ChangeNotifier {
 
   bool get hasGoogleDriveConfig =>
       googleDriveAccount != null && googleDriveFolderId?.isNotEmpty == true;
-  bool get hasActiveSyncConfig => switch(syncProvider) {
-    'googleDrive' => hasGoogleDriveConfig,
+  bool get hasActiveSyncConfig => !syncProviderChoicePending && (switch(syncProvider) {
+    'googleDrive' => googleDriveAvailable && hasGoogleDriveConfig,
     'webdav' => hasWebDavConfig,
     _ => false,
-  };
-  bool get activeSyncOnStartup => syncProvider=='googleDrive'
-      ? googleDriveSyncOnStartup : webDavSyncOnStartup;
-  bool get activeSyncOnEdit => syncProvider=='googleDrive'
-      ? googleDriveSyncOnEdit : webDavSyncOnEdit;
+  });
+  bool get activeSyncOnStartup => !syncProviderChoicePending &&
+      (syncProvider=='googleDrive'
+      ? googleDriveAvailable && googleDriveSyncOnStartup : webDavSyncOnStartup);
+  bool get activeSyncOnEdit => !syncProviderChoicePending &&
+      (syncProvider=='googleDrive'
+      ? googleDriveAvailable && googleDriveSyncOnEdit : webDavSyncOnEdit);
   bool get hasUnsyncedSyncChanges => hasActiveSyncConfig &&
       _localWebDavRevision != (syncProvider=='googleDrive'
           ? _syncedDriveRevision : _syncedWebDavRevision);
@@ -2667,6 +2682,7 @@ class Library extends ChangeNotifier {
         'webDavSyncOnStartup': syncOnStartup.toString(),
       if (syncOnEdit != null) 'webDavSyncOnEdit': syncOnEdit.toString(),
       if (activate) 'syncProvider':'webdav',
+      if (activate && syncProviderChoicePending) 'syncProviderChoicePending':'false',
     };
     if (password != null && (password.isEmpty || changedCredentials)) {
       final cipher = password.isEmpty ? '' : await Native.protectSecret(password);
@@ -2679,7 +2695,10 @@ class Library extends ChangeNotifier {
       settings['webDavPassCipher'] = cipher;
     }
     await _writeWebDavSettings(settings);
-    if (activate) syncProvider = 'webdav';
+    if (activate) {
+      syncProvider = 'webdav';
+      _syncProviderChoicePending = false;
+    }
     if (changedCredentials) {
       _webDavAuthPaused = false;
       _webDavRetryAt = null;
@@ -2972,7 +2991,8 @@ class Library extends ChangeNotifier {
   Future<void> sync(String endpoint, String user, String password) async {
     if(mangoDriveQaMode)throw StateError('WebDAV is disabled in the isolated test build.');
     if (syncing) return;
-    if ((syncProvider!='webdav' && !_connectingWebDav) ||
+    if ((syncProviderChoicePending && !_connectingWebDav) ||
+        (syncProvider!='webdav' && !_connectingWebDav) ||
         _connectingGoogleDrive || _switchingSyncProvider) {
       throw StateError(t('WebDAV is not the active sync provider.',
           'WebDAV не является активным способом синхронизации.'));
@@ -3139,7 +3159,7 @@ class Library extends ChangeNotifier {
   void autoSync(String endpoint, String user, String password) {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
-      if (syncProvider!='webdav' || changingSyncProvider ||
+      if (syncProviderChoicePending || syncProvider!='webdav' || changingSyncProvider ||
           _webDavAuthPaused || _webDavCoolingDown) return;
       try {
         await sync(endpoint, user, password);

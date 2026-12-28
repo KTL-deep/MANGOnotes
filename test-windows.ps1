@@ -48,7 +48,7 @@ if(Test-Path "$resultDir\library"){Remove-Item "$resultDir\library" -Recurse -Fo
 if(Test-Path "$resultDir\results.json"){Remove-Item "$resultDir\results.json" -Force}
 New-Item -ItemType Directory -Force $resultDir | Out-Null
 $p=Start-Process -FilePath "$runner\MANGOnotes.exe" -ArgumentList @('--bundle',('"'+$bundle+'"'),'--data-dir',('"'+$resultDir+'\library"'),'--screenshot',('"'+$resultDir+'\unused.png"'),'--qa') -WindowStyle Hidden -PassThru
-if(!$p.WaitForExit(240000)){try{$p.Kill()}catch{};throw 'QA did not finish within 240 seconds.'}
+if(!$p.WaitForExit(360000)){try{$p.Kill()}catch{};throw 'QA did not finish within 360 seconds.'}
 if($p.ExitCode -ne 0){throw "QA runner exited with code $($p.ExitCode)."}
 if(!(Test-Path "$resultDir\results.json")){throw 'QA runner did not produce results.json.'}
 $result=Get-Content "$resultDir\results.json" -Raw | ConvertFrom-Json

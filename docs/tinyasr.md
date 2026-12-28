@@ -1,9 +1,15 @@
 # TinyASR Windows QA (opt-in)
 
-**Not a stable release.** This branch is an experimental Windows-only direct
-linking build. Android remains unchanged (both WebDAV/Nextcloud and Google Drive
-are retained). Windows enables the feature with `MANGO_TINYASR_ENABLED=true`
-when running the existing build script. The default build is unchanged.
+**Not a stable release.** This branch is an experimental direct linking build.
+Windows enables the feature with `MANGO_TINYASR_ENABLED=true`
+when running the existing build script. The ordinary entry point is
+`lib/main.dart`, which imports no recognition implementation. The TinyASR
+build selects the separate `lib/main_voice.dart` entrypoint. Android "Mango"
+omits TinyASR and retains Nextcloud + Google Drive. "Mango Voice" omits the
+Google Play Services SDK and provides Nextcloud + TinyASR. These are separate
+binaries, not a runtime setting. A previously selected but unavailable Drive
+profile requires explicit user choice before sync; stored configurations and
+note data remain intact.
 
 ## Usage and privacy
 Open an existing M4A voice recording in an unlocked note and select Transcribe
@@ -19,9 +25,10 @@ applies *only after insertion*.
 
 ## Licensing and corresponding source
 Existing MANGOnotes source has the original MIT copyright/license. New
-TinyASR-specific integration source is GPL-3.0-or-later; the combined Windows
-build with TinyASR is offered under GPL-3.0-or-later, subject to the existing
-third-party notices. The complete corresponding source is this exact branch
+TinyASR-specific implementation source is GPL-3.0-or-later; the combined Windows
+and Android Voice builds are offered under GPL-3.0-or-later, subject to existing
+third-party notices. The standard build must never include the GPL implementation,
+engine or models; the optional interface does not import any of them. The complete corresponding source is this exact branch
 revision, including native/tinyasr, build scripts, and this notice. Original
 MIT text remains in LICENSE. TinyASR GPL text is native/tinyasr/LICENSE.
 Source upstream: https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b
@@ -29,9 +36,13 @@ Model upstream: https://huggingface.co/TelegramMessenger/TinyASR/tree/7a22af6ecb
 TinyASR model and runtime GPL-3.0-or-later. Silero VAD is MIT per upstream
 notices; https://github.com/snakers4/silero-vad. The exact upstream sources,
 training materials/model card and third-party notices must remain accessible.
-The Android Google Play Services auth libraries are not included in this Windows
-build. Do not distribute a combined Android build without a verified license
-grant/permission or an independent legally reviewed architecture.
+The Android Google Play Services auth libraries are not included in either the
+Windows build or Android Voice. Standard Android must be built and verified
+separately. Seven Maven POMs resolve to the Android SDK License rather than a
+GPL-compatible grant; do not combine those AARs with the GPL native library.
+Exact hosted Dart package LICENSE files at the locked versions were reviewed:
+35 MIT, BSD or Apache-2.0 packages, including development/test dependencies.
+Flutter, Dart and .NET notices and Noto font OFL notices must accompany builds.
 
 ## Reproduce
 On Windows x64, install Flutter 3.44.1, .NET 10 SDK, MSVC toolchain and Rust

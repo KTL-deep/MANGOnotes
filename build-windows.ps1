@@ -28,12 +28,13 @@ if(!$SkipCompile){
     if(!$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -or $desktopCredential -cnotmatch "^[A-Za-z0-9._~-]{8,512}$"){throw 'Invalid protected Google Desktop build configuration.'}
     $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_SECRET=$desktopCredential"
   }
+  $entrypoint = if($env:MANGO_TINYASR_ENABLED -ceq "true"){"lib/main_voice.dart"}else{"lib/main.dart"}
   $compileLog = 'build\compile.log'
   $snapshotLog = 'build\snapshot.log'
   try {
     # Never accept a stale intermediate if this frontend invocation fails.
     Remove-Item -LiteralPath 'build/app.dill' -Force -ErrorAction SilentlyContinue
-    '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error lib/main.dart *> $compileLog
+    '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error $entrypoint *> $compileLog
     if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw $(if($credentialBuild){'Flutter frontend failed in credential build.'}else{'Flutter frontend failed. See build/compile.log.'})}
     if(Select-String -Path $compileLog -Pattern 'Error:'){
       if(!$credentialBuild){Get-Content $compileLog | Select-String 'Error:' -Context 0,3}
