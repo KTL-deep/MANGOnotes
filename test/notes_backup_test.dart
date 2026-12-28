@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:folio/data/attachment_store.dart';
 import 'package:folio/data/notes_backup.dart';
+import 'package:folio/data/migrations.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/platform.dart';
@@ -18,6 +19,13 @@ Map<String, dynamic> backup(
   'notes': notes.map((n) => n.json()).toList(),
   'folders': folders.map((f) => f.json()).toList(),
 };
+
+/// Windows uses real SQLite FFI instead of the native channel used on Android.
+Future<void> openWindowsFixture(Library lib, Directory dir) async {
+  await lib.db.open(dir.path);
+  await DatabaseMigrations.run(lib.db,dir.path,lib.attachments);
+  await lib.db.execute('CREATE TABLE IF NOT EXISTS attachment_cleanup (rel_path TEXT PRIMARY KEY)');
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -102,6 +110,13 @@ void main() {
         Note(id: 'secret', title: 'stale state', updated: 20),
       ];
       lib.notes.addAll(existing);
+      if (Platform.isWindows) {
+        await openWindowsFixture(lib,dir);
+        for(final n in existing) {
+          await lib.db.put(n.id,'note', n.id=='secret'
+            ? {...n.json(),'locked':true} : n.json());
+        }
+      }
       final committed = <String>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -224,12 +239,23 @@ void main() {
         'brand new',
       );
       expect(lib.folders.single.name, 'Folder');
-      expect(committed.first, 'BEGIN IMMEDIATE');
-      expect(committed.last, 'COMMIT');
-      expect(
-        committed.where((sql) => sql.contains('REPLACE INTO records')),
-        isEmpty,
-      );
+      if(Platform.isWindows) {
+        final savedA=(await lib.db.query("SELECT payload FROM records WHERE id='a'")).single;
+        final savedB=(await lib.db.query("SELECT payload FROM records WHERE id='b'")).single;
+        final savedSecret=(await lib.db.query("SELECT payload FROM records WHERE id='secret'")).single;
+        expect(jsonDecode(savedA)['title'],'current A');
+        expect(jsonDecode(savedB)['title'],'current B');
+        expect(jsonDecode(savedSecret)['locked'],true);
+        expect((await lib.db.query("SELECT id FROM records WHERE kind='note'")).toSet(),
+          lib.notes.map((n)=>n.id).toSet());
+      } else {
+        expect(committed.first, 'BEGIN IMMEDIATE');
+        expect(committed.last, 'COMMIT');
+        expect(
+          committed.where((sql) => sql.contains('REPLACE INTO records')),
+          isEmpty,
+        );
+      }
     },
   );
 
@@ -250,6 +276,12 @@ void main() {
       );
       final existing = Note(id: 'outside', title: 'untouched');
       lib.notes.add(existing);
+      if(Platform.isWindows) {
+        await openWindowsFixture(lib,dir);
+        await lib.db.put(existing.id,'note',existing.json());
+        // Real SQL fault inside the transaction, after the first insert.
+        await lib.db.execute("CREATE TRIGGER reject_second BEFORE INSERT ON records WHEN NEW.id='second' BEGIN SELECT RAISE(ABORT,'disk full'); END");
+      }
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final sqlLog = <String>[];
@@ -272,7 +304,12 @@ void main() {
       await expectLater(lib.importBackup(archive), throwsStateError);
       await lib.flush();
       expect(lib.notes, [existing]);
-      expect(sqlLog.last, 'ROLLBACK');
+      if(Platform.isWindows) {
+        expect(await lib.db.query('SELECT id FROM records'),['outside']);
+        expect(await lib.db.query('SELECT id FROM attachments'),isEmpty);
+      } else {
+        expect(sqlLog.last, 'ROLLBACK');
+      }
       expect(
         await Directory('${dir.path}/attachments').list().toList(),
         isEmpty,

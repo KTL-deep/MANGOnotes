@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,7 +35,14 @@ void main() {
       ),
     );
 
-    await tester.tap(find.byTooltip('Attach a file'));
+    if (Platform.isWindows || Platform.isAndroid) {
+      await tester.tap(find.byKey(const ValueKey('focus-attach')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('focus-voice-note')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('focus-attach-file')));
+    } else {
+      await tester.tap(find.byTooltip('Attach a file'));
+    }
     await tester.pumpAndSettle();
 
     final attachment = note.blocks[note.blocks.length - 2];

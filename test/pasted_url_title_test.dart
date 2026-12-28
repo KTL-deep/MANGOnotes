@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,10 +7,26 @@ import 'package:folio/editor.dart';
 import 'package:folio/editor/link_utils.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
+import 'package:folio/platform.dart';
 import 'editor_cross_block_selection_test.dart' show paragraph;
 
 void main() {
   const url='https://example.test/article';
+  // The actual Windows host uses the native rich clipboard even when the
+  // widget simulates Android. Supply both transport fixtures without opening
+  // the real user's clipboard (and leave attachment reads empty).
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockDecodedMessageHandler(Native.channel, (message) async {
+        final request=jsonDecode(message!);
+        return jsonEncode({'value':request['method']=='readClipboardRich'
+          ? {'text':url,'html':null} : null});
+      });
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockDecodedMessageHandler(Native.channel,null);
+  });
   for(final platform in [TargetPlatform.windows,TargetPlatform.android]) {
     testWidgets('Bare pasted URL resolves title in one undoable inline edit ($platform)', (tester) async {
       final lib=Library()..autoCorrect=false;
@@ -195,8 +212,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:NoteEditor(note:note,lib:lib,
       changed:(){},linkTitleLookup:(_)async{requests++;return 'Do not fetch';}))));
     final editor=tester.state<NoteEditorState>(find.byType(NoteEditor));
-    await editor.pasteWithMode('original',targetBlock:b);
+    final paste=editor.pasteWithMode('original',targetBlock:b);
     await tester.pumpAndSettle();
+    await paste;
     expect(requests,0);
     expect(b['text'],url);
     expect(LinkUtils.extractBlockLinks(b).single.url,url);

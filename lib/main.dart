@@ -6032,6 +6032,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
               const SizedBox(height: PanelSpacing.tight),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue:
                     const [
                       'off',
@@ -6049,23 +6050,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 items: [
                   DropdownMenuItem(
                     value: 'off',
-                    child: Text(lib.t('Off', 'Выкл')),
+                    child: Text(lib.t('Off', 'Выкл'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'bottomRight',
-                    child: Text(lib.t('Bottom right', 'Правый нижний')),
+                    child: Text(lib.t('Bottom right', 'Правый нижний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'bottomLeft',
-                    child: Text(lib.t('Bottom left', 'Левый нижний')),
+                    child: Text(lib.t('Bottom left', 'Левый нижний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'topRight',
-                    child: Text(lib.t('Top right', 'Правый верхний')),
+                    child: Text(lib.t('Top right', 'Правый верхний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'topLeft',
-                    child: Text(lib.t('Top left', 'Левый верхний')),
+                    child: Text(lib.t('Top left', 'Левый верхний'), overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 onChanged: (v) async {
