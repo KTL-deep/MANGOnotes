@@ -19,6 +19,8 @@
 
 - Панель форматирования быстрой заметки Windows стала компактнее; в узком окне инструменты доступны прокруткой.
 
+- Автоматическая проверка обновлений на Windows и Android при запуске (не чаще раза в сутки); её можно отключить или запустить вручную в настройках. Обновление открывается на официальной странице GitHub; скачивание и установка не выполняются автоматически.
+
 ### Уже в Mango
 
 - Новый способ создания голосовой заметки: удерживайте кнопку записи, отпустите для сохранения, проведите вверх для фиксации записи или влево для отмены. Точки реагируют на голос; при наличии модели TinyASR запись автоматически расшифровывается локально, само аудио сохраняется. Новый Android-виджет голосовой заметки.
@@ -70,7 +72,7 @@ Mango 1.12.6 устанавливается поверх совместимых 
 
 ## Конфиденциальность
 
-Mango не требует облачного аккаунта для локальной работы. Запись и распознавание выполняются на устройстве. Синхронизация подключается только по вашему выбору. Текущие защищённые заметки не синхронизируются; ранее отправленные копии могут остаться в истории облака. Отключение обмена не удаляет облачные файлы. [Политика конфиденциальности](https://ktl-deep.github.io/MANGOnotes/privacy.html).
+Mango не требует облачного аккаунта для локальной работы. Запись и распознавание выполняются на устройстве. Синхронизация подключается только по вашему выбору. Текущие защищённые заметки не синхронизируются; ранее отправленные копии могут остаться в истории облака. Отключение обмена не удаляет облачные файлы. Проверка обновлений по умолчанию отправляет анонимный HTTPS-запрос к официальному GitHub Release API; GitHub получает обычные сетевые метаданные. Заметки, учётные данные и телеметрия не отправляются. Проверку можно отключить в настройках. [Политика конфиденциальности](https://ktl-deep.github.io/MANGOnotes/privacy.html).
 
 ## Сборка из исходников
 
@@ -84,7 +86,7 @@ Mango не требует облачного аккаунта для локал�
 
 Download **v1.12.6**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.6/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.6/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.6/MANGOnotes-Android-arm64-v8a.apk).
 
-Hold to record, release to save, swipe up to lock, or swipe left to cancel. A compact live signal and Android voice widget simplify capture; audio remains available even if local transcription cannot run. The recording scrim is 75%. System folders animate smoothly, one plus creates either folder type, grouping opens directly on both platforms, and editor Undo/Redo uses a shared history (Ctrl+Z / Ctrl+Alt+Z).
+Hold to record, release to save, swipe up to lock, or swipe left to cancel. A compact live signal and Android voice widget simplify capture; audio remains available even if local transcription cannot run. The recording scrim is 75%. Windows and Android check for newer stable releases at startup no more than once per day; automatic checking can be disabled or run manually in settings. No automatic download or installation. The anonymous GitHub API request exposes normal network metadata to GitHub, not notes, credentials or telemetry. System folders animate smoothly, one plus creates either folder type, grouping opens directly on both platforms, and editor Undo/Redo uses a shared history (Ctrl+Z / Ctrl+Alt+Z).
 
 One Android edition: **Mango**, with Nextcloud/WebDAV and local TinyASR transcription, like Windows. Starting with v1.12.2, only the canonical MANGOnotes-Android-arm64-v8a.apk is offered. Former Mango Voice users should switch their updater filter to this filename; the package identity and signing certificate are unchanged. Google Drive is paused on both platforms without deleting local or remote data; formerly active Drive profiles require an explicit choice of local mode or Nextcloud. Back up before updating over the installed version.
 
