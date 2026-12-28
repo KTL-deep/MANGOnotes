@@ -17,6 +17,18 @@ $fixture = Join-Path $PSScriptRoot 'upgrade_fixture.py'
 $archiveFixture = Join-Path $PSScriptRoot 'windows_archive_upgrade_fixture.py'
 New-Item -ItemType Directory -Force $root, $profile | Out-Null
 
+# Only the disposable CI runner installs Setup. Verify its upgraded Start
+# shortcut and the actual packaged native taskbar properties after install.
+function Test-CandidateTaskbar([string]$AppHome, [switch]$Installed) {
+  $probe = Join-Path $PSScriptRoot 'test-windows-taskbar-icon.ps1'
+  $sourceIcon = Join-Path $PSScriptRoot '..\..\windows\app.ico'
+  $probeArgs = @{AppHome=$AppHome; SourceIcon=$sourceIcon}
+  if ($Installed) {
+    $probeArgs.ShortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MANGOnotes.lnk'
+  }
+  & $probe @probeArgs
+}
+
 function Install-Mango([string]$Setup) {
   $setupFile = (Resolve-Path -LiteralPath $Setup).Path
   $task = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList @(
@@ -94,6 +106,7 @@ if ($ArchiveGoogleDrive) {
     Invoke-ArchiveFixture 'seed' (Join-Path $caseProfile 'folio.sqlite') $scenario
   }
   Install-Mango $CandidateSetup
+  Test-CandidateTaskbar $install -Installed
   & python $archiveFixture binary $install
   if ($LASTEXITCODE -ne 0) { throw 'Candidate Setup binary archive verification failed' }
   foreach ($scenario in $cases) {
@@ -133,6 +146,7 @@ if ($ArchiveGoogleDrive) {
   & python $archiveFixture binary $portableHome
   if ($LASTEXITCODE -ne 0) { throw 'Candidate Portable binary archive verification failed' }
   Copy-Item -Path (Join-Path $portableHome '*') -Destination $oldHome -Recurse -Force
+  Test-CandidateTaskbar $oldHome
   if ((Get-FileHash (Join-Path $portableHome 'data/app.so')).Hash -ne (Get-FileHash (Join-Path $oldHome 'data/app.so')).Hash) {
     throw 'Portable overlay did not update the candidate AOT'
   }
@@ -159,6 +173,7 @@ if ($LASTEXITCODE -ne 0 -or !$cipher -or $cipher -eq $dpapiInput) { throw 'Synth
 & python $fixture seed $db --webdav-cipher $cipher
 if ($LASTEXITCODE -ne 0) { throw 'Could not populate the isolated previous library' }
 Install-Mango $CandidateSetup
+Test-CandidateTaskbar $install -Installed
 Invoke-MangoSmoke $exe $profile $false
 & python $fixture check $db --webdav-cipher $cipher
 if ($LASTEXITCODE -ne 0) { throw 'The Setup upgrade did not retain the synthetic note, WebDAV credential/config/baseline or tag color' }
@@ -169,6 +184,7 @@ if (!$marker) { throw 'ZIP is missing portable.mode' }
 $portableHome = Split-Path -Parent $marker.FullName
 $portableExe = Join-Path $portableHome 'MANGOnotes.exe'
 $portableData = Join-Path $portableHome 'portable-data'
+Test-CandidateTaskbar $portableHome
 Invoke-MangoSmoke $portableExe $portableData $true
 if (!(Test-Path "$(Join-Path $portableData 'folio.sqlite')")) { throw 'Portable data directory not created' }
 Write-Output 'Windows Setup in-place upgrade and isolated Portable startup verified.'

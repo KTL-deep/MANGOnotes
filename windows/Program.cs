@@ -978,6 +978,7 @@ internal static class Engine
 internal static class TaskbarIdentity
 {
     internal const string AppUserModelId = "MANGOnotes.App";
+    internal const string TaskbarIconFileName = "MANGOnotes-taskbar-outline-v1.ico";
     static readonly Guid AppUserModelFmtId = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
     static readonly Guid IidPropertyStore = new("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
 
@@ -1067,7 +1068,12 @@ internal static class TaskbarIdentity
             if (File.Exists(exePath))
             {
                 SetStringProp(store, PkeyRelaunchCommand, $"\"{exePath}\"");
-                SetStringProp(store, PkeyRelaunchIcon, $"{exePath},0");
+                // Use the documented direct .ico resource form, independent of
+                // cached EXE icons from older installed or pinned versions.
+                // The fallback preserves older/non-packaged development builds.
+                var iconPath = Path.Combine(AppContext.BaseDirectory, TaskbarIconFileName);
+                SetStringProp(store, PkeyRelaunchIcon,
+                    File.Exists(iconPath) ? $"{iconPath},0" : $"{exePath},0");
             }
             store.Commit();
         }

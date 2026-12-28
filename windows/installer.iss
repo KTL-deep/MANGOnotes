@@ -40,8 +40,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "portable.mode"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\MANGOnotes"; Filename: "{app}\MANGOnotes.exe"; AppUserModelID: "MANGOnotes.App"
-Name: "{autodesktop}\MANGOnotes"; Filename: "{app}\MANGOnotes.exe"; AppUserModelID: "MANGOnotes.App"; Tasks: desktopicon
+Name: "{autoprograms}\MANGOnotes"; Filename: "{app}\MANGOnotes.exe"; AppUserModelID: "MANGOnotes.App"; IconFilename: "{app}\MANGOnotes-taskbar-outline-v1.ico"; IconIndex: 0
+Name: "{autodesktop}\MANGOnotes"; Filename: "{app}\MANGOnotes.exe"; AppUserModelID: "MANGOnotes.App"; IconFilename: "{app}\MANGOnotes-taskbar-outline-v1.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MANGOnotes.exe"; Description: "{cm:LaunchProgram,MANGOnotes}"; Flags: nowait postinstall skipifsilent

@@ -12,6 +12,10 @@ $package="$PSScriptRoot\packages\MANGOnotes-Windows"
 if(Test-Path $package){Remove-Item $package -Recurse -Force}
 New-Item -ItemType Directory -Force $package | Out-Null
 Copy-Item "$ReleaseDir\*" $package -Recurse -Force
+# A distinct icon path avoids stale executable-icon cache entries after a
+# branding change. Keep the name stable across app releases; revise it only
+# when the approved icon itself changes.
+Copy-Item "$PSScriptRoot\windows\app.ico" "$package\MANGOnotes-taskbar-outline-v1.ico" -Force
 Get-ChildItem -Path $package -Filter 'Folio.*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
 # Include the installed Microsoft desktop runtime, so the person does not need
 # to install a development kit or a separate runtime to launch the app.
