@@ -1630,6 +1630,10 @@ class NoteEditorState extends State<NoteEditor> {
         start + insertedLength > next.text.length ||
         next.selection.extentOffset != start + insertedLength) return false;
     final inserted = next.text.substring(start, start + insertedLength);
+    // Mango has an existing single-line >>note completion gesture. It is
+    // typing, not a pasted nested blockquote; keep that native workflow.
+    if (!inserted.contains('\n') &&
+        RegExp(r'^>>[^>\s]').hasMatch(inserted)) return false;
     if (old.text.replaceRange(start, end, inserted) != next.text) return false;
     // A bulk keyboard commit in literal code (including the end caret),
     // a link or an existing quote stays literal; do not let the ordinary
