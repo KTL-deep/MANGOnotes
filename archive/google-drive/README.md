@@ -26,4 +26,4 @@ or touch remote notes as part of this source-only archive.
 rollback; exercise startup/edit/manual sync, the local/Nextcloud choices, and
 existing credentials. Inspect the final APK class tables and merged manifests in
 the single Android release APK for zero GMS, plus run the speech engine and Windows regression
-checks. The two historical Android asset names are byte-identical aliases of the same TinyASR-enabled Mango APK; application ID and release certificate remain compatible with both official v1.11.0 editions.
+checks. Since v1.12.2 only MANGOnotes-Android-arm64-v8a.apk is distributed. Application ID and release certificate remain compatible with both official v1.11.0 editions. Former Mango Voice users should switch their updater filter to the canonical filename.

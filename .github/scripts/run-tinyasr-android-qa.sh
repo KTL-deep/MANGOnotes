@@ -2,19 +2,17 @@
 set -euo pipefail
 out="${RUNNER_TEMP:?}/mango-editions"
 mkdir -p "$out"
-# Candidate builds exactly one speech-capable, GMS-free APK. Both production
-# asset names refer to that one binary; the debug alias is verified likewise.
+# Candidate builds exactly one speech-capable, GMS-free APK.
 export MANGO_LOCAL_DEBUG_SIGNING=true
 bash .github/scripts/build-tinyasr-android.sh x86_64
 flutter build apk --debug --flavor speech --target lib/main_voice.dart --target-platform android-x64 \
   --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
 cp build/app/outputs/flutter-apk/app-speech-debug.apk "$out/mango.apk"
-cp "$out/mango.apk" "$out/legacy-voice-alias.apk"
 speech_defines="$(printf 'MANGO_ANDROID_SPEECH_FLAVOR=true' | base64 -w0),$(printf 'MANGO_TINYASR_ENABLED=true' | base64 -w0)"
 (cd android && ./gradlew :app:assembleSpeechDebugAndroidTest -Ptarget-platform=android-x64 \
   -Ptarget="$PWD/../lib/main_voice.dart" -Pdart-defines="$speech_defines")
 cp build/app/outputs/apk/androidTest/speech/debug/app-speech-debug-androidTest.apk "$out/mango-test.apk"
-python3 .github/scripts/verify-android-editions.py "$out/mango.apk" "$out/legacy-voice-alias.apk" --abi x86_64
+python3 .github/scripts/verify-android-editions.py "$out/mango.apk" --abi x86_64
 (cd android && ./gradlew :app:dependencies --configuration speechReleaseRuntimeClasspath) > "$out/speech-deps.txt"
 if grep -E 'com\.google\.android\.gms:|kotlinx-coroutines-play-services' "$out/speech-deps.txt"; then
   echo "Proprietary Google SDK dependency present in unified Mango";exit 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the unified GMS-free Mango Android APK and byte-identical legacy alias."""
+"""Verify the single unified GMS-free Mango Android APK."""
 from __future__ import annotations
 import argparse, hashlib, os, re, struct, subprocess, zipfile
 from pathlib import Path
@@ -76,7 +76,8 @@ def inspect(apk, abi, tool, release):
     badging=subprocess.check_output([str(executable(tool,'aapt')),'dump','badging',str(apk)],text=True,encoding='utf-8',errors='replace')
     if "application-label:'Mango'" not in badging: raise ValueError('wrong application label')
     package=re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",badging,re.M)
-    if not package or package.groups()!=('studio.folio.app','50','1.12.2'):raise ValueError('wrong package/version')
+    version=re.search(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*$',(ROOT/'pubspec.yaml').read_text(encoding='utf-8'),re.M)
+    if not version or not package or package.groups()!=('studio.folio.app',version.group(2),version.group(1)):raise ValueError('wrong package/version')
     native=re.search(r"^native-code:\s*(.*?)\s*$",badging,re.M)
     if not native or re.findall(r"'([^']+)'",native.group(1))!=[abi]:raise ValueError('wrong native ABI')
     certs=subprocess.check_output([str(executable(tool,'apksigner')),'verify','--print-certs',str(apk)],text=True,encoding='utf-8',errors='replace')
@@ -90,17 +91,15 @@ def sha256(path):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('mango',type=Path);p.add_argument('legacy_alias',type=Path)
+    p.add_argument('mango',type=Path)
     p.add_argument('--abi',choices=['arm64-v8a','x86_64'],required=True)
     p.add_argument('--release',action='store_true')
     p.add_argument('--production',action='store_true')
     a=p.parse_args()
     sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME']
     tools=Path(sdk)/'build-tools'/'35.0.0'
-    if a.mango.stat().st_size != a.legacy_alias.stat().st_size or sha256(a.mango)!=sha256(a.legacy_alias):
-        raise ValueError('Legacy Android APK alias must be byte-identical to Mango')
     _,pin=inspect(a.mango,a.abi,tools,a.release)
     if a.production and pin.lower()!='219c8cfe19159051feabd8f5c3cbadd47f2a9d2adf05b249c74e2071a5e2c859':
         raise ValueError('Production signer does not match previous stable pin')
-    print(f'Identical Android alias: SHA-256 {sha256(a.mango)}')
+    print(f'Single Mango APK: SHA-256 {sha256(a.mango)}')
 if __name__=='__main__':main()
