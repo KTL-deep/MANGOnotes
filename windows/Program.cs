@@ -45,6 +45,29 @@ internal sealed class FlutterWindow : Form
     readonly string[] arguments;
     readonly string? noteId;
     readonly bool isQuickNote;
+    bool screenProtected;
+    int privateAuthentications;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    bool ApplyCapturePolicy()
+    {
+        if (!IsHandleCreated) return false;
+        if (!screenProtected && privateAuthentications == 0)
+            return SetWindowDisplayAffinity(Handle, 0); // WDA_NONE
+        // Fall back to WDA_MONITOR on pre-2004 Windows 10.
+        return SetWindowDisplayAffinity(Handle, 0x11) || SetWindowDisplayAffinity(Handle, 1);
+    }
+
+    async Task<bool> VerifyPrivately()
+    {
+        privateAuthentications++;
+        ApplyCapturePolicy();
+        try { return await Hello.Verify(Handle); }
+        finally { privateAuthentications--; ApplyCapturePolicy(); }
+    }
     IntPtr controller, child, messenger;
     readonly Engine.MessageCallback callback;
     FileDropTarget? fileDrop;
@@ -365,6 +388,7 @@ internal sealed class FlutterWindow : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        ApplyCapturePolicy();
         TaskbarIdentity.ApplyWindowProperties(Handle);
         ApplyWindowCorners(rounded: !isFullscreen);
     }
@@ -499,6 +523,10 @@ internal sealed class FlutterWindow : Form
                 var a = json.RootElement.GetProperty("args");
                 switch (method)
                 {
+                    case "setScreenProtected":
+                        screenProtected = a.GetProperty("protected").GetBoolean();
+                        value = ApplyCapturePolicy();
+                        break;
                     case "asrLibraryPath":
                         value = AsrDecode.Supported ? AsrDecode.LibraryPath : null;
                         break;
@@ -558,7 +586,7 @@ internal sealed class FlutterWindow : Form
                             break;
                         }
                     case "authenticate":
-                        value = await Hello.Verify(Handle);
+                        value = await VerifyPrivately();
                         break;
                     case "authAvailability":
                         value = await Hello.Availability();
@@ -585,7 +613,7 @@ internal sealed class FlutterWindow : Form
                         value = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
                         break;
                     case "unprotect":
-                        if (!await Hello.Verify(Handle))
+                        if (!await VerifyPrivately())
                             throw new UnauthorizedAccessException("Windows Hello verification was cancelled or is unavailable. Set up Windows Hello in Windows Settings.");
                         value = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(a.GetProperty("data").GetString()!), null, DataProtectionScope.CurrentUser));
                         break;

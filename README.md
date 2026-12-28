@@ -1,17 +1,20 @@
 <div align="center">
-  <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="104" alt="MANGOnotes">
+  <img src="assets/brand/mango-outline.svg" width="104" alt="MANGOnotes">
   <h1>MANGOnotes</h1>
   <p>Простые заметки для Windows и Android.<br>Работают офлайн. Данные остаются у вас.</p>
 
   [![Windows](https://img.shields.io/badge/Windows-x64-64748b?style=flat-square)](#скачать)
   [![Android](https://img.shields.io/badge/Android-9%2B-64748b?style=flat-square)](#скачать)
-  [![Stable release](https://img.shields.io/badge/stable-1.12.2-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.2)
+  [![Stable release](https://img.shields.io/badge/stable-1.12.3-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.3)
 
   **[Скачать](#скачать) · [Что умеет Mango](#возможности) · [English](#english)**
 </div>
 
-## Что нового в 1.12.2
+## Что нового в 1.12.3
 
+- Новый лаконичный контурный логотип в приложении и на системных иконках Android и Windows. В интерфейсе цвет контура адаптируется к выбранной теме.
+- Скриншоты и запись экрана доступны в обычных заметках. Защищённые заметки не захватываются даже после временной разблокировки PIN: захват доступен только после полного снятия защиты. Защита при авторизации и в фоне сохраняется; шифрование заметок не менялось.
+- Улучшена вставка Markdown из ChatGPT и других источников: сохраняется доступное форматирование HTML или распознаются явные маркеры Markdown. Обычный текст без маркеров не преобразуется произвольно.
 - Кнопка чекбокса превращает текущую строку в задачу; для быстрого ввода используется стандартный Markdown: `- [ ] ` и `- [x] `. Два дефиса больше не создают задачу. Форматирование и соседние строки сохраняются.
 - Редактор распознаёт привычные сокращения Markdown при наборе: списки, чек-листы, три уровня заголовков, цитаты, жирный, курсив, зачёркивание, цветовое выделение и код. После завершения сокращения остаётся только визуальное форматирование. Обычные кнопки оформления тоже работают без служебных символов.
 - При выполнении задачи зачёркивается текст её вложенных пунктов, в том числе нумерованных списков. Сами вложенные галочки сохраняют собственный статус.
@@ -32,16 +35,16 @@
 
 ## Скачать
 
-Актуальная версия — **[1.12.2](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.2)**.
+Актуальная версия — **[1.12.3](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.3)**.
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Windows-x64-portable.zip) |
-| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Android-arm64-v8a.apk) |
+| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Windows-x64-portable.zip) |
+| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Android-arm64-v8a.apk) |
 
 ## Обновление Android и Windows
 
-Mango 1.12.2 устанавливается поверх совместимых официальных сборок 1.11.0, 1.12.0 и 1.12.1. Перед обновлением сделайте резервную копию; не удаляйте приложение. Начиная с 1.12.2 в релизе остаётся **один APK** — MANGOnotes-Android-arm64-v8a.apk. Если раньше был Mango Voice, установите этот файл поверх существующего приложения и смените фильтр автообновления. Пакет приложения и подпись сохраняются.
+Mango 1.12.3 устанавливается поверх совместимых официальных сборок 1.11.0, 1.12.0, 1.12.1 и 1.12.2. Перед обновлением сделайте резервную копию; не удаляйте приложение. Начиная с 1.12.2 в релизе остаётся **один APK** — MANGOnotes-Android-arm64-v8a.apk. Если раньше был Mango Voice, установите этот файл поверх существующего приложения и смените фильтр автообновления. Пакет приложения и подпись сохраняются.
 
 Вход через Google и обмен с Google Диском недоступны на обеих платформах. Если у вас уже настроен Nextcloud / WebDAV, он сохраняется. Если ранее был выбран Google Диск, приложение приостанавливает обмен; выберите локальную работу или Nextcloud явно. Данные не переносятся между облаками автоматически.
 
@@ -57,13 +60,13 @@ Mango не требует облачного аккаунта для локал�
 
 Разработчикам: [сборка, подпись и устройство проекта](docs/BUILD.md) · [подробный справочник возможностей](docs/PRODUCT_REFERENCE.md) · [архитектура](ARCHITECTURE.md) · [Nextcloud](WEBDAV_V2.md) · [архив Google Drive](archive/google-drive/README.md) · [TinyASR и лицензии](docs/tinyasr.md) · [тестирование](TEST_PLAN.md) · [изменения версий](CHANGELOG.md).
 
-Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/SHA256SUMS.txt).
+Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/SHA256SUMS.txt).
 
 ## English
 
 **MANGOnotes** is a compact, offline-first note-taking app for Windows and Android: rich-text editing, folders and tags, backlinks, search, checklists, tables, attachments, voice recordings, local backups and optional cloud sync.
 
-Download **v1.12.2**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.2/MANGOnotes-Android-arm64-v8a.apk).
+Download **v1.12.3**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.3/MANGOnotes-Android-arm64-v8a.apk).
 
 One Android edition: **Mango**, with Nextcloud/WebDAV and local TinyASR transcription, like Windows. Starting with v1.12.2, only the canonical MANGOnotes-Android-arm64-v8a.apk is offered. Former Mango Voice users should switch their updater filter to this filename; the package identity and signing certificate are unchanged. Google Drive is paused on both platforms without deleting local or remote data; formerly active Drive profiles require an explicit choice of local mode or Nextcloud. Back up before updating over the installed version.
 

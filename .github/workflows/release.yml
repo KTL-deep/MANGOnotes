@@ -290,7 +290,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.12.1' # Previous stable unified Mango, synthetic archived-provider data.
+          $tag = 'v1.12.2' # Previous stable unified Mango, synthetic archived-provider data.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
@@ -453,8 +453,9 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done > release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          - Стандартный синтаксис Markdown: `- [ ] ` создаёт чекбокс, `- [x] ` — выполненную задачу. Нестандартное сокращение из двух дефисов больше не создаёт чекбокс. Кнопка чекбокса по-прежнему превращает текущую строку в задачу.
-          - Соседние строки, форматирование, вложенность и состояние других задач сохраняются.
+          - Обновлён логотип Mango: лаконичный контурный знак. В интерфейсе цвет контура адаптируется к теме; системные иконки Android и Windows также обновлены.
+          - Снимки экрана и запись доступны в обычных заметках. Защищённые заметки блокируют захват даже после временной PIN-разблокировки; захват доступен только после полного снятия защиты. Защита при авторизации и в фоне сохраняется; шифрование не менялось.
+          - Улучшена вставка Markdown из ChatGPT и других источников: доступное HTML-форматирование и явные маркеры Markdown распознаются; обычный текст без разметки не преобразуется произвольно. Стандартное поведение чек-листов сохранено.
           - Windows и Android: Nextcloud/WebDAV и офлайн-расшифровка TinyASR остаются. Google Drive по-прежнему в архиве, без удаления заметок, прежней конфигурации или облачных файлов.
           - Android: один APK — MANGOnotes-Android-arm64-v8a.apk. Если ранее использовали Mango Voice, выберите этот файл и обновите фильтр автообновления. Пакет приложения и подпись совместимы; перед обновлением сделайте резервную копию, приложение не удаляйте.
           - Windows: MANGOnotes-Windows-x64-Setup.exe или MANGOnotes-Windows-x64-portable.zip.
