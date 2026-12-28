@@ -5055,50 +5055,79 @@ class NoteEditorState extends State<NoteEditor> {
     recordChange();
   }
 
+  /// Convert the logical line at the caret rather than append a new block.
+  /// A selection spanning several lines uses the existing range conversion.
   void convertTextToChecklist() {
     if (_formatSelectedLines('check')) return;
     _ensureActiveTextBlock();
-    final b = activeBlock;
-    if (b == null || b['type'] != 'text') {
-      add('check');
-      return;
-    }
-    final text = (b['text'] as String?) ?? '';
-    if (text.contains('\n')) {
-      final idx = note.blocks.indexOf(b);
-      final lines = text.split('\n');
-      b['type'] = 'check';
-      b['list'] = null;
-      b['done'] = false;
-      b['text'] = lines.first;
-      final existingCtrl = controllers[b['id']];
-      if (existingCtrl != null) {
-        existingCtrl.value = TextEditingValue(
-          text: lines.first,
-          selection: TextSelection.collapsed(offset: lines.first.length),
-        );
-      }
-      final extra = [
-        for (final line in lines.skip(1))
-          <String, dynamic>{
-            'id': uid(),
-            'type': 'check',
-            'indent': b['indent'] ?? 0,
-            'text': line,
-            'marks': <dynamic>[],
-            'done': false,
-          },
-      ];
-      note.blocks.insertAll(idx + 1, extra);
+    final block = activeBlock;
+    if (block == null || !const ['text','check'].contains(block['type'])) {
+      final anchor = note.blocks.indexOf(block ?? {});
+      final inserted = <String,dynamic>{
+        'id':uid(),'type':'check','done':false,'text':'','marks':<dynamic>[],
+      };
+      note.blocks.insert(anchor < 0 ? note.blocks.length : anchor+1, inserted);
       recordChange();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if(!mounted || !note.blocks.contains(inserted))return;
+        active=controller(inserted);activeId=inserted['id'] as String;
+        focus(activeId!).requestFocus();
+      });
       return;
     }
-    setState(() {
-      b['type'] = 'check';
-      b['list'] = null;
-      b['done'] = false;
-    });
+    final c = controller(block);
+    if (_hasComposition(c.value)) return;
+    if (block['type'] == 'check') return; // already a checklist, keep its state.
+    final index = note.blocks.indexOf(block);
+    if(index<0)return;
+    final text = c.text;
+    final sel = c.selection.isValid ? c.selection : c.lastValidSelection;
+    final caret = sel.extentOffset.clamp(0,text.length);
+    final start = caret == 0 ? 0 : text.lastIndexOf('\n',caret-1)+1;
+    final newline = text.indexOf('\n',caret);
+    final end = newline < 0 ? text.length : newline;
+    final before = start > 0;
+    final after = end < text.length;
+    final originalMarks=List<Map<String,dynamic>>.from(c.marks);
+    final id=block['id'] as String;
+    Map<String,dynamic> part(int from,int to,{required String partId}) => {
+      ...block, 'id':partId, 'text':text.substring(from,to),
+      'marks':_sliceMarks(originalMarks,from,to),
+    };
+    // Retain the original block ID for the first logical segment (existing
+    // backlinks must not be redirected to another paragraph).
+    final target=part(start,end,partId:before?uid():id);
+    _setListKind(target,'check');
+    target.remove('quote');
+    final lead=before?part(0,start-1,partId:id):null;
+    final tail=after?part(end+1,text.length,partId:uid()):null;
+    final replacement=<Map<String,dynamic>>[
+      if(lead!=null)lead,target,if(tail!=null)tail,
+    ];
+    _atomicEditDepth++;
+    try {
+      final first=replacement.first;
+      // Preserve the live instance/controller for its stable first segment.
+      block..clear()..addAll(first);
+      replacement[0]=block;
+      final current=before?target:block;
+      c.previous=block['text'] as String;
+      c.marks=List<Map<String,dynamic>>.from(block['marks'] as List);
+      c.value=TextEditingValue(text:c.previous,
+          selection:TextSelection.collapsed(offset:before?c.previous.length:caret-start));
+      note.blocks.replaceRange(index,index+1,replacement);
+      active=controller(current);
+      activeId=current['id'] as String;
+      active!.restoreSelectionPreservingPending(
+        TextSelection.collapsed(offset:caret-start));
+    } finally {_atomicEditDepth--;}
     recordChange();
+    final targetId=activeId!;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if(!mounted || activeId!=targetId)return;
+      focus(targetId).requestFocus();
+      _ensureActiveBlockVisible();
+    });
   }
 
   void toggleCheckItem(Map<String, dynamic> b, [bool? value]) {
@@ -5796,9 +5825,7 @@ class NoteEditorState extends State<NoteEditor> {
               'focus-checklist',
               lib.t('Add checklist item', 'Добавить задачу'),
               Icons.checklist_rounded,
-              () {
-                if (!_formatSelectedLines('check')) add('check');
-              },
+              convertTextToChecklist,
               selected: block?['type'] == 'check',
             ),
             FocusTool(
