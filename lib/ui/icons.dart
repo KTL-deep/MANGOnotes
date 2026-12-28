@@ -10,7 +10,6 @@ class AppIcons {
   static const IconData navBack = Icons.arrow_back_ios_new_rounded;
   static const IconData navForward = Icons.arrow_forward_ios_rounded;
   static const IconData more = Icons.more_horiz_rounded;
-  static const IconData moreVert = Icons.more_vert_rounded;
   static const IconData search = Icons.search_rounded;
   static const IconData clear = Icons.cancel_rounded;
   static const IconData close = Icons.close_rounded;

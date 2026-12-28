@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../data/search_query.dart';
 import '../models.dart';
 import '../platform.dart';
+import 'icons.dart';
 
 typedef VoiceCaptureStatus = ({bool recording, bool ready, int durationMs});
 typedef VoicePlaybackStatus = ({
@@ -633,6 +634,7 @@ class _VoiceAttachmentPlayerState extends State<VoiceAttachmentPlayer> {
                     if (hasActions)
                       PopupMenuButton<String>(
                         key: const ValueKey('voice-attachment-actions'),
+                        icon: const Icon(AppIcons.more),
                         tooltip: t('Recording actions', 'Действия с записью'),
                         padding: EdgeInsets.zero,
                         onSelected: (action) {

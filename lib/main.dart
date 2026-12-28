@@ -3478,6 +3478,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                 PopupMenuButton<String>(
                   key: const ValueKey('folders-more-menu'),
+                  icon: const Icon(AppIcons.more),
                   tooltip: lib.t('More', 'Ещё'),
                   onSelected: (value) {
                     if (value == 'collaboration') guard(_joinSharedNote);

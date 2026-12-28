@@ -8476,7 +8476,7 @@ class NoteEditorState extends State<NoteEditor> {
                         key: ValueKey('img-menu-${b['id']}'),
                         tooltip: lib.t('Image actions', 'Действия с изображением'),
                         icon: const Icon(
-                          Icons.more_vert,
+                          AppIcons.more,
                           size: 18,
                           color: Colors.white,
                         ),

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../platform.dart';
 import '../data/search_query.dart';
 import 'search_highlight.dart';
+import 'icons.dart';
 
 enum PdfDisplaySize { compact, medium, large }
 
@@ -56,6 +57,7 @@ class _PdfAttachmentPreviewState extends State<PdfAttachmentPreview> {
               ));
             },
             trailing: PopupMenuButton<PdfDisplaySize>(
+              icon: const Icon(AppIcons.more),
               tooltip: t('PDF view size', 'Размер просмотра PDF'),
               initialValue: _size,
               onSelected: (size) => setState(() {
