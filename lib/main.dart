@@ -42,6 +42,7 @@ import 'ui/swipeable_note_tile.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/compact_settings_switch.dart';
+import 'ui/optional_transcription.dart';
 import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
@@ -6342,6 +6343,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       style: const TextStyle(fontSize: 11),
                     ),
                   ],
+                  if (recognitionLegalNotice != null)
+                    recognitionLegalNotice!(context, lib.t),
                   const SizedBox(height: PanelSpacing.tight),
                   Text(
                     '${lib.portableMode ? lib.t('Portable', 'Портативная версия') : lib.t('Local storage', 'Локальное хранилище')}\n${lib.dataDirectory}',

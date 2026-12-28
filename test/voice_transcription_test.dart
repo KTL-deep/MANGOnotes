@@ -2,8 +2,22 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import '../lib/ui/voice_transcription.dart';
+import '../lib/main_voice.dart' show buildVoiceLegalNotice;
 
 void main() {
+  testWidgets('Combined build displays GPL source and no-warranty notice', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
+      Scaffold(body: buildVoiceLegalNotice(context, (en, _) => en)))));
+    await tester.tap(find.byKey(const ValueKey('asr-legal-notice')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('GNU GPLv3 or later'), findsOneWidget);
+    expect(find.textContaining('no warranty'), findsOneWidget);
+    expect(find.text('Source'), findsOneWidget);
+    expect(find.text('GPLv3'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('Recognition is preview-only until explicit insertion', (tester) async {
     String? inserted;
     final result = Completer<String>();

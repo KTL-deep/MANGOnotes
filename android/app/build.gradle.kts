@@ -124,11 +124,16 @@ val speechNotices = tasks.register<Sync>("prepareMangoVoiceNotices") {
 }
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     val speech = variant.productFlavors.any { it.second == "speech" }
-    val taskName = "pre" + variant.name.replaceFirstChar { it.uppercase() } + "Build"
+    val variantSuffix = variant.name.replaceFirstChar { it.uppercase() }
+    val taskName = "pre" + variantSuffix + "Build"
     tasks.configureEach {
         if (speech && name == taskName) dependsOn(speechNotices)
         if (speech && name == "merge" + variant.name.replaceFirstChar { it.uppercase() } + "Assets") dependsOn(speechNotices)
-        if (name == taskName) doFirst {
+        // Flutter requests some unrelated variants' preBuild tasks as part
+        // of shared asset/plugin preparation. Validate only the variant
+        // whose APK or bundle is being packaged.
+        if (name == "package" + variantSuffix || name == "bundle" + variantSuffix ||
+            name == "package" + variantSuffix + "Bundle") doFirst {
             val defines = (project.findProperty("dart-defines") as? String).orEmpty()
                 .split(",").filter { it.isNotBlank() }.map {
                     String(Base64.getDecoder().decode(it), Charsets.UTF_8)

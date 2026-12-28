@@ -28,7 +28,7 @@
 | Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/latest/download/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/latest/download/MANGOnotes-Windows-x64-portable.zip) |
 | Android 9+ (ARM64) | [APK](https://github.com/KTL-deep/MANGOnotes/releases/latest/download/MANGOnotes-Android-arm64-v8a.apk) |
 
-Официальный APK можно обновлять через [Obtainium](https://obtainium.imranr.dev/). Добавьте URL этого репозитория и укажите точный фильтр имени файла: `^MANGOnotes-Android-arm64-v8a\.apk$`. Этот фильтр предназначен для обычной версии и не должен автоматически выбирать другой вариант приложения. [Инструкция по импорту](docs/BUILD.md#obtainium).
+Официальный APK можно обновлять через [Obtainium](https://obtainium.imranr.dev/). Добавьте URL этого репозитория и укажите точный фильтр имени файла: `^MANGOnotes-Android-arm64-v8a\.apk$`. Этот фильтр предназначен для обычной версии и не должен автоматически выбирать другой вариант приложения. После публикации Mango Voice для него используйте отдельный точный фильтр `^Mango-Voice-Android-arm64-v8a\.apk$`; не оставляйте оба варианта в одном правиле автообновления. [Инструкция по импорту](docs/BUILD.md#obtainium).
 
 ## Mango и Mango Voice
 

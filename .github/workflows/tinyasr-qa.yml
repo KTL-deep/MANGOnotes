@@ -4,6 +4,9 @@ on:
     branches: [codex/tinyasr-transcription]
 permissions:
   contents: read
+concurrency:
+  group: tinyasr-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   dart-regression:
     runs-on: ubuntu-latest

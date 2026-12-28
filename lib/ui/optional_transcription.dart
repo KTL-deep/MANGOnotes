@@ -10,3 +10,11 @@ typedef OpenTranscription = Future<String?> Function(
 );
 
 OpenTranscription? openTranscription;
+
+/// Optional implementation-provided legal notices, shown only in that build.
+typedef RecognitionLegalNotice = Widget Function(
+  BuildContext context,
+  String Function(String, String) translate,
+);
+
+RecognitionLegalNotice? recognitionLegalNotice;
