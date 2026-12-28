@@ -63,8 +63,9 @@ public final class TinyAsrEditionInstrumentedTest {
       assertFalse(host.googleDriveAuth.available());
       String path=call(host,"asrLibraryPath",new JSONObject()).getString("value");
       assertTrue(new File(path).isFile());
+      for (String language : new String[]{"english","russian","ukrainian"}) {
       ByteArrayOutputStream data=new ByteArrayOutputStream();
-      try(InputStream input=ins.getContext().getAssets().open("tinyasr-english.m4a")){
+      try(InputStream input=ins.getContext().getAssets().open("tinyasr-"+language+".m4a")){
         byte[] chunk=new byte[8192];int count;
         while((count=input.read(chunk))!=-1)data.write(chunk,0,count);
       }
@@ -77,14 +78,15 @@ public final class TinyAsrEditionInstrumentedTest {
       try(RandomAccessFile r=new RandomAccessFile(wav,"r")){
         byte[] header=new byte[44];r.readFully(header);ByteBuffer b=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(1,b.getShort(20));assertEquals(1,b.getShort(22));assertEquals(16000,b.getInt(24));assertEquals(16,b.getShort(34));
-        int size=b.getInt(40);assertEquals(44L+size,r.length());assertTrue(size>=3*16000*2 && size<=5*16000*2);
+        int size=b.getInt(40);assertEquals(44L+size,r.length());assertTrue(size>=16000*2 && size<=20*16000*2);
       }
       // Only a synthetic QA asset is copied for the test executable.
-      try(InputStream from=new FileInputStream(wav);OutputStream to=target.openFileOutput("tinyasr-fixture.wav",Context.MODE_PRIVATE)){
+      try(InputStream from=new FileInputStream(wav);OutputStream to=target.openFileOutput("tinyasr-fixture-"+language+".wav",Context.MODE_PRIVATE)){
         byte[] chunk=new byte[8192];int count;while((count=from.read(chunk))!=-1)to.write(chunk,0,count);
       }
       call(host,"asrRelease",new JSONObject().put("session","not-fixture"));assertTrue(wav.exists());
       call(host,"asrRelease",new JSONObject().put("session","fixture"));assertFalse(wav.exists());
+      }
       JSONObject malformed=call(host,"asrDecode",new JSONObject().put("session","invalid").put("data","AAAA"));
       assertTrue(malformed.has("error"));
     } finally { ins.runOnMainSync(host::finish); }

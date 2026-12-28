@@ -15,6 +15,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - run: python3 .github/scripts/verify-dart-entrypoints.py
       - run: dart analyze lib test
       - run: flutter test --no-pub
   windows-native:
@@ -45,7 +46,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tinyasr-native-test-results
-          path: shots/tinyasr-qa/results.json
+          path: |
+            shots/tinyasr-qa/results.json
+            shots/tinyasr-qa/editor.png
+            shots/tinyasr-qa/russian-dark.png
+            shots/tinyasr-qa/phone.png
+            shots/tinyasr-qa/phone-list.png
       - name: Build opt-in Windows QA executable
         shell: pwsh
         run: |

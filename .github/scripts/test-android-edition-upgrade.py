@@ -58,9 +58,10 @@ def main():
     adb('shell','svc','wifi','disable');adb('shell','svc','data','disable')
     with tempfile.TemporaryDirectory() as t:
         temp=Path(t)
-        adb('install',str(a.standard));launch();initial();adb('shell','am','force-stop',APP)
+        previous=Path(os.environ['RUNNER_TEMP'])/'mango-previous-debug-x64.apk'
+        if not previous.is_file():raise ValueError('Previous stable APK missing')
+        adb('install',str(previous));launch();initial();adb('shell','am','force-stop',APP)
         adb('install','-t',str(a.standard_test))
-        instrumentation('standardExcludesVoiceEngine','mangoStandardEdition')
         existing.instrument('seedLegacyCredential','mangoLegacyUpgradeSeed')
         cipher=existing.pull(existing.CIPHER_FILE).decode()
         adb('shell','run-as',APP,'rm','-f','files/'+existing.CIPHER_FILE)
@@ -73,14 +74,20 @@ def main():
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
         adb('shell','run-as',APP,'rm','-f','files/folio.sqlite-wal','files/folio.sqlite-shm')
         adb('shell','run-as',APP,'sh','-c',"'cat > files/folio.sqlite'",data=before.read_bytes())
+        adb('install','-r',str(a.standard));launch();initial();adb('shell','am','force-stop',APP)
+        new=temp/'new';new.mkdir();verify(snapshot(new),cipher)
+        existing.instrument('verifyLegacyCredential','mangoLegacyUpgradeVerify')
+        instrumentation('standardExcludesVoiceEngine','mangoStandardEdition')
         # In-place, same user data and Android Keystore, no downgrade flag.
         adb('install','-r',str(a.speech));adb('install','-r','-t',str(a.speech_test))
         launch();initial();adb('shell','am','force-stop',APP)
         post=temp/'voice';post.mkdir();verify(snapshot(post),cipher)
         existing.instrument('verifyLegacyCredential','mangoLegacyUpgradeVerify')
         instrumentation('speechDecodesExistingM4aAndExcludesGms','mangoSpeechEdition')
-        a.wav.write_bytes(existing.pull('tinyasr-fixture.wav'))
-        adb('shell','run-as',APP,'rm','-f','files/tinyasr-fixture.wav')
+        for language in ('english','russian','ukrainian'):
+            filename='tinyasr-fixture-'+language+'.wav'
+            a.wav.with_name(filename).write_bytes(existing.pull(filename))
+            adb('shell','run-as',APP,'rm','-f','files/'+filename)
         adb('shell','am','force-stop',APP)
         adb('install','-r',str(a.standard));adb('install','-r','-t',str(a.standard_test))
         launch();initial();adb('shell','am','force-stop',APP)

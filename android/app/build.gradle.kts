@@ -47,8 +47,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = if (driveQa) 47 else 46
-        versionName = "1.10.0"
+        versionCode = if (driveQa) 48 else 47
+        versionName = "1.11.0"
     }
     flavorDimensions += "edition"
     productFlavors {
@@ -63,6 +63,7 @@ android {
             // Configured globally below for the same package and both editions.
         }
     }
+    sourceSets.getByName("speech").assets.srcDir(layout.buildDirectory.dir("generated/mangoVoiceNotices"))
     sourceSets.getByName("speech").jniLibs.srcDir(rootProject.file("../build/tinyasr-android/jniLibs"))
     sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../test/fixtures"))
     packaging.jniLibs.useLegacyPackaging = true
@@ -101,10 +102,29 @@ flutter { source = "../.." }
 
 // The edition is selected at build time, never an in-app toggle. Flutter
 // supplies these base64-encoded dart defines to Gradle; refuse mixed flavors.
+val speechNotices = tasks.register<Sync>("prepareMangoVoiceNotices") {
+    into(layout.buildDirectory.dir("generated/mangoVoiceNotices").map { it.dir("mango-voice-notices") })
+    val repository = rootProject.file("..")
+    val notices = mapOf(
+        "LICENSE" to "Mango-MIT.txt",
+        "native/tinyasr/LICENSE" to "TinyASR-GPLv3.txt",
+        "native/tinyasr/SILERO-LICENSE.txt" to "Silero-MIT.txt",
+        "native/tinyasr/ORIGIN.md" to "TinyASR-Origin.md",
+        "docs/tinyasr.md" to "Corresponding-Source.md"
+    )
+    notices.forEach { (source, destination) ->
+        from(repository.resolve(source)) { rename { destination } }
+    }
+    doFirst {
+        notices.keys.forEach { require(repository.resolve(it).isFile) { "Missing required Voice notice: $it" } }
+    }
+}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     val speech = variant.productFlavors.any { it.second == "speech" }
     val taskName = "pre" + variant.name.replaceFirstChar { it.uppercase() } + "Build"
     tasks.configureEach {
+        if (speech && name == taskName) dependsOn(speechNotices)
+        if (speech && name == "merge" + variant.name.replaceFirstChar { it.uppercase() } + "Assets") dependsOn(speechNotices)
         if (name == taskName) doFirst {
             val defines = (project.findProperty("dart-defines") as? String).orEmpty()
                 .split(",").filter { it.isNotBlank() }.map {
