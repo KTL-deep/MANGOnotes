@@ -337,7 +337,7 @@ void main() {
         await closeApp();
         app=await openApp(speech:expectedStartup,legacy:false);
         expect(app.googleDriveAvailable,false);
-        expect(app.androidSpeechFlavor,true);
+        expect(app.androidSpeechFlavor,expectedStartup); // both current flavors must pause identically
         expect(app.syncProviderChoicePending,true);
         expect(await sqlite.getSetting('syncProviderChoicePending'),'true');
         expect(app.syncProvider,'none');
