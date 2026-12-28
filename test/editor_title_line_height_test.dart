@@ -40,6 +40,7 @@ Future<NoteEditorState> openFixture(
   required double scale,
   bool dark = true,
   String accent = 'blue',
+  TargetPlatform platform = TargetPlatform.android,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 900);
@@ -54,7 +55,7 @@ Future<NoteEditorState> openFixture(
       theme: FolioTheme.build(
         dark: dark,
         accentId: accent,
-      ).copyWith(platform: TargetPlatform.android),
+      ).copyWith(platform: platform),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,
@@ -145,9 +146,14 @@ void verifyLines(
   ];
   expect(
     advances,
-    everyElement(greaterThanOrEqualTo(1.25 * fontSize * scale - 1)),
+    everyElement(greaterThanOrEqualTo(1.10 * fontSize * scale - 1)),
     reason:
         '$label advance must honor actual $fontSize sp glyphs, rounding <=1dp',
+  );
+  expect(
+    advances,
+    everyElement(lessThanOrEqualTo(1.23 * fontSize * scale + 1)),
+    reason: '$label keeps a compact line rhythm for its marked font',
   );
   expect(
     gaps,
@@ -240,8 +246,8 @@ void main() {
     );
   });
 
-  for (final width in [320.0, 390.0]) {
-    for (final scale in [1.0, 1.5, 2.0]) {
+  for (final width in [320.0, 390.0, 760.0]) {
+    for (final scale in [1.0, 1.3, 1.5, 2.0]) {
       for (final style in [
         'title',
         'heading',
@@ -254,9 +260,11 @@ void main() {
           'Wrapped $style has safe line geometry at $width x $scale',
           (tester) async {
             await loadSegoe(tester);
+            final desktop = width >= 700;
+            final sample = desktop ? '$richText $richText' : richText;
             final note = Note(
               id: 'wrapped-$style',
-              title: style == 'note-title' ? richText : 'Пример',
+              title: style == 'note-title' ? sample : 'Пример',
               blocks: [
                 if (style == 'note-title')
                   {
@@ -266,7 +274,7 @@ void main() {
                     'marks': <dynamic>[],
                   }
                 else
-                  richBlock('rich', richText, style),
+                  richBlock('rich', sample, style),
               ],
             );
             final key = GlobalKey();
@@ -276,6 +284,9 @@ void main() {
               key,
               width: width,
               scale: scale,
+              platform: desktop
+                  ? TargetPlatform.windows
+                  : TargetPlatform.android,
             );
             final controller = style == 'note-title'
                 ? editor.title
@@ -283,7 +294,7 @@ void main() {
             verifyLines(
               tester,
               field(controller),
-              richText,
+              sample,
               scale,
               '$style width=$width',
               fontSize: switch (style) {
@@ -292,10 +303,10 @@ void main() {
                 'subheading' => 20,
                 'size:28' => 28,
                 'size:32' => 32,
-                _ => 30,
+                _ => desktop ? 40 : 30,
               },
             );
-            expect(note.title, style == 'note-title' ? richText : 'Пример');
+            expect(note.title, style == 'note-title' ? sample : 'Пример');
             expect(tester.takeException(), isNull);
           },
         );

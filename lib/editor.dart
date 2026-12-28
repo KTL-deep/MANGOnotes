@@ -42,6 +42,8 @@ import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/theme.dart';
 
+const double _compactHeadingHeight = 1.14;
+
 /// A native editable text field with persisted formatting ranges,
 /// multi-color highlights, fonts/sizes/colors, rich paste, and spellcheck underlines.
 class MarkController extends SearchHighlightController {
@@ -743,6 +745,11 @@ class MarkController extends SearchHighlightController {
       });
     }
     if (bold) s = s.copyWith(fontWeight: FontWeight.w700);
+    // Large rich text needs its own compact leading rather than inheriting
+    // the paragraph's 1.32/1.38 line-height (with a non-forced strut).
+    if ((s.fontSize ?? 17) > 17) {
+      s = s.copyWith(height: _compactHeadingHeight);
+    }
     if (isLink) {
       s = s.copyWith(color: linkColor);
       if (!decorations.contains(TextDecoration.underline)) {
@@ -3524,8 +3531,8 @@ class NoteEditorState extends State<NoteEditor> {
     return TextStyle(
       fontSize: phone ? 30 : 40,
       fontWeight: FontWeight.w600,
-      // A title can wrap over glyphs with tall Cyrillic descenders.
-      height: 1.25,
+      // Preserve compact title rhythm with a non-forced strut.
+      height: 1.18,
       letterSpacing: phone ? -.65 : -1,
     );
   }
@@ -3544,11 +3551,13 @@ class NoteEditorState extends State<NoteEditor> {
       fontSize: fontSize,
       fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.normal,
       fontStyle: isQuote ? FontStyle.italic : null,
-      height: isListOrCheck
-          ? 1.25
-          : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
-                ? 1.32
-                : 1.38),
+      height: lvl <= 2
+          ? _compactHeadingHeight
+          : isListOrCheck
+              ? 1.25
+              : ((Platform.isAndroid || MediaQuery.sizeOf(context).width < 600)
+                    ? 1.32
+                    : 1.38),
     );
   }
 
