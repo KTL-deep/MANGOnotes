@@ -101,7 +101,7 @@ Future<void> capture(WidgetTester tester, GlobalKey key, String phase) async {
 
 /// Group real glyph selection boxes into visual lines, not hard line breaks.
 /// Ensure the largest glyph boxes on each adjacent line do not touch.
-void verifyLines(
+int verifyLines(
   WidgetTester tester,
   Finder f,
   String value,
@@ -161,6 +161,7 @@ void verifyLines(
     reason:
         '$label selection line boxes cannot overlap beyond rounding tolerance',
   );
+  return metrics.length;
 }
 
 /// Pixel-level measurement of the actual rendered H1, separate from the
@@ -169,8 +170,9 @@ void verifyLines(
 Future<void> verifyInkGap(
   WidgetTester tester,
   GlobalKey boundaryKey,
-  Finder f,
-) async {
+  Finder f, {
+  required int expectedRows,
+}) async {
   final origin = tester.getTopLeft(find.byKey(boundaryKey));
   final rect = tester.getRect(f).shift(-origin);
   final boundary =
@@ -205,13 +207,34 @@ Future<void> verifyInkGap(
     img.dispose();
     // Require two substantial glyph-ink bands, not isolated tiny marks.
     final actual = runs.where((r) => r.end - r.start + 1 >= 8).toList();
-    expect(actual, hasLength(2), reason: 'two discrete H1 ink bands: $runs');
-    final gap = actual[1].start - actual[0].end - 1;
-    print('H1 actual ink gap at 2x: $gap px, bands=$actual');
+    // Font and fallback metrics determine the number of wrapped lines. The
+    // independent caret/layout check already verifies that every line has a
+    // compact advance; here, ensure every expected line has separated ink.
+    expect(expectedRows, greaterThanOrEqualTo(2));
     expect(
-      gap,
-      greaterThanOrEqualTo(4),
-      reason: 'visible text lines must be separated',
+      actual,
+      hasLength(expectedRows),
+      reason: 'discrete H1 ink bands: $runs',
+    );
+    final gaps = [
+      for (var i = 1; i < actual.length; i++)
+        actual[i].start - actual[i - 1].end - 1,
+    ];
+    print('H1 actual ink gaps at 2x: $gaps px, bands=$actual, field=$y0..$y1');
+    expect(
+      gaps,
+      everyElement(greaterThanOrEqualTo(4)),
+      reason: 'every pair of visible text lines must be separated',
+    );
+    expect(
+      actual.first.start,
+      greaterThan(y0),
+      reason: 'first glyph line is not clipped at top',
+    );
+    expect(
+      actual.last.end,
+      lessThan(y1 - 1),
+      reason: 'last glyph line is not clipped at bottom',
     );
   });
 }
@@ -231,7 +254,7 @@ void main() {
     // Capture before the failing assertion; source can be compared after fix.
     await capture(tester, key, 'before');
     await capture(tester, key, 'after');
-    verifyLines(
+    final rows = verifyLines(
       tester,
       field(editor.controller(note.blocks.single)),
       screenshotText,
@@ -243,6 +266,7 @@ void main() {
       tester,
       key,
       field(editor.controller(note.blocks.single)),
+      expectedRows: rows,
     );
   });
 
