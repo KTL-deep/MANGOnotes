@@ -1812,21 +1812,29 @@ void main(List<String> args) async {
     await uiController.pump(const Duration(milliseconds: 200));
     check(libraryPane.evaluate().isNotEmpty, 'Bottom chevron restores the library');
     final workspaceMenu = find.byKey(const ValueKey('workspace-more-menu'));
-    final folderSection = find.byKey(const ValueKey('workspace-folders-visibility'));
     await uiController.tap(workspaceMenu);
+    await uiController.pump(const Duration(milliseconds: 250));
+    final menuValues = find.byWidgetPredicate(
+      (widget) => widget is PopupMenuItem<String>,
+    ).evaluate().map((element) => (element.widget as PopupMenuItem<String>).value).toList();
+    check(
+      menuValues.length == 3 &&
+          menuValues[0] == 'quick_note' &&
+          menuValues[1] == 'join_collaboration' &&
+          menuValues[2] == 'settings' &&
+          find.byKey(const ValueKey('workspace-new-note')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('workspace-folders-visibility')).evaluate().isEmpty,
+      'Windows workspace menu retains only Quick Note, shared note and Settings',
+    );
+    Navigator.of(uiController.element(find.byWidgetPredicate(
+      (widget) => widget is PopupMenuItem<String> && widget.value == 'settings',
+    ))).pop();
     await uiController.pump(const Duration(milliseconds: 250));
     check(
-      find.byKey(const ValueKey('workspace-new-note')).hitTestable().evaluate().isNotEmpty,
-      'New Note remains available in the workspace menu',
+      libraryToggle.hitTestable().evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('notes-compose')).hitTestable().evaluate().isNotEmpty,
+      'Independent folders and New Note controls remain available',
     );
-    await uiController.tap(folderSection);
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(!lib.showFolders, 'Workspace menu hides the folder section independently');
-    await uiController.tap(workspaceMenu);
-    await uiController.pump(const Duration(milliseconds: 250));
-    await uiController.tap(folderSection);
-    await uiController.pump(const Duration(milliseconds: 250));
-    check(lib.showFolders, 'Workspace menu restores the folder section');
     final globalTags = find.byKey(const ValueKey('global-tags-toggle'));
     await uiController.tap(globalTags);
     await uiController.pump(const Duration(milliseconds: 250));

@@ -783,6 +783,54 @@ void main() {
     );
   }
 
+  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
+    testWidgets('Workspace overflow avoids Windows duplicates and preserves Android tablet options ($platform)', (tester) async {
+      final calls = <Map<String, dynamic>>[];
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockDecodedMessageHandler(Native.channel, (data) async {
+        calls.add(jsonDecode(data!) as Map<String, dynamic>);
+        return '{"value":true}';
+      });
+      addTearDown(() => messenger.setMockDecodedMessageHandler(Native.channel, null));
+      await _open(tester, const Size(1280, 800));
+      final menu = _k('workspace-more-menu');
+      await _tap(tester, menu);
+      final options = find.byWidgetPredicate((w) => w is PopupMenuItem<String>);
+      final values = tester.widgetList<PopupMenuItem<String>>(options).map((w) => w.value).toList();
+      if (platform == TargetPlatform.windows) {
+        expect(values, [if (Platform.isWindows) 'quick_note', 'join_collaboration', 'settings']);
+        expect(_k('workspace-new-note'), findsNothing);
+        expect(_k('workspace-folders-visibility'), findsNothing);
+      } else {
+        expect(values, containsAllInOrder(['new_note', 'folder_section', 'fullscreen', 'join_collaboration', 'settings']));
+        expect(_k('workspace-new-note'), findsOneWidget);
+        expect(_k('workspace-folders-visibility'), findsOneWidget);
+      }
+      // A Windows build has Quick Note before the single useful separator.
+      expect(find.byType(PopupMenuDivider), Platform.isWindows || platform != TargetPlatform.windows ? findsOneWidget : findsNothing);
+      Navigator.of(tester.element(options.last)).pop();
+      await tester.pumpAndSettle();
+      if (platform == TargetPlatform.windows) {
+        expect(_k('notes-compose'), findsOneWidget);
+        final library = _k('focus-library');
+        final sidebar = _k('folder-sidebar-toggle');
+        await _tap(tester, sidebar);
+        expect(library, findsNothing);
+        await _tap(tester, sidebar);
+        expect(library, findsOneWidget);
+        if (Platform.isWindows) {
+          await _tap(tester, _k('swipe-sample'));
+          final focus = tester.state<NoteEditorState>(find.byType(NoteEditor)).titleFocus;
+          focus.requestFocus();
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+          await tester.pumpAndSettle();
+          expect(calls.where((c) => c['method'] == 'toggleFullscreen'), hasLength(1));
+        }
+      }
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
   testWidgets('Desktop chevrons mirror at the lower inner edges', (
     tester,
   ) async {

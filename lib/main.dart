@@ -3063,6 +3063,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               }
                             },
                             itemBuilder: (_) => [
+                              if (Theme.of(context).platform != TargetPlatform.windows) ...[
                                PopupMenuItem(
                                  height: PanelSpacing.target(context),
                                  key: const ValueKey('workspace-new-note'),
@@ -3082,6 +3083,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                  checked: !_foldersCollapsed,
                                  child: Text(lib.t('Folder section', 'Раздел папок')),
                                ),
+                              ],
                               if (Platform.isWindows)
                                 PopupMenuItem(
                                   height: PanelSpacing.target(context),
@@ -3101,6 +3103,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                     ],
                                   ),
                                 ),
+                              if (Theme.of(context).platform != TargetPlatform.windows)
                               PopupMenuItem(
                                 height: PanelSpacing.target(context),
                                 value: 'fullscreen',
@@ -3123,6 +3126,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   ],
                                 ),
                               ),
+                              if (Platform.isWindows || Theme.of(context).platform != TargetPlatform.windows)
                                const PopupMenuDivider(),
                                PopupMenuItem(
                                  height: PanelSpacing.target(context),
