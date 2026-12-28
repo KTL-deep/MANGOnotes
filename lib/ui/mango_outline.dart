@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'theme.dart';
 
 /// The approved Mango outline. See assets/brand/mango-outline.svg for the
-/// original three paths used for launcher artwork as well as this painter.
+/// original two paths used for launcher artwork as well as this painter.
 /// Stroke only: the existing screen surface shows through the mark.
 class MangoOutlinePainter extends CustomPainter {
   const MangoOutlinePainter(this.strokeColor);
@@ -30,13 +30,13 @@ class MangoOutlinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final scale = math.min(size.width, size.height) / 144;
+    final scale = math.min(size.width, size.height) / 128;
     if (scale <= 0) return;
     canvas.save();
-    canvas.translate((size.width - 144 * scale) / 2,
-        (size.height - 144 * scale) / 2);
+    canvas.translate((size.width - 128 * scale) / 2,
+        (size.height - 128 * scale) / 2);
     canvas.scale(scale);
-    canvas.translate(-24, -23);
+    canvas.translate(-32, -41);
     final stroke = Paint()
       ..color = strokeColor
       ..style = PaintingStyle.stroke
@@ -57,14 +57,8 @@ class MangoOutlinePainter extends CustomPainter {
       ..lineTo(111.8, 73.1)
       ..cubicTo(111.8, 79.4, 116.9, 83.2, 123.1, 83.2)
       ..lineTo(138.1, 83.2);
-    final leaf = Path()
-      ..moveTo(113.6, 50.6)
-      ..cubicTo(118.8, 39.5, 127.2, 35.4, 136.8, 35.9)
-      ..cubicTo(134.2, 46.5, 125.6, 53.8, 113.6, 50.6)
-      ..close();
     canvas.drawPath(outline, stroke);
     canvas.drawPath(foldedCorner, stroke);
-    canvas.drawPath(leaf, stroke);
     canvas.restore();
   }
 
