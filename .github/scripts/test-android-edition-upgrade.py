@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse, os, re, sqlite3, tempfile, time, hashlib, json
 from pathlib import Path
+from contextlib import closing
 from upgrade_fixture import seed, ready, legacy_settings, NOTE_ID, TITLE, BODY, FILE, DATABASE
 from importlib.machinery import SourceFileLoader
 from importlib.util import spec_from_loader, module_from_spec
@@ -28,7 +29,7 @@ DRIVE={
  'driveV1:'+BASELINE_SCOPE:json.dumps({'n:'+NOTE_ID:'b'*64},separators=(',',':')),
 }
 def verify(db,cipher,provider,pending):
-    with sqlite3.connect(db) as db:
+    with closing(sqlite3.connect(db)) as db:
         for key,value in {**legacy_settings(cipher,True),**DRIVE}.items():
             actual=db.execute('SELECT value FROM settings WHERE id=?',(key,)).fetchone()
             if actual!=(value,): raise ValueError(f'Edition changed stored setting: {key}')
@@ -80,11 +81,11 @@ def instrumentation(method,flag):
 def seed_profile(before, cipher, provider, pending):
     # The v1.11.0 application may already persist a provider, unlike the
     # legacy-v1.9 fixture. Replace that setting only in this synthetic clone.
-    with sqlite3.connect(before) as db:
+    with closing(sqlite3.connect(before)) as db:
         db.execute("DELETE FROM settings WHERE id IN ('syncProvider','syncProviderChoicePending')")
         db.commit()
     seed(before,cipher,True)
-    with sqlite3.connect(before) as db:
+    with closing(sqlite3.connect(before)) as db:
         settings={**DRIVE,'syncProvider':provider}
         if pending:settings['syncProviderChoicePending']='true'
         db.executemany('INSERT OR REPLACE INTO settings (id,value) VALUES (?,?)',settings.items())
@@ -144,9 +145,17 @@ def main():
     p.add_argument('previous_standard',type=Path);p.add_argument('previous_voice',type=Path)
     p.add_argument('unified',type=Path);p.add_argument('unified_test',type=Path)
     p.add_argument('wav',type=Path)
+    p.add_argument('--local-disposable-serial',help='Explicit local dedicated AVD serial; ANDROID_SERIAL must match')
     a=p.parse_args()
-    if os.getenv('GITHUB_ACTIONS')!='true' or not re.fullmatch(r'emulator-\d+',adb('get-serialno').stdout.decode().strip()) or adb('shell','getprop','ro.kernel.qemu').stdout.strip()!=b'1':
-        raise ValueError('Disposable CI emulator required')
+    if os.getenv('GITHUB_ACTIONS')!='true':
+        if not a.local_disposable_serial or os.getenv('ANDROID_SERIAL')!=a.local_disposable_serial:
+            raise ValueError('Explicit dedicated local AVD selection required')
+        if not re.fullmatch(r'emulator-\d+',a.local_disposable_serial):raise ValueError('Local physical devices refused')
+    serial=adb('get-serialno').stdout.decode().strip()
+    if not re.fullmatch(r'emulator-\d+',serial) or adb('shell','getprop','ro.kernel.qemu').stdout.strip()!=b'1':
+        raise ValueError('Disposable Android emulator required')
+    if a.local_disposable_serial and serial!=a.local_disposable_serial:
+        raise ValueError('Wrong emulator serial')
     if adb('shell','getprop','ro.product.cpu.abi').stdout.strip()!=b'x86_64':
         raise ValueError('x86_64 CI emulator required')
     if b'package:' in adb('shell','pm','path',APP,required=False).stdout:
