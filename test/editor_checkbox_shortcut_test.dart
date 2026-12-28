@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'editor_quote_input_test.dart' show openQuote;
-import 'editor_visual_markdown_test.dart' show plain, input, type, selectBlock;
+import 'editor_visual_markdown_test.dart' show plain, type, selectBlock;
 
 Future<void> toolbarCheck(WidgetTester tester) async {
   final f = find.byKey(const ValueKey('focus-checklist'));
