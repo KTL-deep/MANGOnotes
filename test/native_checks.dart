@@ -3526,18 +3526,36 @@ tags: [работа, #план]
           36,
       'Tags in the left sidebar are aligned to the left edge',
     );
-    await uiController.tap(find.byTooltip('New folder').first);
-    await uiController.pump(const Duration(milliseconds: 200));
+    check(
+      find.byTooltip('Create folder').evaluate().isEmpty,
+      'The device header no longer duplicates the folder creation menu',
+    );
+    await uiController.tap(find.byKey(const ValueKey('root-folder-create')));
+    await uiController.pump(const Duration(milliseconds: 220));
+    check(
+      find.byKey(const ValueKey('root-folder-create-ordinary')).evaluate().length == 1 &&
+          find.byKey(const ValueKey('root-folder-create-smart')).evaluate().length == 1,
+      'The root plus offers a single ordinary/smart folder choice',
+    );
+    await uiController.tap(find.byKey(const ValueKey('root-folder-create-ordinary')));
+    await uiController.pump(const Duration(milliseconds: 220));
     check(
       find.byKey(const ValueKey('new-folder-dialog')).evaluate().isNotEmpty &&
-          find
-              .byKey(const ValueKey('new-folder-make-smart'))
-              .evaluate()
-              .isNotEmpty,
-      'New folder dialog lets you immediately create a Smart Folder',
+          find.byKey(const ValueKey('new-folder-make-smart')).evaluate().isEmpty,
+      'Ordinary folder dialog does not duplicate the smart folder choice',
     );
     await uiController.tap(find.text('Cancel').last);
-    await uiController.pump(const Duration(milliseconds: 120));
+    await uiController.pump(const Duration(milliseconds: 230));
+    await uiController.tap(find.byKey(const ValueKey('root-folder-create')));
+    await uiController.pump(const Duration(milliseconds: 220));
+    await uiController.tap(find.byKey(const ValueKey('root-folder-create-smart')));
+    await uiController.pump(const Duration(milliseconds: 240));
+    check(
+      find.byKey(const ValueKey('smart-folder-dialog')).evaluate().isNotEmpty,
+      'Smart folder dialog opens directly from the root plus',
+    );
+    await uiController.tap(find.text('Cancel').last);
+    await uiController.pump(const Duration(milliseconds: 230));
     // Windows sends both KeyData and the corresponding flutter/keyevent
     // payload. Deliver the pair to the actual binding: calling
     // HardwareKeyboard.handleKeyEvent alone bypasses focused Shortcuts.

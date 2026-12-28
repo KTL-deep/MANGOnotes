@@ -649,10 +649,11 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                 children: [
                   DropdownButton<SmartConditionType>(
                     value: _conditions[i].type,
+                    isExpanded: MediaQuery.sizeOf(context).width < 400,
                     isDense: true,
                     items: [
                       for (final t in SmartConditionType.values)
-                        DropdownMenuItem(value: t, child: Text(_typeLabel(t))),
+                        DropdownMenuItem(value: t, child: Text(_typeLabel(t), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (t) {
                       if (t != null) {
@@ -666,6 +667,7 @@ class _SmartFolderDialogState extends State<_SmartFolderDialog> {
                   ),
                   DropdownButton<bool>(
                     value: _conditions[i].negate,
+                    isExpanded: MediaQuery.sizeOf(context).width < 400,
                     isDense: true,
                     items: [
                       DropdownMenuItem(

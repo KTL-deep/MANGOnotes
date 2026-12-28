@@ -2275,10 +2275,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       choice = await showMobileNewFolderSheet(
         context: context,
         lib: lib,
-        allowSmart: parent == null,
+        allowSmart: false,
       );
     } else {
-      final c = TextEditingController();
+      var folderName = '';
       choice = await AppMotion.showDialogAnimated<({String name, bool makeSmart})>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -2291,7 +2291,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 TextField(
-                  controller: c,
+                  onChanged: (value) => folderName = value,
                   autofocus: true,
                   decoration: InputDecoration(
                     labelText: lib.t('Name', 'Название'),
@@ -2302,23 +2302,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }
                   },
                 ),
-                if (parent == null) ...[
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    key: const ValueKey('new-folder-make-smart'),
-                    onPressed: () => Navigator.pop(
-                      ctx,
-                      (name: c.text.trim(), makeSmart: true),
-                    ),
-                    icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                    label: Text(
-                      lib.t(
-                        'Make into Smart Folder…',
-                        'Сделать умной папкой…',
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -2329,8 +2312,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () {
-                if (c.text.trim().isNotEmpty) {
-                  Navigator.pop(ctx, (name: c.text.trim(), makeSmart: false));
+                if (folderName.trim().isNotEmpty) {
+                  Navigator.pop(ctx, (name: folderName.trim(), makeSmart: false));
                 }
               },
               child: Text(lib.t('Save', 'Сохранить')),
@@ -2338,7 +2321,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ],
         ),
       );
-      c.dispose();
     }
     if (choice == null || !mounted) return;
     if (choice.makeSmart) {
@@ -3492,11 +3474,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 lib.t('Folders', 'Папки'), maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: phone ? 21 : 16, fontWeight: FontWeight.w700,
                     letterSpacing: -.3))),
-              IconButton(
+              PopupMenuButton<String>(
+                key: const ValueKey('root-folder-create'),
                 tooltip: lib.t('New folder', 'Новая папка'),
                 style: _sidebarIconStyle(phone),
-                onPressed: () => guard(() => newFolder()),
                 icon: const Icon(Icons.add, size: 21),
+                onSelected: (value) => guard(() => newFolder(smart: value == 'smart')),
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    key: const ValueKey('root-folder-create-ordinary'),
+                    height: PanelSpacing.target(context),
+                    value: 'ordinary',
+                    child: Text(lib.t('Ordinary folder', 'Обычная папка')),
+                  ),
+                  PopupMenuItem(
+                    key: const ValueKey('root-folder-create-smart'),
+                    height: PanelSpacing.target(context),
+                    value: 'smart',
+                    child: Text(lib.t('Smart folder', 'Смарт-папка')),
+                  ),
+                ],
               ),
             ]),
           ),
@@ -3541,35 +3538,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           ? cs.primary.withValues(alpha: .16)
                           : null,
                       padding: const EdgeInsetsDirectional.fromSTEB(20, 0, 12, 0),
-                      child: Row(children: [
-                        Expanded(child: Text(lib.t('On My Device', 'На устройстве'),
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant))),
-                        PopupMenuButton<String>(
-                          tooltip: lib.t('Create folder', 'Создать папку'),
-                          style: _sidebarIconStyle(phone),
-                          icon: const Icon(Icons.more_horiz, size: 18),
-                          onSelected: (v) => guard(() => newFolder(smart: v == 'smart')),
-                            itemBuilder: (_) => [
-                              PopupMenuItem(
-                                height: PanelSpacing.target(context),
-                                value: 'folder',
-                                child: Text(lib.t('New folder', 'Новая папка')),
-                              ),
-                              PopupMenuItem(
-                                height: PanelSpacing.target(context),
-                                value: 'smart',
-                                child: Text(
-                                  lib.t(
-                                    'New smart folder',
-                                    'Новая смарт-папка',
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                      ]),
+                      // Root drag target keeps its original hit area; folder
+                      // creation (including smart folders) lives in the + dialog.
+                      constraints: BoxConstraints(minHeight: phone ? 44 : 32),
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(lib.t('On My Device', 'На устройстве'),
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant)),
                     ),
                   ),
                   group([
