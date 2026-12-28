@@ -29,6 +29,8 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: dart analyze lib test
+      - name: Verify the single APK publication and signed-upgrade contract
+        run: python3 .github/scripts/test-single-android-release.py
       - name: Run Flutter regression tests
         env:
           MANGO_SAMPLE_PDF: ${{ runner.temp }}/mangonotes-export-sample.pdf
@@ -201,9 +203,9 @@ jobs:
           bash .github/scripts/build-android-release.sh "$APP_VER"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-speech-release.apk dist/MANGOnotes-Android-arm64-v8a.apk
-          cp dist/MANGOnotes-Android-arm64-v8a.apk dist/Mango-Voice-Android-arm64-v8a.apk
-          cmp dist/MANGOnotes-Android-arm64-v8a.apk dist/Mango-Voice-Android-arm64-v8a.apk
-          python3 .github/scripts/verify-release-apk.py dist/Mango-Voice-Android-arm64-v8a.apk --version "$APP_VER"
+          python3 .github/scripts/verify-release-apk.py dist/MANGOnotes-Android-arm64-v8a.apk --version "$APP_VER"
+          python3 .github/scripts/verify-android-editions.py dist/MANGOnotes-Android-arm64-v8a.apk --abi arm64-v8a --release
+          test "$(find dist -maxdepth 1 -type f -name '*.apk' | wc -l)" -eq 1
           (cd android && ./gradlew :app:dependencies --configuration speechReleaseRuntimeClasspath) > "$RUNNER_TEMP/speech-deps.txt"
           if grep -E 'com\.google\.android\.gms:|kotlinx-coroutines-play-services' "$RUNNER_TEMP/speech-deps.txt"; then
             echo "::error::Google Play Services dependency in Voice"
@@ -213,10 +215,6 @@ jobs:
         with:
           name: MANGOnotes-Android-APK
           path: dist/MANGOnotes-Android-arm64-v8a.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MANGOnotes-Android-Voice-APK
-          path: dist/Mango-Voice-Android-arm64-v8a.apk
 
   build-windows:
     name: Build Windows x64 Release
@@ -321,7 +319,7 @@ jobs:
       contents: read
 
   android-signed-upgrade:
-    name: Upgrade real 1.12.1 Mango and Voice alias with the signed unified APK
+    name: Upgrade latest and both historical 1.11.0 editions with signed Mango
     if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
     needs: build-android
     permissions:
@@ -344,7 +342,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p old
-          gh release download v1.12.1 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --output old/latest.apk
+          # Original separately built Standard and Voice apps, not the former duplicate aliases.
+          gh release download v1.11.0 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --output old/standard-1.11.0.apk
+          gh release download v1.11.0 --repo "$GITHUB_REPOSITORY" --pattern Mango-Voice-Android-arm64-v8a.apk --output old/voice-1.11.0.apk
+          printf '%s  %s\n' '5a79ba53d5853ffacc8410b4e8a5736bd51de5415ac7632815449f480613c05d' old/standard-1.11.0.apk '159b8e93cd03bb6fd14831666e83147377711a43ba2bd32c48ae4adfd322a516' old/voice-1.11.0.apk | sha256sum --check
+          echo "MANGO_PREVIOUS_VERSION=${previous#v}" >> "$GITHUB_ENV"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
           if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
             "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
@@ -360,7 +365,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: python3 .github/scripts/test-android-production-upgrade.py old/MANGOnotes-Android-arm64-v8a.apk old/Mango-Voice-Android-arm64-v8a.apk candidate/MANGOnotes-Android-arm64-v8a.apk
+          script: python3 .github/scripts/test-android-production-upgrade.py old/latest.apk old/standard-1.11.0.apk old/voice-1.11.0.apk candidate/MANGOnotes-Android-arm64-v8a.apk
 
   release:
     permissions:
@@ -408,7 +413,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Verify both signed production APKs against the currently published release
+      - name: Verify the single signed production APK against the currently published release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -418,8 +423,6 @@ jobs:
           [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid previous stable tag"; exit 1; }
           gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
             --pattern MANGOnotes-Android-arm64-v8a.apk --output "$RUNNER_TEMP/mango-previous-arm64.apk"
-          gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
-            --pattern Mango-Voice-Android-arm64-v8a.apk --output "$RUNNER_TEMP/mango-previous-voice-arm64.apk"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
           if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
             "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
@@ -427,12 +430,8 @@ jobs:
           python3 .github/scripts/verify-release-apk.py \
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk \
             --previous "$RUNNER_TEMP/mango-previous-arm64.apk" --version "${CANDIDATE_TAG#v}"
-          python3 .github/scripts/verify-release-apk.py \
-            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk \
-            --previous "$RUNNER_TEMP/mango-previous-voice-arm64.apk" --version "${CANDIDATE_TAG#v}"
           python3 .github/scripts/verify-android-editions.py \
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk \
-            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk \
             --abi arm64-v8a --release --production
           python3 .github/scripts/verify-dart-entrypoints.py
       - name: Archive corresponding source and calculate release checksums
@@ -442,10 +441,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive --format=zip --output=release/MANGOnotes-corresponding-source.zip "$GITHUB_SHA"
           python3 .github/scripts/verify-release-source.py release/MANGOnotes-corresponding-source.zip "$GITHUB_SHA"
-          cmp artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
+          test "$(find artifacts -type f -name '*.apk' | wc -l)" -eq 1
           files=(
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
-            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
             release/MANGOnotes-corresponding-source.zip
@@ -458,7 +456,7 @@ jobs:
           - Стандартный синтаксис Markdown: `- [ ] ` создаёт чекбокс, `- [x] ` — выполненную задачу. Нестандартное сокращение из двух дефисов больше не создаёт чекбокс. Кнопка чекбокса по-прежнему превращает текущую строку в задачу.
           - Соседние строки, форматирование, вложенность и состояние других задач сохраняются.
           - Windows и Android: Nextcloud/WebDAV и офлайн-расшифровка TinyASR остаются. Google Drive по-прежнему в архиве, без удаления заметок, прежней конфигурации или облачных файлов.
-          - Android: MANGOnotes-Android-arm64-v8a.apk. Второй файл Mango-Voice-Android-arm64-v8a.apk — тот же APK, оставлен для совместимости обновлений. Перед обновлением сделайте резервную копию; приложение не удаляйте.
+          - Android: один APK — MANGOnotes-Android-arm64-v8a.apk. Если ранее использовали Mango Voice, выберите этот файл и обновите фильтр автообновления. Пакет приложения и подпись совместимы; перед обновлением сделайте резервную копию, приложение не удаляйте.
           - Windows: MANGOnotes-Windows-x64-Setup.exe или MANGOnotes-Windows-x64-portable.zip.
 
           Совмещённые сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.
@@ -477,6 +475,5 @@ jobs:
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
-            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
             release/MANGOnotes-corresponding-source.zip
             release/SHA256SUMS.txt

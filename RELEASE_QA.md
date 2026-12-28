@@ -16,10 +16,10 @@ stable release record and downloads that release's public ARM64 APK. There is
 no unauthenticated API fallback and no bypass if metadata or the asset cannot
 be obtained. The production check runs in the serialized publication job, not
 only when the APK is compiled, so it compares against the newest published
-baseline at publication time. It checks both APKs with Android Build Tools
+baseline at publication time. It checks the previous and candidate canonical APKs with Android Build Tools
 35.0.0: valid APK signature, sole signer, publicly observed production signer
 fingerprint, package ID, ARM64 ABI and a strictly increasing versionCode.
-The candidate versionName must match the intended GitHub tag.
+The candidate versionName must match the intended GitHub tag. Publish exactly one APK, MANGOnotes-Android-arm64-v8a.apk. On a disposable ARM64-compatible emulator, the signed upgrade gate independently installs the latest canonical APK and the actual original v1.11.0 Standard and Voice APKs, creates a synthetic note, updates in place and verifies note retention. The old Voice filename is fetched only as a historical test fixture, never published again.
 
 The pin matches independently downloaded and verified v1.7.3 and v1.7.4 public APKs.
 A valid signature with a different certificate is a hard failure. A legitimate

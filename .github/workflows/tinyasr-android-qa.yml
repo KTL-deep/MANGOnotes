@@ -113,15 +113,14 @@ jobs:
           [[ -d "$sdk/ndk/28.2.13676358/toolchains/llvm" ]] || packages+=('ndk;28.2.13676358')
           [[ -x "$sdk/build-tools/35.0.0/apksigner" && -x "$sdk/build-tools/35.0.0/aapt" ]] || packages+=('build-tools;35.0.0')
           if (( ${#packages[@]} )); then "$tool" --sdk_root="$sdk" "${packages[@]}"; fi
-      - name: Build one ARM64 release-mode artifact and verify legacy alias (debug signed)
+      - name: Build and verify a single ARM64 release-mode APK (debug signed)
         run: |
           export MANGO_LOCAL_DEBUG_SIGNING=true
           mkdir -p "$RUNNER_TEMP/mango-editions"
           bash .github/scripts/build-tinyasr-android.sh arm64-v8a
           flutter build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
           cp build/app/outputs/flutter-apk/app-speech-release.apk "$RUNNER_TEMP/mango-editions/MANGOnotes-Android-arm64-v8a.apk"
-          cp "$RUNNER_TEMP/mango-editions/MANGOnotes-Android-arm64-v8a.apk" "$RUNNER_TEMP/mango-editions/Mango-Voice-Android-arm64-v8a.apk"
-          python3 .github/scripts/verify-android-editions.py "$RUNNER_TEMP/mango-editions/MANGOnotes-Android-arm64-v8a.apk" "$RUNNER_TEMP/mango-editions/Mango-Voice-Android-arm64-v8a.apk" --abi arm64-v8a --release
+          python3 .github/scripts/verify-android-editions.py "$RUNNER_TEMP/mango-editions/MANGOnotes-Android-arm64-v8a.apk" --abi arm64-v8a --release
           sha256sum "$RUNNER_TEMP"/mango-editions/*.apk > "$RUNNER_TEMP/mango-editions/sha256.txt"
           git archive --format=zip --output="$RUNNER_TEMP/mango-editions/Mango-Voice-corresponding-source.zip" HEAD
       - uses: actions/upload-artifact@v4

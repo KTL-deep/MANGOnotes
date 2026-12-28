@@ -2,8 +2,8 @@
 
 Starting in MANGOnotes 1.12.0, the official Windows and Android releases
 include TinyASR via the separate `lib/main_voice.dart` entrypoint.
-Android publishes one Mango speech-flavor build (Nextcloud + TinyASR)
-under both historical APK filenames; it does not bundle Google Play
+From 1.12.2, Android publishes one Mango speech-flavor APK (Nextcloud + TinyASR)
+under the canonical MANGOnotes-Android-arm64-v8a.apk filename; it does not bundle Google Play
 Services Auth. The standard `lib/main.dart` entrypoint remains for
 source development without TinyASR, not a second official Android release.
 Previously active Google Drive profiles require explicit user choice before
@@ -50,9 +50,8 @@ copyright notices are preserved under native/tinyasr/notices/.
 
 The official APK is compiled from `lib/main_voice.dart`, with the Android
 `speech` flavor. It has no GMS SDK dependencies or GMS-defined
-DEX classes. Both historical release asset filenames contain this same APK,
-with identical bytes, application ID `studio.folio.app` and the official
-signing certificate. The v1.11.0 update path is verified before publication.
+DEX classes. The canonical APK keeps application ID `studio.folio.app` and the official
+signing certificate. Signed upgrade paths from the latest release and both original v1.11.0 editions are verified before publication. Former Mango Voice users must select the canonical APK or replace their updater filter.
 
 Developer builds on Linux with Flutter 3.44.1, JDK 17, Android SDK,
 NDK 28.2.13676358, and Rust 1.91.1:

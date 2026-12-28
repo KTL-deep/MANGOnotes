@@ -20,16 +20,24 @@ def adb(*args, required=True):
 
 def app_present(): return 'package:' in adb('shell','pm','path',APP,required=False)
 
-def verify_signer(candidate, previous):
+def verify_signer(candidate, previous, expected_previous_version):
     p=Path(__file__).with_name('verify-release-apk.py')
     spec=importlib.util.spec_from_file_location('release_apk',p)
     verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
     sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME']
     tools=Path(sdk)/'build-tools'/'35.0.0'
-    if verifier.inspect(previous,tools,production=True)!=(49,'1.12.1'):
-        raise ValueError('Expected actual v1.12.1 production APK')
-    if verifier.inspect(candidate,tools,production=True)!=(50,'1.12.2'):
-        raise ValueError('Expected v1.12.2 production candidate')
+    pubspec=Path(__file__).resolve().parents[2]/'pubspec.yaml'
+    match=re.search(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*$',pubspec.read_text(encoding='utf-8'),re.M)
+    if not match: raise ValueError('Missing candidate version/build number')
+    expected_version,expected_code=match.groups()
+    old_code,old_version=verifier.inspect(previous,tools,production=True)
+    if old_version!=expected_previous_version:
+        raise ValueError('Actual published baseline version mismatch')
+    if expected_previous_version=='1.11.0' and old_code!=47:
+        raise ValueError('Historical edition build code mismatch')
+    if verifier.inspect(candidate,tools,production=True)!=(int(expected_code),expected_version) or old_code>=int(expected_code):
+        raise ValueError('Candidate identity or upgrade version mismatch')
+    return expected_version
 
 def ui():
     file='/data/local/tmp/mango-production-smoke.xml'
@@ -93,7 +101,7 @@ def verify_note(title,body):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('previous_standard',type=Path);p.add_argument('previous_voice',type=Path);p.add_argument('candidate',type=Path)
+    p.add_argument('previous_latest',type=Path);p.add_argument('previous_standard',type=Path);p.add_argument('previous_voice',type=Path);p.add_argument('candidate',type=Path)
     a=p.parse_args()
     if os.getenv('GITHUB_ACTIONS')!='true' or not re.fullmatch(r'emulator-\d+',adb('get-serialno').strip()) or adb('shell','getprop','ro.kernel.qemu').strip()!='1':
         raise ValueError('A disposable GitHub CI emulator is required')
@@ -102,14 +110,16 @@ def main():
     if app_present(): raise ValueError('Refusing to alter an existing Mango installation')
     # No account initialization or remote sync. APKs are already local.
     adb('shell','svc','wifi','disable'); adb('shell','svc','data','disable')
-    for edition,previous in [('Mango',a.previous_standard),('VoiceAlias',a.previous_voice)]:
+    previous_version=os.environ['MANGO_PREVIOUS_VERSION']
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',previous_version):raise ValueError('Invalid latest baseline version')
+    for edition,previous,version in [('Latest',a.previous_latest,previous_version),('Standard',a.previous_standard,'1.11.0'),('Voice',a.previous_voice,'1.11.0')]:
         if app_present():raise ValueError('Scenario must start with an empty emulator profile')
-        verify_signer(a.candidate,previous)
+        candidate_version=verify_signer(a.candidate,previous,version)
         title='Qa'+edition;body='Body'+edition
         adb('install',previous);launch();add_note(title,body)
         adb('shell','am','force-stop',APP)
         # Install without uninstalling, data clearing or downgrade flag.
         adb('install','-r',a.candidate);launch();verify_note(title,body)
         adb('shell','am','force-stop',APP);adb('uninstall',APP)
-        print(f'Published {edition} v1.12.1 -> signed unified Mango 1.12.2: in-place ARM64 upgrade and UI note retention passed.')
+        print(f'Published {edition} v{version} -> signed unified Mango {candidate_version}: in-place ARM64 upgrade and UI note retention passed.')
 if __name__=='__main__':main()

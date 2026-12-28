@@ -76,12 +76,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1 -Edition
 ```
 
 `Voice` в параметре скрипта означает speech flavor. Официальное приложение называется Mango и
-публикуется одной сборкой под двумя прежними именами APK с одинаковым SHA-256.
+публикуется одним файлом MANGOnotes-Android-arm64-v8a.apk. Старое имя Mango Voice больше не публикуется.
 Для разработки без TinyASR сохранена точка входа Dart lib/main.dart. Отдельной Android Gradle-сборки Standard в 1.12.2 нет. Google SDK и OAuth не нужны ни для одной сборки.
 
 ## Obtainium
 
-Добавьте репозиторий `https://github.com/KTL-deep/MANGOnotes` в [Obtainium](https://obtainium.imranr.dev/) и укажите точный фильтр APK. Используйте один фильтр — `^MANGOnotes-Android-arm64-v8a\.apk$` или прежний `^Mango-Voice-Android-arm64-v8a\.apk$`. Оба файла содержат один и тот же APK. Автоматическая установка зависит от настроек Obtainium и Android.
+Добавьте репозиторий `https://github.com/KTL-deep/MANGOnotes` в [Obtainium](https://obtainium.imranr.dev/) и укажите точный фильтр APK. Используйте только `^MANGOnotes-Android-arm64-v8a\.apk$`. Если ранее был выбран фильтр Mango Voice, замените его; package ID и подпись неизменны. Автоматическая установка зависит от настроек Obtainium и Android.
 
 <details>
 <summary>JSON для импорта Mango</summary>

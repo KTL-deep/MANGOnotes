@@ -33,7 +33,8 @@ if($LASTEXITCODE -ne 0){throw 'Android APK compilation failed.'}
 $built=Join-Path $PSScriptRoot "build\app\outputs\flutter-apk\app-speech-release.apk"
 $out=Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force $out | Out-Null
-foreach($name in 'MANGOnotes-Android-arm64-v8a.apk','Mango-Voice-Android-arm64-v8a.apk'){
-  Copy-Item $built (Join-Path $out $name) -Force
+Copy-Item -LiteralPath $built -Destination (Join-Path $out 'MANGOnotes-Android-arm64-v8a.apk') -Force
+Write-Output "Built single Mango APK in $out"
+if(Test-Path -LiteralPath (Join-Path $out 'Mango-Voice-Android-arm64-v8a.apk')){
+  Write-Warning 'An old Voice APK remains in dist from an earlier build. Do not distribute that file.'
 }
-Write-Output "Built unified Mango APK and compatibility alias in $out"
