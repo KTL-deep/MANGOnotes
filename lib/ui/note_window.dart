@@ -122,8 +122,8 @@ class _NoteWindowScreenState extends State<NoteWindowScreen>
     final cs = Theme.of(context).colorScheme;
     final n = note;
     return ScreenCapturePolicy(
-      locked: n?.locked == true && !lib.unlocked.contains(n?.id),
-      protectOnBackground: n?.locked == true,
+      protectedNote: n?.locked == true,
+      russian: lib.ru,
       child: CallbackShortcuts(
       bindings: {
         const PhysicalShortcutActivator(

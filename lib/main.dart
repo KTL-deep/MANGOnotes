@@ -238,7 +238,7 @@ class _FolioState extends State<Folio> {
           );
         },
         home: _openError != null
-            ? ScreenCapturePolicy(locked: false, child: Scaffold(
+            ? ScreenCapturePolicy(protectedNote: false, child: Scaffold(
                 body: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 620),
@@ -2477,10 +2477,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final wide = MediaQuery.sizeOf(context).width >= _wideBreakpoint;
     final medium = MediaQuery.sizeOf(context).width >= _phoneBreakpoint;
     final focusActive = _focusActive;
-    final showingProtected = (medium || mobilePage == 2) && selected?.locked == true;
+    // The editor can already paint during an interactive mobile swipe.
+    // Protect the native window for a selected protected note in every pane.
+    final showingProtected = selected?.locked == true;
     return ScreenCapturePolicy(
-      locked: showingProtected && !lib.unlocked.contains(selected?.id),
-      protectOnBackground: showingProtected,
+      protectedNote: showingProtected,
+      russian: lib.ru,
       child: Shortcuts(
       shortcuts: _buildShortcuts(),
       child: Actions(
