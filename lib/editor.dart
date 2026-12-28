@@ -27,6 +27,7 @@ import 'editor/emoji_picker.dart';
 import 'editor/link_utils.dart';
 import 'editor/link_title_lookup.dart';
 import 'editor/list_table_utils.dart';
+import 'editor/visual_inline.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
 import 'editor/table_block.dart';
@@ -612,6 +613,13 @@ class MarkController extends SearchHighlightController {
             link,
     ];
     TextStyle decorateBroken(TextStyle original, int offset) {
+      if (style?.decoration?.contains(TextDecoration.lineThrough) == true &&
+          original.decoration?.contains(TextDecoration.lineThrough) != true) {
+        original = original.copyWith(decoration: TextDecoration.combine([
+          if (original.decoration != null) original.decoration!,
+          TextDecoration.lineThrough,
+        ]));
+      }
       if (!brokenRanges.any((l) => l.start <= offset && offset < l.end)) {
         return original;
       }
@@ -1002,6 +1010,7 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   String? _softBreakBlockId;
+  ({String id, String text, int offset})? _typedListEnter;
   ({String blockId, TextEditingValue value, int count})? _pendingQuoteEnter;
 
   String document() => jsonEncode({
@@ -5176,118 +5185,239 @@ class NoteEditorState extends State<NoteEditor> {
     recordChange();
   }
 
-  /// Automatically converts a plain text line into a numbered list (`1. `),
-  /// interactive checklist (`- `), or bullet list (`* `) right when the user
-  /// types the trailing space.
-  bool handleAutoListShortcut(Map<String, dynamic> b, MarkController c) {
-    if (b['type'] != 'text' || b['list'] != null) return false;
-    final text = c.text;
-    if (text.isEmpty) return false;
-    final caret = c.selection.isValid && c.selection.isCollapsed
-        ? c.selection.baseOffset.clamp(0, text.length)
-        : text.length;
-    final lineStart = caret > 0 ? text.lastIndexOf('\n', caret - 1) + 1 : 0;
-    final nextNl = text.indexOf('\n', lineStart);
-    final lineEnd = nextNl < 0 ? text.length : nextNl;
-    final line = text.substring(lineStart, lineEnd);
-    final hit = ListUtils.detectAutoListPrefix(line);
-    if (hit == null) return false;
-    // Only trigger immediately after typing the space following the marker.
-    if (caret != lineStart + hit.prefixLength) return false;
+  Timer? _visualPrefixTimer;
+  ({Map<String,dynamic> block, MarkController ctrl, int start, String lead})? _deferredVisual;
 
-    final remaining = line.substring(hit.prefixLength);
-    final isCheck = hit.kind == 'check';
-
-    if (lineStart == 0 && lineEnd == text.length) {
-      // Single-line block: convert in place.
-      setState(() {
-        if (isCheck) {
-          b['type'] = 'check';
-          b['list'] = null;
-          b['done'] = false;
-        } else {
-          b['type'] = 'text';
-          b['list'] = hit.kind;
+  void _scheduleVisualCommit(Map<String,dynamic> b,MarkController c,int start,String lead) {
+    final pending=(block:b,ctrl:c,start:start,lead:lead);
+    _deferredVisual=pending;
+    _visualPrefixTimer?.cancel();
+    _visualPrefixTimer=Timer(const Duration(milliseconds:130),() {
+      if(!mounted || _deferredVisual!=pending)return;
+      // Do not touch preedit or abandon a pending marker while the IME is
+      // composing. Its commit will come back through the same formatter.
+      if(_hasComposition(c.value))return;
+      _deferredVisual=null;
+      final raw=c.text;
+      if(!note.blocks.contains(b)||!c.selection.isValid ||
+          !c.selection.isCollapsed || !raw.startsWith(lead) || start>raw.length)return;
+      final nl=raw.indexOf('\n',start);
+      final end=nl<0?raw.length:nl;
+      final line=raw.substring(start,end);
+      final list=ListUtils.detectAutoListPrefix(line);
+      final other=RegExp(r'^(#{1,3}|>) ').firstMatch(line);
+      final kind=list?.kind ?? const {'#':'title','##':'heading','###':'subheading','>':'quote'}[other?[1]];
+      if(kind==null)return;
+      final n=list?.prefixLength??other!.end;
+      final caret=c.selection.extentOffset;
+      if(caret<start+n)return;
+      final task=kind=='check'||kind=='checked';
+      final heading=kind=='title'||kind=='heading'||kind=='subheading';
+      final idx=note.blocks.indexOf(b);
+      final oldMarks=List<Map<String,dynamic>>.from(c.marks);
+      final first=<String,dynamic>{...b,'id':uid(),'text':raw.substring(0,start-1),
+          'marks':_sliceMarks(oldMarks,0,start-1)};
+      final segment=raw.substring(start+n,end);
+      final marks=_sliceMarks(oldMarks,start+n,end);
+      if(heading&&segment.isNotEmpty)marks.add({'a':0,'b':segment.length,'s':kind});
+      final activeLine=caret<=end;
+      final converted=<String,dynamic>{...b,'id':activeLine?b['id']:uid(),
+        'type':task?'check':'text','list':kind=='bullet'||kind=='number'?kind:null,
+        if(task)'done':kind=='checked', if(kind=='quote')'quote':true,
+        'text':segment,'marks':marks};
+      // Keep later edits/newlines as typed. A fast Enter after a list marker
+      // starts a native new item, preserving every character and mark.
+      final trail=nl<0?null:<String,dynamic>{...b,'id':activeLine?uid():b['id'],
+        'type':task?'check':'text','list':kind=='bullet'||kind=='number'?kind:null,
+        if(task)'done':false,'text':raw.substring(nl+1),
+        'marks':_sliceMarks(oldMarks,nl+1,raw.length)};
+      final target=activeLine?converted:trail!;
+      final activeText=target['text'] as String;
+      final pos=(activeLine?caret-start-n:caret-end-1).clamp(0,activeText.length);
+      _atomicEditDepth++;
+      try {
+        note.blocks.insert(idx,first);
+        if(!activeLine)note.blocks.insert(idx+1,converted);
+        b.addAll(target);
+        if(activeLine && trail!=null)note.blocks.insert(idx+2,trail);
+        c.previous=activeText;c.marks=List<Map<String,dynamic>>.from(target['marks'] as List);
+        c.value=TextEditingValue(text:activeText,selection:TextSelection.collapsed(offset:pos));
+        if(activeLine && heading && segment.isEmpty) {
+          c.pendingStyles..clear()..add(kind);c.typingOverride=true;
         }
-        b['text'] = remaining;
-      });
-      c.value = TextEditingValue(
-        text: remaining,
-        selection: const TextSelection.collapsed(offset: 0),
-      );
+      } finally {_atomicEditDepth--;}
       recordChange();
-      return true;
-    }
+    });
+  }
 
-    // Multi-line block: split preceding lines, insert the new list/checklist block,
-    // and preserve any trailing lines below.
+  /// Return the consumed prefix as the committed IME edit itself. Updating
+  /// the controller later in onChanged races a fast Android hardware/IME
+  /// event stream: the character immediately after "- " could be lost.
+  TextEditingValue? _formatInitialListPrefix(Map<String,dynamic> block,
+      MarkController c,TextEditingValue old,TextEditingValue next) {
+    final pending=_deferredVisual;
+    if(pending!=null && identical(pending.ctrl,c)) {
+      if(next.text.startsWith(pending.lead) && next.selection.isValid &&
+          next.selection.start>=pending.start) {
+        _scheduleVisualCommit(block,c,pending.start,pending.lead);
+        return next;
+      }
+      _visualPrefixTimer?.cancel();_deferredVisual=null;
+    }
+    if(block['type']!='text' || block['quote']==true ||
+       !next.selection.isValid || !next.selection.isCollapsed ||
+       _hasComposition(next) || next.text==old.text ||
+       next.selection.extentOffset!=next.text.length ||
+       c.pendingStyles.contains('mono') || SectionTree.levelOf(block)!=99) return null;
+    final start=next.text.lastIndexOf('\n')+1;
+    final marker=next.text.substring(start);
+    if(c.marks.any((m)=>(m['b'] as int)>start &&
+        (m['s']=='mono'||LinkUtils.isLinkStyle(m['s'] as String))))return null;
+    String? kind;
+    if(block['list']=='bullet' && start==0) {
+      if(marker=='[ ] ')kind='check';
+      if(marker.toLowerCase()=='[x] ')kind='checked';
+    } else if(block['list']==null) {
+      final hit=ListUtils.detectAutoListPrefix(marker);
+      if(hit?.prefixLength==marker.length) kind=hit?.kind;
+      kind ??= const {'> ':'quote','# ':'title','## ':'heading','### ':'subheading'}[marker];
+    }
+    if(kind==null)return null;
+    if(start>0 && Theme.of(context).platform==TargetPlatform.android) {
+      // Android hardware events may arrive with the old paragraph offsets
+      // while the platform is still acknowledging a large replacement. Keep
+      // the entire input untouched until this short burst has gone quiet.
+      _scheduleVisualCommit(block,c,start,next.text.substring(0,start));
+      return next;
+    }
+    if(start>0) {
+      final index=note.blocks.indexOf(block);
+      if(index<0)return null;
+      // Keep the live block/controller/focus on the *current* line. Moving
+      // focus to a newly built TextField on the next frame loses queued keys
+      // on Android; the previous plain text gets its own intact native block.
+      final previous=<String,dynamic>{...block,'id':uid(),'text':next.text.substring(0,start-1),
+          'marks':_sliceMarks(c.marks,0,start-1)};
+      note.blocks.insert(index,previous);
+      c.marks=<Map<String,dynamic>>[];
+    }
+    final task=kind=='check'||kind=='checked';
+    block['type']=task?'check':'text';
+    block['list']=kind=='bullet'||kind=='number'?kind:null;
+    if(kind=='quote')block['quote']=true;
+    if(kind=='title'||kind=='heading'||kind=='subheading') {
+      c.pendingStyles..clear()..add(kind);
+      c.typingOverride=true;
+    }
+    if(task)block['done']=kind=='checked';
+    // Flutter applies the returned value and sends it back through its single
+    // platform editing transaction; do not mutate c.value here.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if(mounted && note.blocks.contains(block)) recordChange();
+    });
+    return const TextEditingValue(text:'',selection:TextSelection.collapsed(offset:0));
+  }
+
+  bool _applyVisualInput(Map<String,dynamic> b,MarkController c) {
+    if(_hasComposition(c.value)) return false;
+    if(handleAutoDividerShortcut(b,c) || handleAutoListShortcut(b,c))return true;
+    final res=VisualInline.tryComplete(c.value,c.marks);
+    if(res==null)return false;
+    c.marks=res.marks;
+    c._mergeAdjacentMarks();
+    c.previous=res.value.text;
+    c.misspelled=const [];
+    c._spellingSnapshot=null;
+    c._spellingSuggestions=const {};
+    c.value=res.value;
+    c.pendingStyles..clear()..addAll(res.continuationStyles);
+    c.typingOverride=true;
+    return true;
+  }
+
+  /// Convert just the line at the caret to a native Mango block. Disk and
+  /// clipboard formats stay unchanged. A bullet upgrades to a task after [ ].
+  bool handleAutoListShortcut(Map<String, dynamic> b, MarkController c) {
+    if (b['type'] != 'text' || b['quote'] == true || _hasComposition(c.value) ||
+        !c.selection.isValid || !c.selection.isCollapsed) return false;
+    final text = c.text;
+    final caret = c.selection.extentOffset;
+    if (caret < 1 || caret > text.length || text[caret - 1] != ' ') return false;
+    final start = text.lastIndexOf('\n', caret - 1) + 1;
+    final endNl = text.indexOf('\n', caret);
+    final end = endNl < 0 ? text.length : endNl;
+    final marker = text.substring(start, caret);
+    String? kind;
+    if (b['list'] == 'bullet' && start == 0) {
+      if (marker == '[ ] ') kind = 'check';
+      if (marker.toLowerCase() == '[x] ') kind = 'checked';
+    } else if (b['list'] == null && SectionTree.levelOf(b) == 99) {
+      final hit = ListUtils.detectAutoListPrefix(marker);
+      if (hit?.prefixLength == marker.length) kind = hit?.kind;
+      kind ??= const {'# ': 'title', '## ': 'heading', '### ': 'subheading', '> ': 'quote'}[marker];
+    }
+    if (kind == null) return false;
     final idx = note.blocks.indexOf(b);
     if (idx < 0) return false;
-    final beforeText = lineStart > 0 ? text.substring(0, lineStart - 1) : '';
-    final afterText = lineEnd < text.length ? text.substring(lineEnd + 1) : '';
-
-    final newBlock = <String, dynamic>{
-      'id': uid(),
-      'type': isCheck ? 'check' : 'text',
-      if (!isCheck) 'list': hit.kind,
-      if (isCheck) 'done': false,
-      'indent': b['indent'] ?? 0,
-      'text': remaining,
-      'marks': <dynamic>[],
-    };
-
-    setState(() {
-      if (lineStart == 0) {
-        // Trigger was on the first line of a multi-line block.
-        b['text'] = remaining;
-        if (isCheck) {
-          b['type'] = 'check';
-          b['list'] = null;
-          b['done'] = false;
-        } else {
-          b['list'] = hit.kind;
-        }
-        c.value = TextEditingValue(
-          text: remaining,
-          selection: const TextSelection.collapsed(offset: 0),
-        );
-        if (afterText.isNotEmpty) {
-          note.blocks.insert(idx + 1, {
-            'id': uid(),
-            'type': 'text',
-            'text': afterText,
-            'marks': <dynamic>[],
-          });
-        }
-      } else {
-        b['text'] = beforeText;
-        c.value = TextEditingValue(
-          text: beforeText,
-          selection: TextSelection.collapsed(offset: beforeText.length),
-        );
-        note.blocks.insert(idx + 1, newBlock);
-        if (afterText.isNotEmpty) {
-          note.blocks.insert(idx + 2, {
-            'id': uid(),
-            'type': 'text',
-            'text': afterText,
-            'marks': <dynamic>[],
-          });
-        }
-      }
-    });
-    recordChange();
-    if (lineStart > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          final nc = controller(newBlock);
-          nc.selection = const TextSelection.collapsed(offset: 0);
-          active = nc;
-          activeId = newBlock['id'] as String;
-          focus(newBlock['id'] as String).requestFocus();
-        }
-      });
+    final styles = <String>{'title','heading','subheading'};
+    final heading = styles.contains(kind);
+    final task = kind == 'check' || kind == 'checked';
+    final value = text.substring(caret, end);
+    final marks = _sliceMarks(c.marks, caret, end);
+    if (heading && value.isNotEmpty) marks.add({'a':0,'b':value.length,'s':kind});
+    Map<String,dynamic> slice(int a, int z) => {...b, 'id':uid(),
+      'text':text.substring(a,z),'marks':_sliceMarks(c.marks,a,z)};
+    final tail = end < text.length ? slice(end+1,text.length) : null;
+    final lead = start > 0 ? slice(0,start-1) : null;
+    final built = <String,dynamic>{...b, if(lead!=null)'id':uid(),
+      'type':task?'check':'text','text':value,'marks':marks,
+      'list':kind=='bullet'||kind=='number'?kind:null,
+      if(task)'done':kind=='checked', if(kind=='quote')'quote':true};
+    void applyController(MarkController target,String val,
+        List<Map<String,dynamic>> ranges,int pos) {
+      target.previous=val;
+      target.marks=ranges;
+      target.value=TextEditingValue(text:val,selection:TextSelection.collapsed(offset:pos));
     }
+    void armHeading(MarkController target) {
+      if(heading && value.isEmpty) {
+        target.pendingStyles..clear()..add(kind!);
+        target.typingOverride=true;
+      }
+    }
+    _atomicEditDepth++;
+    try {
+      if(lead==null) {
+        b.addAll(built);
+        applyController(c,value,marks,0);
+        armHeading(c);
+      } else {
+        b['text']=lead['text']; b['marks']=lead['marks'];
+        applyController(c,b['text'] as String,
+            List<Map<String,dynamic>>.from(lead['marks'] as List), (b['text'] as String).length);
+        note.blocks.insert(idx+1,built);
+      }
+      if(tail!=null) note.blocks.insert(idx+(lead==null?1:2),tail);
+    } finally { _atomicEditDepth--; }
+    final restoreQuoteFocus=lead==null && kind=='quote' && focus(b['id'] as String).hasFocus;
+    recordChange();
+    // The native quote decoration adds a parent around the TextField. Flutter
+    // detaches the old EditableText; restore the actual IME connection, not
+    // just the controller's caret, before the next character is typed.
+    if(restoreQuoteFocus) WidgetsBinding.instance.addPostFrameCallback((_) {
+      if(!mounted || !note.blocks.contains(b))return;
+      final id=b['id'] as String;
+      active=c;activeId=id;
+      focus(id).requestFocus();
+    });
+    if(lead!=null) WidgetsBinding.instance.addPostFrameCallback((_) {
+      if(!mounted || !note.blocks.contains(built))return;
+      final next=controller(built);
+      next.selection=const TextSelection.collapsed(offset:0);
+      armHeading(next);
+      active=next; activeId=built['id'] as String;
+      focus(activeId!).requestFocus();
+    });
     return true;
   }
 
@@ -5303,7 +5433,7 @@ class NoteEditorState extends State<NoteEditor> {
       final ca = a < start ? start : a;
       final cb = b > end ? end : b;
       if (cb > ca) {
-        out.add({'a': ca - start, 'b': cb - start, 's': m['s']});
+        out.add({...m, 'a': ca - start, 'b': cb - start});
       }
     }
     return out;
@@ -5435,14 +5565,16 @@ class NoteEditorState extends State<NoteEditor> {
     return true;
   }
 
-  void continueList(Map<String, dynamic> b, String value) {
+  void continueList(Map<String, dynamic> b, String value, {int? insertedAt}) {
     if (b['type'] != 'check' && b['list'] == null) return;
-    if (_softBreakBlockId == b['id']) {
+    if (insertedAt==null && _softBreakBlockId == b['id']) {
       _softBreakBlockId = null;
       return;
     }
     if (!value.contains('\n')) return;
-    final lines = value.split('\n');
+    _softBreakBlockId=null;
+    final lines = insertedAt==null ? value.split('\n') :
+        [value.substring(0,insertedAt),value.substring(insertedAt+1)];
     final index = note.blocks.indexOf(b);
     if (lines.first.isEmpty && lines.length == 2 && lines.last.isEmpty) {
       final curIndent = b['indent'] as int? ?? 0;
@@ -5470,6 +5602,7 @@ class NoteEditorState extends State<NoteEditor> {
       b['text'] = lines.last;
       b['marks'] = shiftedMarks;
       c.marks = shiftedMarks;
+      c.previous = lines.last;
       c.value = TextEditingValue(
         text: lines.last,
         selection: const TextSelection.collapsed(offset: 0),
@@ -5510,30 +5643,31 @@ class NoteEditorState extends State<NoteEditor> {
       });
       return;
     }
-    final c = controller(b);
-    c.value = TextEditingValue(
-      text: lines.first,
-      selection: TextSelection.collapsed(offset: lines.first.length),
-    );
-    final added = [
-      for (final line in lines.skip(1))
-        <String, dynamic>{
-          'id': uid(),
-          'type': b['type'],
-          'list': b['list'],
-          'indent': b['indent'] ?? 0,
-          'text': line,
-          'marks': <dynamic>[],
-          'done': false,
-        },
-    ];
-    note.blocks.insertAll(index + 1, added);
+    final c=controller(b), oldMarks=List<Map<String,dynamic>>.from(controller(b).marks);
+    final headMarks=_sliceMarks(oldMarks,0,lines.first.length);
+    final added=<Map<String,dynamic>>[];
+    var offset=lines.first.length+1;
+    for(final line in lines.skip(1)) {
+      added.add({'id':uid(),'type':b['type'],'list':b['list'],
+        'indent':b['indent']??0,'text':line,
+        'marks':_sliceMarks(oldMarks,offset,offset+line.length),
+        if(b['type']=='check')'done':false});
+      offset+=line.length+1;
+    }
+    _atomicEditDepth++;
+    try {
+      c.previous=lines.first; c.marks=headMarks;
+      b['text']=lines.first; b['marks']=headMarks;
+      c.value=TextEditingValue(text:lines.first,
+        selection:TextSelection.collapsed(offset:lines.first.length));
+      note.blocks.insertAll(index+1,added);
+    } finally { _atomicEditDepth--; }
     recordChange();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         final next = added.last;
         final c = controller(next);
-        c.selection = TextSelection.collapsed(offset: c.text.length);
+        c.selection = const TextSelection.collapsed(offset:0);
         focus(next['id']).requestFocus();
       }
     });
@@ -6687,6 +6821,7 @@ class NoteEditorState extends State<NoteEditor> {
                       _lastBottomInset = bottomInset;
                       if (grew) _ensureActiveBlockVisible();
                     }
+                    final completedTextIds = ChecklistUtils.completedTextIds(note.blocks);
                     final gutter = phone ? 24.0 : 32.0;
                     final trailing = phone ? 18.0 : 32.0;
                     Widget inDocumentColumn(Widget child) => Padding(
@@ -6841,7 +6976,7 @@ class NoteEditorState extends State<NoteEditor> {
                                         trailing,
                                         bottomGap,
                                       ),
-                                      child: block(b),
+                                      child: block(b, completed: completedTextIds.contains(b['id'])),
                                     );
                                     return KeyedSubtree(
                                       key: ValueKey(b['id']),
@@ -7318,7 +7453,8 @@ class NoteEditorState extends State<NoteEditor> {
     _ => TextAlign.start,
   };
 
-  Widget block(Map<String, dynamic> b) {
+  Widget block(Map<String, dynamic> b, {bool completed = false}) {
+    completed = completed || (b['type'] == 'check' && b['done'] == true);
     final cs = Theme.of(context).colorScheme;
     switch (b['type']) {
       case 'divider':
@@ -7391,15 +7527,42 @@ class NoteEditorState extends State<NoteEditor> {
         final hasSelection = _rangeAnchor == null &&
             c.selection.isValid && !c.selection.isCollapsed && activeId == b['id'];
         Widget field = TextField(
+          // A quote/list can change its decoration around this same block while
+          // typing. Reparent the existing EditableText (and its IME client).
+          key: GlobalObjectKey(c),
           controller: c,
           inputFormatters: [
             TextInputFormatter.withFunction((old, next) {
+              _typedListEnter=null;
+              final liveList=b['type']=='check'||b['list']!=null;
+              if(liveList && !_hasComposition(next) && next.selection.isValid &&
+                  next.selection.isCollapsed && old.selection.isValid) {
+                final a=old.selection.start,z=old.selection.end;
+                if(z<=old.text.length && next.selection.extentOffset==a+1 &&
+                    next.text==old.text.replaceRange(a,z,'\n')) {
+                  _typedListEnter=(id:b['id'] as String,text:next.text,offset:a);
+                }
+              }
+              if(_hasComposition(old) && !_hasComposition(next) && old.text==next.text) {
+                scheduleMicrotask(() {
+                  if(mounted && c.value==next && note.blocks.contains(b)) _applyVisualInput(b,c);
+                });
+              }
+              final listCommit=_formatInitialListPrefix(b,c,old,next);
+              if(listCommit!=null) return listCommit;
               final delimiter = InlineTag.delimiter(old, next);
               if (delimiter != null) {
                 final finished = _finishInlineTag(b, old, newline: delimiter == '\n');
-                if (finished != null) return finished;
+                if (finished != null) {
+                  final offset=finished.selection.extentOffset-1;
+                  if(liveList && delimiter=='\n' && offset>=0 &&
+                      offset<finished.text.length && finished.text[offset]=='\n') {
+                    _typedListEnter=(id:b['id'] as String,text:finished.text,offset:offset);
+                  }
+                  return finished;
+                }
               }
-              final formatted=isQuote ? _formatQuoteInput(b, c, old, next) : next;
+              final formatted=b['quote']==true ? _formatQuoteInput(b, c, old, next) : next;
               _recognizeImeUrl(b,old,formatted);
               return formatted;
             }),
@@ -7413,29 +7576,19 @@ class NoteEditorState extends State<NoteEditor> {
             }
           },
           onChanged: (v) {
+            if (_hasComposition(c.value)||identical(_deferredVisual?.ctrl,c)) return;
             _preferredCaretX = -1;
-            c.maybeTransform(
-              typography: lib.typographicReplacements,
-              autoCorrect: lib.autoCorrect,
-              ru: lib.ru,
-            );
-            if (b['quote'] == true) {
-              _ensureActiveBlockVisible();
-              return;
+            final enter=_typedListEnter;
+            _typedListEnter=null;
+            if(_applyVisualInput(b,c)) { _ensureActiveBlockVisible(); return; }
+            c.maybeTransform(typography:lib.typographicReplacements,
+                autoCorrect:lib.autoCorrect,ru:lib.ru);
+            if(b['quote']==true || _handleHeadingEnter(b,c)) {
+              _ensureActiveBlockVisible();return;
             }
-            if (_handleHeadingEnter(b, c)) {
-              _ensureActiveBlockVisible();
-              return;
+            if(enter!=null && enter.id==b['id'] && enter.text==c.text) {
+              continueList(b,c.text,insertedAt:enter.offset);
             }
-            if (handleAutoDividerShortcut(b, c)) {
-              _ensureActiveBlockVisible();
-              return;
-            }
-            if (handleAutoListShortcut(b, c)) {
-              _ensureActiveBlockVisible();
-              return;
-            }
-            continueList(b, c.text);
           },
           textAlign: _resolveAlign(b),
           textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
@@ -7611,7 +7764,7 @@ class NoteEditorState extends State<NoteEditor> {
                 : isQuote
                 ? cs.onSurface.withValues(alpha: .88)
                 : cs.onSurface,
-            decoration: b['done'] == true ? TextDecoration.lineThrough : null,
+            decoration: completed ? TextDecoration.lineThrough : null,
           ),
           decoration: InputDecoration(
             hintText: b['type'] == 'check'
@@ -7674,7 +7827,8 @@ class NoteEditorState extends State<NoteEditor> {
                         'dash' => '—',
                         _ =>
                           '${ListUtils.numberFor(note.blocks, note.blocks.indexOf(b))}.',
-                      }, style: const TextStyle(fontSize: 16, height: 1.0)),
+                      }, style: TextStyle(fontSize: 16, height: 1.0,
+                        decoration: completed ? TextDecoration.lineThrough : null)),
                     ),
                   ),
                 ),
@@ -8291,6 +8445,7 @@ class NoteEditorState extends State<NoteEditor> {
 
   @override
   void dispose() {
+    _visualPrefixTimer?.cancel();
     _cancelNamedLinkTap();
     _itemSelectionFocus.dispose();
     _spellTimer?.cancel();

@@ -99,13 +99,14 @@ class Library extends ChangeNotifier {
   /// Fixed at build time on Android. The constructor permits a fixture to
   /// exercise the flavor upgrade on desktop without opening real services.
   final bool androidSpeechFlavor;
-  bool get googleDriveAvailable => !androidSpeechFlavor;
+  // Archived for all editions. No environment flag or saved profile can enable it.
+  bool get googleDriveAvailable => false;
   bool _syncProviderChoicePending = false;
   bool get syncProviderChoicePending => _syncProviderChoicePending;
   final GoogleDriveAuth? _providedDriveAuth;
   final DriveSyncStore Function(DriveAccount account)? _driveStoreFactory;
   late final GoogleDriveAuth _googleDriveAuth =
-      _providedDriveAuth ?? GoogleDriveAuth();
+      _providedDriveAuth ?? (throw StateError('Google authorization is archived.'));
   GoogleDriveAuth get googleDriveAuth {
     this._requireGoogleDriveAvailable();
     return _googleDriveAuth;

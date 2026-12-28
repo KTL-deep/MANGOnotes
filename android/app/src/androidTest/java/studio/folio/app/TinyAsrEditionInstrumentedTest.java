@@ -43,22 +43,13 @@ public final class TinyAsrEditionInstrumentedTest {
     if (error.get()!=null) throw error.get();
     return new JSONObject(result.get());
   }
-  @Test public void standardExcludesVoiceEngine() throws Exception {
-    Assume.assumeTrue(flag("mangoStandardEdition"));
-    MainActivity host = start();
-    try {
-      assertNotNull(target.getClassLoader().loadClass("com.google.android.gms.auth.api.identity.AuthorizationClient"));
-      assertTrue(call(host,"asrLibraryPath",new JSONObject()).isNull("value"));
-      assertFalse(new File(target.getApplicationInfo().nativeLibraryDir,"libtinyasr.so").exists());
-    } finally { ins.runOnMainSync(host::finish); }
-  }
   @Test public void speechDecodesExistingM4aAndExcludesGms() throws Exception {
     Assume.assumeTrue(flag("mangoSpeechEdition"));
     MainActivity host = start();
     try {
       try {
         target.getClassLoader().loadClass("com.google.android.gms.auth.api.identity.AuthorizationClient");
-        fail("GMS code present in Mango Voice");
+        fail("GMS code present in Mango");
       } catch (ClassNotFoundException expected) {}
       assertFalse(host.googleDriveAuth.available());
       String path=call(host,"asrLibraryPath",new JSONObject()).getString("value");

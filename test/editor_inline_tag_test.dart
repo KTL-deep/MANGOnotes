@@ -143,7 +143,9 @@ void main() {
       ]) {
         await input(tester, value);
         await input(tester, value + ' ');
-        expect(c.text, value + ' ');
+        // A bare # followed by space at line start is now a heading
+        // shortcut, not a tag. All other incomplete/non-tag forms stay literal.
+        expect(c.text, value == '#' ? '' : value + ' ');
         expect(note.tags, '#текст #срочно');
       }
       await input(tester, 'Вставка #новый ');

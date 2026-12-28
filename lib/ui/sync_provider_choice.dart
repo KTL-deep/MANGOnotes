@@ -6,12 +6,10 @@ class SyncProviderChoiceDialog extends StatelessWidget {
   const SyncProviderChoiceDialog({
     super.key,
     required this.russian,
-    required this.googleDriveAvailable,
-    required this.hasGoogleDriveConfig,
     required this.hasWebDavConfig,
   });
 
-  final bool russian, googleDriveAvailable, hasGoogleDriveConfig, hasWebDavConfig;
+  final bool russian, hasWebDavConfig;
 
   String t(String en, String ru) => russian ? ru : en;
 
@@ -23,23 +21,12 @@ class SyncProviderChoiceDialog extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
         child: Text(
-          googleDriveAvailable
-              ? t(
-                'Synchronization is paused after a version change. Your saved accounts and local notes are intact. Choose which library to merge with, or stay local.',
-                'После смены версии синхронизация приостановлена. Аккаунты и локальные заметки сохранены. Выберите библиотеку для объединения или работайте локально.',
-              )
-              : t(
-                'Mango Voice does not sync with Google Drive. Your saved account and local notes are intact. Choose Nextcloud / WebDAV or stay local. No cloud data is deleted.',
-                'Mango Voice не синхронизируется с Google Диском. Аккаунт и локальные заметки сохранены. Выберите Nextcloud / WebDAV или работайте локально. Облачные данные не удаляются.',
+          t(
+                'Google Drive sync is paused in this version. Your saved account and local notes are intact. Choose Nextcloud / WebDAV or stay local. No cloud data is deleted.',
+                'В этой версии синхронизация через Google Диск приостановлена. Аккаунт и локальные заметки сохранены. Выберите Nextcloud / WebDAV или работайте локально. Облачные данные не удаляются.',
               ),
         ),
       ),
-      if (googleDriveAvailable && hasGoogleDriveConfig)
-        SimpleDialogOption(
-          key: const ValueKey('choose-google-drive-provider'),
-          onPressed: () => Navigator.pop(context, 'googleDrive'),
-          child: Text(t('Use Google Drive', 'Использовать Google Диск')),
-        ),
       SimpleDialogOption(
         key: const ValueKey('choose-webdav-provider'),
         onPressed: () => Navigator.pop(

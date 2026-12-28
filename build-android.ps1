@@ -1,4 +1,4 @@
-param([string]$AndroidSdk=$env:ANDROID_HOME,[ValidateSet('Standard','Voice')][string]$Edition='Standard')
+param([string]$AndroidSdk=$env:ANDROID_HOME,[ValidateSet('Standard','Voice')][string]$Edition='Voice')
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $sdk=Join-Path $PSScriptRoot 'toolchain\flutter'
@@ -12,11 +12,8 @@ if(!(Test-Path "$sdk\.git")){
 }
 $env:ANDROID_HOME=$AndroidSdk
 $env:ANDROID_SDK_ROOT=$AndroidSdk
-$driveDefines = @()
-if($env:MANGO_GOOGLE_ANDROID_ENABLED -ceq "true"){$driveDefines += "--dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true"}
-if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "--dart-define=MANGO_GOOGLE_DRIVE_QA=true"}
-if($Edition -eq 'Voice'){
-  if($env:MANGO_GOOGLE_DRIVE_QA -ceq 'true'){throw 'Voice is incompatible with Google Drive QA.'}
+# Legacy -Edition Standard/Voice parameters now both build unified Mango.
+& {
   $ndk=$env:MANGO_ASR_NDK
   if(!$ndk){$ndk=Join-Path $AndroidSdk 'ndk\28.2.13676358'}
   $clang=Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android28-clang.cmd'
@@ -30,10 +27,13 @@ if($Edition -eq 'Voice'){
   New-Item -ItemType Directory -Force $jni | Out-Null
   Copy-Item "$env:CARGO_TARGET_DIR\aarch64-linux-android\release\libtinyasr.so" $jni
   & "$sdk\bin\flutter.bat" build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
-  $asset='app-speech-release.apk'
-}else{
-  & "$sdk\bin\flutter.bat" build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64 @driveDefines
-  $asset='app-standard-release.apk'
+  if($LASTEXITCODE -ne 0){throw 'Android APK compilation failed.'}
 }
 if($LASTEXITCODE -ne 0){throw 'Android APK compilation failed.'}
-Write-Output "Built APK: $PSScriptRoot\build\app\outputs\flutter-apk\$asset"
+$built=Join-Path $PSScriptRoot "build\app\outputs\flutter-apk\app-speech-release.apk"
+$out=Join-Path $PSScriptRoot 'dist'
+New-Item -ItemType Directory -Force $out | Out-Null
+foreach($name in 'MANGOnotes-Android-arm64-v8a.apk','Mango-Voice-Android-arm64-v8a.apk'){
+  Copy-Item $built (Join-Path $out $name) -Force
+}
+Write-Output "Built unified Mango APK and compatibility alias in $out"

@@ -178,8 +178,7 @@ typedef DriveHttp =
 typedef DriveBrowser = Future<bool> Function(Uri url);
 
 class _SecureDriveStore implements DriveAuthStore {
-  _SecureDriveStore([this.fileName = '.google-drive-auth.enc']);
-  final String fileName;
+  static const fileName = '.google-drive-auth.enc';
   Future<File> _file() async {
     final path = await Native.directory();
     return File('$path${Platform.pathSeparator}$fileName');
@@ -518,114 +517,8 @@ class _UnavailableBackend implements DriveAuthBackend {
   Future<void> clearCachedToken(String accessToken) async {}
 }
 
-DriveAuthBackend _nativeBackend() {
-  if (Platform.isAndroid) {
-    if (!const bool.fromEnvironment('MANGO_GOOGLE_ANDROID_ENABLED')) {
-      return const _UnavailableBackend(
-        DriveAuthAvailabilityReason.notConfigured,
-      );
-    }
-    return _AndroidBackend();
-  }
-  if (Platform.isWindows) {
-    const clientId = String.fromEnvironment('MANGO_GOOGLE_DESKTOP_CLIENT_ID');
-    if (clientId.isEmpty || !clientId.endsWith('.apps.googleusercontent.com')) {
-      return const _UnavailableBackend(
-        DriveAuthAvailabilityReason.notConfigured,
-      );
-    }
-    return DesktopDriveAuthBackend(
-      clientId: clientId,
-      installedClientCredential: const String.fromEnvironment(
-        'MANGO_GOOGLE_DESKTOP_CLIENT_SECRET',
-      ),
-      clientConfigStore: _SecureDriveStore('.google-drive-desktop-client.enc'),
-    );
-  }
-  return const _UnavailableBackend(
-    DriveAuthAvailabilityReason.unsupportedPlatform,
-  );
-}
-
-class _AndroidBackend implements DriveAuthBackend {
-  @override
-  bool get usesRefreshToken => false;
-  @override
-  Future<DriveAuthAvailability> availability() async {
-    // Refuse to authorize if the native package isolation and the Dart cloud
-    // namespace disagree. A test flag must never connect a production DB/root.
-    final qaProfile = await Native.tryCall('googleDriveQaProfile');
-    if (qaProfile != const bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA')) {
-      return const DriveAuthAvailability(
-        DriveAuthAvailabilityReason.notConfigured,
-      );
-    }
-    return DriveAuthAvailability(
-      await Native.tryCall('googleDriveAvailability') == true
-          ? DriveAuthAvailabilityReason.ready
-          : DriveAuthAvailabilityReason.playServicesUnavailable,
-    );
-  }
-
-  @override
-  Future<DriveTokens?> request({
-    required bool interactive,
-    required bool chooseAccount,
-    String? email,
-    String? refreshToken,
-    String? previousAccessToken,
-  }) async {
-    dynamic response;
-    try {
-      response = await Native.call('googleDriveAuthorize', {
-        'interactive': interactive,
-        'chooseAccount': chooseAccount,
-        if (email != null) 'email': email,
-        if (previousAccessToken != null)
-          'previousAccessToken': previousAccessToken,
-      }).timeout(Duration(seconds: interactive ? 180 : 20));
-    } catch (_) {
-      throw const DriveAuthException(DriveAuthCode.network);
-    }
-    if (response is! Map) {
-      throw const DriveAuthException(DriveAuthCode.invalidResponse);
-    }
-    switch (response['status']) {
-      case 'cancelled':
-        return null;
-      case 'reauth':
-        throw const DriveAuthException(DriveAuthCode.reauthRequired);
-      case 'unavailable':
-        throw const DriveAuthException(DriveAuthCode.unavailable);
-      case 'busy':
-        throw const DriveAuthException(DriveAuthCode.busy);
-      case 'ok':
-        final token = response['accessToken'];
-        final scopes = response['scopes'];
-        if (token is! String ||
-            scopes is! List ||
-            scopes.any((s) => s is! String)) {
-          throw const DriveAuthException(DriveAuthCode.invalidResponse);
-        }
-        // GMS owns the token's actual validity. Request it again at most every
-        // five minutes, and clear the rejected cache entry on HTTP 401.
-        return DriveTokens(
-          accessToken: token,
-          scopes: scopes.cast<String>().toSet(),
-          expiresAt: DateTime.now().add(const Duration(minutes: 5)),
-        );
-      default:
-        throw const DriveAuthException(DriveAuthCode.network);
-    }
-  }
-
-  @override
-  Future<void> clearCachedToken(String accessToken) async {
-    await Native.tryCall('googleDriveClearToken', {
-      'accessToken': accessToken,
-    }).timeout(const Duration(seconds: 10), onTimeout: () => null);
-  }
-}
+DriveAuthBackend _nativeBackend() => const _UnavailableBackend(
+    DriveAuthAvailabilityReason.notConfigured);
 
 String _randomUrl(int bytes) {
   final random = Random.secure();

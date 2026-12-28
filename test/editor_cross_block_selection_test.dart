@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -188,7 +189,7 @@ void main() {
       'Add / Edit Link',
       'Add checklist item',
       'Lists and indents',
-      'Attach a file',
+      Platform.isWindows || Platform.isAndroid ? 'Attachments' : 'Attach a file',
       'Highlight',
       'Underline',
       'Strikethrough',

@@ -7,14 +7,20 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Explicitly separate local/debug QA from signing the public APK.
+val debugSigningOnly = System.getenv("MANGO_LOCAL_DEBUG_SIGNING") == "true"
+val requireReleaseSigning = System.getenv("MANGO_REQUIRE_RELEASE_SIGNING") == "true"
+if (debugSigningOnly && requireReleaseSigning) {
+    throw GradleException("Release signing and local-only debug signing cannot be combined.")
+}
 val keystoreProps = Properties()
 val keystorePropsFile = rootProject.file("key.properties")
-if (keystorePropsFile.exists()) {
+if (!debugSigningOnly && keystorePropsFile.exists()) {
     keystoreProps.load(FileInputStream(keystorePropsFile))
 }
 
 fun signingProp(propKey: String, envKey: String): String? =
-    (keystoreProps.getProperty(propKey) ?: System.getenv(envKey))?.trim()?.takeIf { it.isNotEmpty() }
+    if (debugSigningOnly) null else (keystoreProps.getProperty(propKey) ?: System.getenv(envKey))?.trim()?.takeIf { it.isNotEmpty() }
 
 val releaseStoreFilePath = signingProp("storeFile", "ANDROID_KEYSTORE_PATH")
 val releaseStorePassword = signingProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
@@ -27,13 +33,22 @@ val hasReleaseSigning =
     releaseKeyPassword != null &&
     file(releaseStoreFilePath).exists()
 
-// Only the explicitly requested signed QA artifact gets a separate package.
-// The ordinary build retains studio.folio.app and never uses the QA manifest.
-val driveQa = System.getenv("MANGO_GOOGLE_DRIVE_QA") == "true"
-if (driveQa && !hasReleaseSigning) {
-    throw GradleException("The isolated Google Drive QA APK requires the verified release signing key.")
+// Production release jobs set this guard and cannot fall back to debug signing.
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException("A public Android release requires the permanent signing key.")
 }
 
+// Gradle otherwise packages every prebuilt JNI source, even when Flutter
+// AOT was compiled for one ABI. Restrict JNI to the same explicit targets.
+val androidTargets = (project.findProperty("target-platform") as? String)
+    ?.split(",")?.filter { it.isNotBlank() } ?: listOf("android-arm64", "android-x64")
+val androidAbis = androidTargets.map {
+    when (it) {
+        "android-arm64" -> "arm64-v8a"
+        "android-x64" -> "x86_64"
+        else -> throw GradleException("Unsupported Android TinyASR target: $it")
+    }
+}.toSet()
 android {
     namespace = "studio.folio.app"
     compileSdk = flutter.compileSdkVersion
@@ -43,33 +58,27 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     defaultConfig {
-        applicationId = if (driveQa) "studio.folio.app.qa" else "studio.folio.app"
+        applicationId = "studio.folio.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = if (driveQa) 48 else 47
-        versionName = "1.11.0"
+        versionCode = 48
+        versionName = "1.12.0"
+        ndk { abiFilters.addAll(androidAbis) }
     }
     flavorDimensions += "edition"
     productFlavors {
-        create("standard") {
-            dimension = "edition"
-            manifestPlaceholders["mangoAppLabel"] = if (driveQa) "MANGOnotes Test" else "Mango"
-        }
         create("speech") {
             dimension = "edition"
-            manifestPlaceholders["mangoAppLabel"] = if (driveQa) "Mango Voice Test" else "Mango Voice"
+            manifestPlaceholders["mangoAppLabel"] = "Mango"
             // Dart opens a filesystem path; APK installer must extract the library.
             // Configured globally below for the same package and both editions.
         }
     }
     sourceSets.getByName("speech").assets.srcDir(layout.buildDirectory.dir("generated/mangoVoiceNotices"))
-    sourceSets.getByName("speech").jniLibs.srcDir(rootProject.file("../build/tinyasr-android/jniLibs"))
+    sourceSets.getByName("speech").jniLibs.srcDir(layout.buildDirectory.dir("generated/mangoAsrJni"))
     sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../test/fixtures"))
     packaging.jniLibs.useLegacyPackaging = true
-    if (driveQa) {
-        sourceSets.getByName("main").manifest.srcFile("src/driveQa/AndroidManifest.xml")
-    }
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
@@ -93,15 +102,14 @@ android {
 }
 
 dependencies {
-    add("standardImplementation", "com.google.android.gms:play-services-auth:22.0.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 flutter { source = "../.." }
 
-// The edition is selected at build time, never an in-app toggle. Flutter
-// supplies these base64-encoded dart defines to Gradle; refuse mixed flavors.
+// Android always links TinyASR and excludes archived Google Drive transport.
+// Keep the internal speech flavor ID for existing tooling and require the capabilities.
 val speechNotices = tasks.register<Sync>("prepareMangoVoiceNotices") {
     into(layout.buildDirectory.dir("generated/mangoVoiceNotices").map { it.dir("mango-voice-notices") })
     val repository = rootProject.file("..")
@@ -122,13 +130,29 @@ val speechNotices = tasks.register<Sync>("prepareMangoVoiceNotices") {
         notices.keys.forEach { require(repository.resolve(it).isFile) { "Missing required Voice notice: $it" } }
     }
 }
+val prepareAsrJni = tasks.register<Sync>("prepareMangoAsrJni") {
+    into(layout.buildDirectory.dir("generated/mangoAsrJni"))
+    inputs.property("abis", androidAbis.sorted().joinToString(","))
+    for (abi in androidAbis) {
+        from(rootProject.file("../build/tinyasr-android/jniLibs/$abi")) {
+            include("libtinyasr.so")
+            into(abi)
+        }
+    }
+}
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    val speech = variant.productFlavors.any { it.second == "speech" }
     val variantSuffix = variant.name.replaceFirstChar { it.uppercase() }
     val taskName = "pre" + variantSuffix + "Build"
     tasks.configureEach {
-        if (speech && name == taskName) dependsOn(speechNotices)
-        if (speech && name == "merge" + variant.name.replaceFirstChar { it.uppercase() } + "Assets") dependsOn(speechNotices)
+        if (name == taskName) dependsOn(speechNotices, prepareAsrJni)
+        if (name == "merge${variantSuffix}JniLibFolders") dependsOn(prepareAsrJni)
+        if (name == "merge" + variantSuffix + "Assets") dependsOn(speechNotices)
+        // Avoid stale Flutter AOT objects in an incremental Android build.
+        if (name in setOf("merge${variantSuffix}JniLibFolders", "merge${variantSuffix}NativeLibs",
+            "strip${variantSuffix}DebugSymbols", "package${variantSuffix}")) {
+            outputs.upToDateWhen { false }
+            outputs.cacheIf { false }
+        }
         // Flutter requests some unrelated variants' preBuild tasks as part
         // of shared asset/plugin preparation. Validate only the variant
         // whose APK or bundle is being packaged.
@@ -141,12 +165,14 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
             fun enabled(key: String) = defines.contains(key + "=true")
             val entrypoint = (project.findProperty("target") as? String).orEmpty().replace('\\', '/')
             val voiceEntrypoint = entrypoint == "lib/main_voice.dart" || entrypoint.endsWith("/lib/main_voice.dart")
-            val standardEntrypoint = entrypoint.isEmpty() || entrypoint == "lib/main.dart" || entrypoint.endsWith("/lib/main.dart")
-            if ((!speech && !standardEntrypoint) || speech != voiceEntrypoint ||
-                speech != enabled("MANGO_ANDROID_SPEECH_FLAVOR") ||
-                speech != enabled("MANGO_TINYASR_ENABLED") ||
-                (speech && enabled("MANGO_GOOGLE_ANDROID_ENABLED"))) {
-                throw GradleException("Mango edition and Dart capabilities do not match.")
+            if (!voiceEntrypoint || !enabled("MANGO_ANDROID_SPEECH_FLAVOR") ||
+                !enabled("MANGO_TINYASR_ENABLED") || enabled("MANGO_GOOGLE_ANDROID_ENABLED") ||
+                enabled("MANGO_GOOGLE_DRIVE_QA") || enabled("MANGO_EDITOR_QA")) {
+                throw GradleException("Android must use the unified, TinyASR-enabled Mango entry point.")
+            }
+            for (abi in androidAbis) {
+                val lib = rootProject.file("../build/tinyasr-android/jniLibs/$abi/libtinyasr.so")
+                require(lib.isFile) { "Missing required TinyASR library for $abi" }
             }
         }
     }

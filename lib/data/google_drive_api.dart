@@ -176,7 +176,7 @@ void _validateGoogleUri(Uri uri) {
 /// https://developers.google.com/workspace/drive/api/guides/manage-uploads
 /// https://developers.google.com/workspace/drive/api/guides/search-files
 /// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
-const mangoDriveQaMode = bool.fromEnvironment('MANGO_GOOGLE_DRIVE_QA');
+const mangoDriveQaMode = false;
 
 class GoogleDriveApi implements DriveSyncStore {
   GoogleDriveApi({

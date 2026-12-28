@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Verify binary separation for the two Android editions, no private keys read."""
+"""Verify the unified GMS-free Mango Android APK and byte-identical legacy alias."""
 from __future__ import annotations
-import argparse, os, re, struct, subprocess, zipfile
+import argparse, hashlib, os, re, struct, subprocess, zipfile
 from pathlib import Path
 
 def dex_classes(data: bytes):
@@ -40,65 +40,67 @@ NOTICES = {
 }
 ROOT = Path(__file__).resolve().parents[2]
 
-def inspect(apk, edition, abi, tool, release):
+def executable(tool: Path, name: str) -> Path:
+    suffix = '.bat' if name == 'apksigner' else '.exe'
+    result = tool / (name + suffix if os.name == 'nt' else name)
+    if not result.is_file(): raise ValueError(f'Android SDK tool missing: {name}')
+    return result
+
+def inspect(apk, abi, tool, release):
     with zipfile.ZipFile(apk) as z:
         names=z.namelist()
+        if len(set(names)) != len(names): raise ValueError('duplicate APK members')
         dex=[n for n in names if re.fullmatch(r'classes(?:\d+)?\.dex',n)]
         if not dex:raise ValueError('missing dex')
         google=sum(c.startswith('Lcom/google/android/gms/') for n in dex for c in dex_classes(z.read(n)))
         asr=[n for n in names if re.search(r'(^|/)libtinyasr\.so$',n)]
-        if edition=='speech':
-            if google or asr!=[f'lib/{abi}/libtinyasr.so']:
-                raise ValueError('Voice APK contains GMS classes or incorrect ASR library')
-        else:
-            if not google or asr:
-                raise ValueError('Mango APK missing GMS or containing ASR native library')
+        if google or asr!=[f'lib/{abi}/libtinyasr.so']:
+            raise ValueError('Mango APK contains GMS classes or incorrect ASR library')
         prefix='assets/mango-voice-notices/'
         packaged={n[len(prefix):] for n in names if n.startswith(prefix) and not n.endswith('/')}
-        if edition=='speech':
-            if packaged!=set(NOTICES):
-                raise ValueError('Voice missing licensing/provenance assets')
-            for name, source in NOTICES.items():
-                if z.read(prefix+name)!=(ROOT/source).read_bytes():
-                    raise ValueError('Voice notice failed exact byte verification: '+name)
-        elif packaged:
-            raise ValueError('Standard contains Voice-only licensing assets')
+        if packaged!=set(NOTICES): raise ValueError('Mango missing TinyASR licensing/provenance assets')
+        for name, source in NOTICES.items():
+            if z.read(prefix+name)!=(ROOT/source).read_bytes():
+                raise ValueError('Mango notice failed exact byte verification: '+name)
+        library=z.read(asr[0])
+        machine={'arm64-v8a':183,'x86_64':62}[abi]
+        if len(library)<64 or library[:6]!=b'\x7fELF\x02\x01' or struct.unpack_from('<H',library,18)[0]!=machine:
+            raise ValueError('TinyASR ELF architecture does not match packaged ABI')
         if release:
             app=z.read(f'lib/{abi}/libapp.so')
-            api=b'tinyasr_load_file'
-            if (api in app)!=(edition=='speech'):
-                raise ValueError('Dart AOT TinyASR code separation failed')
-    manifest=subprocess.check_output([str(tool/'aapt'),'dump','xmltree',str(apk),'AndroidManifest.xml'],text=True)
-    if edition=='speech' and re.search(r'com\.google\.android\.gms|GoogleApiActivity',manifest):
-        raise ValueError('Voice manifest references GMS')
-    badging=subprocess.check_output([str(tool/'aapt'),'dump','badging',str(apk)],text=True)
-    label='Mango Voice' if edition=='speech' else 'Mango'
-    if f"application-label:'{label}'" not in badging:
-        raise ValueError('wrong edition label')
+            if b'tinyasr_load_file' not in app:
+                raise ValueError('Dart AOT TinyASR entry point is absent')
+    manifest=subprocess.check_output([str(executable(tool,'aapt')),'dump','xmltree',str(apk),'AndroidManifest.xml'],text=True,encoding='utf-8',errors='replace')
+    if re.search(r'com\.google\.android\.gms|GoogleApiActivity',manifest):
+        raise ValueError('Mango manifest references GMS')
+    badging=subprocess.check_output([str(executable(tool,'aapt')),'dump','badging',str(apk)],text=True,encoding='utf-8',errors='replace')
+    if "application-label:'Mango'" not in badging: raise ValueError('wrong application label')
     package=re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",badging,re.M)
-    if not package or package.groups()!=('studio.folio.app','47','1.11.0'):raise ValueError('wrong package')
-    if f"'{abi}'" not in re.search(r"^native-code:.*$",badging,re.M).group():
-        raise ValueError('wrong native ABI')
-    certs=subprocess.check_output([str(tool/'apksigner'),'verify','--print-certs',str(apk)],text=True)
+    if not package or package.groups()!=('studio.folio.app','48','1.12.0'):raise ValueError('wrong package/version')
+    native=re.search(r"^native-code:\s*(.*?)\s*$",badging,re.M)
+    if not native or re.findall(r"'([^']+)'",native.group(1))!=[abi]:raise ValueError('wrong native ABI')
+    certs=subprocess.check_output([str(executable(tool,'apksigner')),'verify','--print-certs',str(apk)],text=True,encoding='utf-8',errors='replace')
     pins=re.findall(r'Signer #\d+ certificate SHA-256 digest:\s*([0-9a-f]{64})',certs,re.I)
     if len(pins)!=1:raise ValueError('unexpected signer count')
-    print(f'{label} {abi}: {google} GMS-defined classes, {len(asr)} TinyASR libraries; manifest/AOT checked')
+    print(f'Mango {abi}: {google} GMS-defined classes, {len(asr)} TinyASR libraries; manifest/AOT checked')
     return package.groups(),pins[0]
+
+def sha256(path):
+    with path.open('rb') as handle: return hashlib.file_digest(handle,'sha256').hexdigest()
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('standard',type=Path);p.add_argument('speech',type=Path)
+    p.add_argument('mango',type=Path);p.add_argument('legacy_alias',type=Path)
     p.add_argument('--abi',choices=['arm64-v8a','x86_64'],required=True)
     p.add_argument('--release',action='store_true')
     p.add_argument('--production',action='store_true')
     a=p.parse_args()
     sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME']
     tools=Path(sdk)/'build-tools'/'35.0.0'
-    standard=inspect(a.standard,'standard',a.abi,tools,a.release)
-    speech=inspect(a.speech,'speech',a.abi,tools,a.release)
-    if a.production and standard[1].lower()!='219c8cfe19159051feabd8f5c3cbadd47f2a9d2adf05b249c74e2071a5e2c859':
+    if a.mango.stat().st_size != a.legacy_alias.stat().st_size or sha256(a.mango)!=sha256(a.legacy_alias):
+        raise ValueError('Legacy Android APK alias must be byte-identical to Mango')
+    _,pin=inspect(a.mango,a.abi,tools,a.release)
+    if a.production and pin.lower()!='219c8cfe19159051feabd8f5c3cbadd47f2a9d2adf05b249c74e2071a5e2c859':
         raise ValueError('Production signer does not match previous stable pin')
-    if standard!=speech:
-        raise ValueError('editions have different package, version or signer')
-    print('Same package, versionCode/versionName and signer for both editions.')
+    print(f'Identical Android alias: SHA-256 {sha256(a.mango)}')
 if __name__=='__main__':main()

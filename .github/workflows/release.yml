@@ -14,7 +14,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   analyze:
@@ -63,7 +63,7 @@ jobs:
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -77,13 +77,23 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Install pinned TinyASR toolchain for the x86_64 test device
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91.1 --profile minimal
+          rustup target add --toolchain 1.91.1 x86_64-linux-android
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+          if [[ ! -x "$sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'ndk;28.2.13676358'
+          fi
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build previous release source for x86_64 synthetic upgrade
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,7 +114,7 @@ jobs:
       - name: Run real Android PDF, widgets and release upgrade smoke
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider') }}
+          MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) }}
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
@@ -120,7 +130,7 @@ jobs:
           if-no-files-found: warn
 
   build-android:
-    name: Build Android APK (ARM64)
+    name: Build unified Mango APK (ARM64)
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     runs-on: ubuntu-latest
@@ -138,6 +148,7 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Configure permanent Android release signing
+        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -151,110 +162,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
             echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
-            echo "Configured permanent release keystore."
-          else
-            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing. Configure the 4 secrets to enable seamless in-place APK upgrades and Obtainium updates."
-            echo "RELEASE_SIGNED=false" >> "$GITHUB_ENV"
-            if [[ "$GITHUB_REF" == refs/tags/v* ]] || [[ "$GITHUB_REF" == refs/heads/main && "${{ contains(github.event.head_commit.message, '[release]') }}" == true ]]; then
-              echo "::error::Release signing credentials are required."
-              exit 1
-            fi
-          fi
-      - name: Build Android Release APK
-        env:
-          MANGO_GOOGLE_ANDROID_ENABLED: ${{ vars.MANGO_GOOGLE_ANDROID_ENABLED }}
-          MANGO_PRODUCTION_RELEASE: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) }}
-        shell: bash
-        run: |
-          if [[ "${MANGO_PRODUCTION_RELEASE,,}" == true && "$MANGO_GOOGLE_ANDROID_ENABLED" != true ]]; then
-            echo '::error::Production Google Drive Android configuration is required.'
-            exit 1
-          fi
-          APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          bash .github/scripts/build-android-release.sh "$APP_VER"
-      - name: Locate preinstalled Android SDK manager
-        shell: bash
-        run: |
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
-          tool="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$tool"
-          "$tool" --sdk_root="$sdk" --version
-          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-      - name: Verify built Android APK
-        shell: bash
-        run: |
-          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
-          if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
-            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
-          fi
-          APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          python3 .github/scripts/verify-release-apk.py \
-            build/app/outputs/flutter-apk/app-release.apk --version "$APP_VER"
-      - name: Rename APK artifact (Obtainium-friendly ABI filename)
-        run: |
-          mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-Android-arm64-v8a.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MANGOnotes-Android-APK
-          path: dist/MANGOnotes-Android-arm64-v8a.apk
-
-      # Separate signed applicationId, not an update to the user's normal app.
-      # These artifacts are not used by the production publish job.
-      - name: Build isolated Google Drive Test Android APK
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider'
-        env:
-          MANGO_GOOGLE_ANDROID_ENABLED: 'true'
-          MANGO_GOOGLE_DRIVE_QA: 'true'
-        shell: bash
-        run: |
-          if [[ "${RELEASE_SIGNED:-false}" != true ]]; then
-            echo "QA package requires the registered production signing certificate."
-            exit 1
-          fi
-          APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          bash .github/scripts/build-android-release.sh "$APP_VER"
-          python3 .github/scripts/verify-drive-qa-apk.py \
-            build/app/outputs/flutter-apk/app-release.apk --version "$APP_VER" --version-code 48
-          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-GoogleDrive-Test-Android-arm64-v8a.apk
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider'
-        with:
-          name: MANGOnotes-GoogleDrive-Test-Android
-          path: dist/MANGOnotes-GoogleDrive-Test-Android-arm64-v8a.apk
-
-  build-android-voice:
-    name: Build Mango Voice APK (ARM64)
-    if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
-    needs: analyze
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: gradle
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.44.1'
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - name: Configure permanent Android release signing
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
-            echo "ANDROID_KEYSTORE_PATH=$(pwd)/android/app/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "MANGO_REQUIRE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
             echo "Configured permanent release keystore."
           else
             echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing. Configure the 4 secrets to enable seamless in-place APK upgrades and Obtainium updates."
@@ -283,19 +191,24 @@ jobs:
           [[ -x "$sdk/build-tools/35.0.0/apksigner" && -x "$sdk/build-tools/35.0.0/aapt" ]] || packages+=('build-tools;35.0.0')
           if (( ${#packages[@]} )); then "$tool" --sdk_root="$sdk" "${packages[@]}"; fi
           bash .github/scripts/build-tinyasr-android.sh arm64-v8a
-      - name: Build Mango Voice without Google SDK
+      - name: Build unified Mango without Google SDK
         run: |
           APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          flutter build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 \
-            --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true --dart-define="APP_VERSION=$APP_VER"
+          bash .github/scripts/build-android-release.sh "$APP_VER"
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-speech-release.apk dist/Mango-Voice-Android-arm64-v8a.apk
+          cp build/app/outputs/flutter-apk/app-speech-release.apk dist/MANGOnotes-Android-arm64-v8a.apk
+          cp dist/MANGOnotes-Android-arm64-v8a.apk dist/Mango-Voice-Android-arm64-v8a.apk
+          cmp dist/MANGOnotes-Android-arm64-v8a.apk dist/Mango-Voice-Android-arm64-v8a.apk
           python3 .github/scripts/verify-release-apk.py dist/Mango-Voice-Android-arm64-v8a.apk --version "$APP_VER"
           (cd android && ./gradlew :app:dependencies --configuration speechReleaseRuntimeClasspath) > "$RUNNER_TEMP/speech-deps.txt"
           if grep -E 'com\.google\.android\.gms:|kotlinx-coroutines-play-services' "$RUNNER_TEMP/speech-deps.txt"; then
             echo "::error::Google Play Services dependency in Voice"
             exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MANGOnotes-Android-APK
+          path: dist/MANGOnotes-Android-arm64-v8a.apk
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Android-Voice-APK
@@ -326,6 +239,8 @@ jobs:
       - run: flutter pub get
       - run: flutter precache --windows
       - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Verify archived profile with native Windows SQLite
+        run: flutter test --no-pub --reporter expanded test/archived_drive_windows_test.dart test/sync_provider_choice_test.dart
       - name: Run native Windows end-to-end checks
         shell: pwsh
         run: |
@@ -342,21 +257,12 @@ jobs:
           if-no-files-found: warn
       - name: Build Windows Release (Setup EXE + Portable ZIP)
         env:
-          MANGO_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.MANGO_GOOGLE_DESKTOP_CLIENT_ID }}
           MANGO_TINYASR_ENABLED: 'true'
-          MANGO_PRODUCTION_RELEASE: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) }}
-          MANGO_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))) && secrets.MANGO_GOOGLE_DESKTOP_CLIENT_SECRET || '' }}
         shell: pwsh
         run: |
-          if ($env:MANGO_PRODUCTION_RELEASE -eq 'true' -and (!$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -or !$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET)) { throw 'Production Google Drive Desktop configuration is required.' }
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
-          try {
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
-            if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
-            if ($env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -and ((Test-Path build/compile.log) -or (Test-Path build/snapshot.log) -or (Test-Path build/app.dill))) { throw 'Protected compiler intermediates were not cleared.' }
-          } finally {
-            Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
-          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ZipName MANGOnotes-Windows-x64-portable.zip
           if ($LASTEXITCODE -ne 0) { throw 'Windows release package failed.' }
           foreach($file in @('tinyasr.dll','licenses/TinyASR-GPLv3.txt','licenses/Mango-MIT.txt','licenses/Silero-VAD-MIT.txt','licenses/dart-sky_engine/LICENSE','licenses/source-provenance.txt')) {
@@ -375,23 +281,23 @@ jobs:
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/setup-python@v5
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
         with:
           python-version: '3.12'
       - name: Test real Setup upgrade and Portable startup
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
-          if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'No verified previous Windows release tag' }
+          $tag = 'v1.11.0' # Last stable that supported Google, on both platforms.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
+          $oldZip = Join-Path $env:RUNNER_TEMP 'mango-previous-portable.zip'
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-portable.zip --output $oldZip
+          if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Portable could not be downloaded' }
           & .\.github\scripts\test-windows-upgrade.ps1 -PreviousSetup $previous `
             -CandidateSetup dist\MANGOnotes-Windows-x64-Setup.exe `
-            -PortableZip dist\MANGOnotes-Windows-x64-portable.zip
+            -PortableZip dist\MANGOnotes-Windows-x64-portable.zip -PreviousPortableZip $oldZip -ArchiveGoogleDrive
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Windows-Artifacts
@@ -401,54 +307,63 @@ jobs:
 
       # The Windows QA binary is packaged only as a separate Portable ZIP.
       # No QA installer is produced; the normal artifacts above are unchanged.
-      - name: Build isolated Google Drive Test Windows Portable
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          MANGO_GOOGLE_DRIVE_QA: 'true'
-          MANGO_GOOGLE_DESKTOP_CLIENT_ID: '485104184529-kdoe2fsu4mj7jmmuveqcg69226b33pa4.apps.googleusercontent.com'
-          MANGO_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.MANGO_GOOGLE_DESKTOP_CLIENT_SECRET }}
-        shell: pwsh
-        run: |
-          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
-          $qaDir = Join-Path $PWD 'build\windows\x64\runner\DriveQA'
-          if (!$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET) { throw 'Protected Google Desktop build configuration is required for automatic-login QA.' }
-          try {
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -OutDir $qaDir
-            if ($LASTEXITCODE -ne 0) { throw 'Google Drive Test build failed.' }
-            if ((Test-Path build/compile.log) -or (Test-Path build/snapshot.log) -or (Test-Path build/app.dill)) { throw 'Protected compiler intermediates were not cleared.' }
-          } finally {
-            Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ReleaseDir $qaDir -ZipName MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
-          if ($LASTEXITCODE -ne 0) { throw 'Google Drive Test ZIP failed.' }
-          Copy-Item packages\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip dist\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip -Force
-      - uses: actions/setup-python@v5
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          python-version: '3.12'
-      - name: Verify isolated Windows QA profile and refusal of normal library
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        shell: pwsh
-        run: |
-          & .\.github\scripts\test-drive-qa-portable.ps1 -PortableZip dist\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          name: MANGOnotes-GoogleDrive-Test-Windows
-          path: dist/MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
 
   android-edition-qa:
-    name: Validate Mango and Mango Voice editions
+    name: Validate unified Android and upgrades from both former editions
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
     needs: analyze
     uses: ./.github/workflows/tinyasr-android-qa.yml
     permissions:
       contents: read
 
+  android-signed-upgrade:
+    name: Upgrade real 1.11.0 Standard and Voice with the signed unified APK
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
+    needs: build-android
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MANGOnotes-Android-APK
+          path: candidate
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch exact published installables (no signing keys on this runner)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p old
+          gh release download v1.11.0 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+          if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
+          fi
+      - name: Enable ephemeral emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: python3 .github/scripts/test-android-production-upgrade.py old/MANGOnotes-Android-arm64-v8a.apk old/Mango-Voice-Android-arm64-v8a.apk candidate/MANGOnotes-Android-arm64-v8a.apk
+
   release:
+    permissions:
+      contents: write
     name: Publish GitHub Release
     if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
-    needs: [build-android, build-android-voice, build-windows, android-native-qa, android-edition-qa]
+    needs: [build-android, build-windows, android-native-qa, android-edition-qa, android-signed-upgrade]
     concurrency:
       group: mangonotes-production-publish
       cancel-in-progress: false
@@ -476,6 +391,14 @@ jobs:
             if [[ "$rc" == 0 ]]; then echo "Tag $tag already exists; refusing to overwrite an existing release."; exit 1; fi
             if [[ "$rc" != 2 ]]; then echo "Unable to verify tag availability."; exit 1; fi
           fi
+          # Never update an existing release. Distinguish an authenticated 404
+          # from unavailable API/rate-limit or other errors (fail closed).
+          set +e
+          result=$(gh api -i "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>&1)
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then echo "Release already exists; refusing to mutate it"; exit 1; fi
+          grep -Eq '^HTTP/[^ ]+ 404( |$)' <<<"$result" || { echo "Could not verify release absence"; exit 1; }
           echo "name=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
@@ -491,6 +414,8 @@ jobs:
           [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid previous stable tag"; exit 1; }
           gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
             --pattern MANGOnotes-Android-arm64-v8a.apk --output "$RUNNER_TEMP/mango-previous-arm64.apk"
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
+            --pattern Mango-Voice-Android-arm64-v8a.apk --output "$RUNNER_TEMP/mango-previous-voice-arm64.apk"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK is required}}"
           if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
             "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
@@ -500,7 +425,7 @@ jobs:
             --previous "$RUNNER_TEMP/mango-previous-arm64.apk" --version "${CANDIDATE_TAG#v}"
           python3 .github/scripts/verify-release-apk.py \
             artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk \
-            --previous "$RUNNER_TEMP/mango-previous-arm64.apk" --version "${CANDIDATE_TAG#v}"
+            --previous "$RUNNER_TEMP/mango-previous-voice-arm64.apk" --version "${CANDIDATE_TAG#v}"
           python3 .github/scripts/verify-android-editions.py \
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk \
             artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk \
@@ -510,7 +435,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive --format=zip --output=release/MANGOnotes-corresponding-source.zip "$GITHUB_SHA"
+          python3 .github/scripts/verify-release-source.py release/MANGOnotes-corresponding-source.zip "$GITHUB_SHA"
+          cmp artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
           files=(
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
@@ -523,23 +451,15 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done > release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          ## Mango: заметки, голос и синхронизация
+          ## Mango 1.12: редактор и офлайн-расшифровка
 
-          - **Windows** — оба способа синхронизации, Nextcloud и Google Drive, плюс локальная расшифровка голосовых записей.
-          - **Mango (Android)** — привычная версия с Nextcloud и Google Drive, без TinyASR.
-          - **Mango Voice (Android)** — Nextcloud и офлайн-расшифровка TinyASR, без Google Drive.
+          - Маркеры Markdown при наборе превращаются в оформление; при выделении текст остаётся обычным редактируемым текстом. Завершение родительской задачи зачёркивает её вложенные пункты, не меняя их собственных галочек.
+          - Android и Windows: локальная расшифровка голосовых заметок с TinyASR после разовой загрузки модели. Синхронизация через Nextcloud / WebDAV остаётся.
+          - Вход через Google и синхронизация Drive приостановлены. Если раньше был выбран Google Диск, Mango оставит заметки локально и предложит выбор. В Nextcloud ничего не переносится автоматически, удалённое содержимое не меняется.
+          - Для Android скачайте MANGOnotes-Android-arm64-v8a.apk. Второе имя Mango-Voice-Android-arm64-v8a.apk сохранено для обновлений: это побайтово тот же APK. Перед установкой поверх 1.11.0 сохраните резервную копию; приложение не удаляйте.
+          - Windows: установщик MANGOnotes-Windows-x64-Setup.exe либо переносимый архив MANGOnotes-Windows-x64-portable.zip.
 
-          Оба Android APK поддерживают запись и воспроизведение голоса. Для расшифровки выберите русский, английский или украинский язык; после разовой загрузки проверенной модели (~35 МБ) интернет не нужен. Результат можно исправить перед вставкой.
-
-          Для смены Android-варианта установите другой APK поверх текущего, не удаляя приложение. Сделайте резервную копию. При недоступности Google Drive приложение остановит обмен и предложит выбрать Nextcloud или локальный режим; сохранённые настройки не удаляются.
-
-          ## Файлы
-          - `MANGOnotes-Android-arm64-v8a.apk` — Mango, прежнее имя для совместимости обновлений.
-          - `Mango-Voice-Android-arm64-v8a.apk` — Mango Voice.
-          - `MANGOnotes-Windows-x64-Setup.exe` — установщик Windows.
-          - `MANGOnotes-Windows-x64-portable.zip` — портативная версия Windows.
-
-          Сборки с TinyASR: GPLv3-or-later; исходники и уведомления: `MANGOnotes-corresponding-source.zip`. Контрольные суммы: `SHA256SUMS.txt`.
+          Бинарные сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.
           NOTES
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

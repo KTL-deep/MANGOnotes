@@ -47,13 +47,12 @@ import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
-import 'ui/google_drive_settings.dart';
 import 'ui/sync_provider_choice.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.11.0',
+  defaultValue: '1.12.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -5751,8 +5750,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         barrierDismissible: false,
         builder: (_) => SyncProviderChoiceDialog(
           russian: lib.ru,
-          googleDriveAvailable: lib.googleDriveAvailable && !mangoDriveQaMode,
-          hasGoogleDriveConfig: lib.hasGoogleDriveConfig,
           hasWebDavConfig: lib.hasWebDavConfig,
         ),
       );
@@ -6035,6 +6032,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
               const SizedBox(height: PanelSpacing.tight),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue:
                     const [
                       'off',
@@ -6052,23 +6050,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 items: [
                   DropdownMenuItem(
                     value: 'off',
-                    child: Text(lib.t('Off', 'Выкл')),
+                    child: Text(lib.t('Off', 'Выкл'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'bottomRight',
-                    child: Text(lib.t('Bottom right', 'Правый нижний')),
+                    child: Text(lib.t('Bottom right', 'Правый нижний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'bottomLeft',
-                    child: Text(lib.t('Bottom left', 'Левый нижний')),
+                    child: Text(lib.t('Bottom left', 'Левый нижний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'topRight',
-                    child: Text(lib.t('Top right', 'Правый верхний')),
+                    child: Text(lib.t('Top right', 'Правый верхний'), overflow: TextOverflow.ellipsis),
                   ),
                   DropdownMenuItem(
                     value: 'topLeft',
-                    child: Text(lib.t('Top left', 'Левый верхний')),
+                    child: Text(lib.t('Top left', 'Левый верхний'), overflow: TextOverflow.ellipsis),
                   ),
                 ],
                 onChanged: (v) async {
@@ -6209,7 +6207,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 lib.t('Sync provider: ', 'Способ синхронизации: ')+
                   switch(lib.syncProvider) {
                     'webdav' when lib.hasWebDavConfig=>'Nextcloud / WebDAV',
-                    'googleDrive' when lib.googleDriveAvailable && lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
                     _=>lib.t('None','Не настроен'),
                   },
                 key:const ValueKey('active-sync-provider'),
@@ -6232,50 +6229,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (mounted) setState(() => selected = null);
               },
             ),
-            if (lib.googleDriveAvailable) ...[
-            const SizedBox(height:PanelSpacing.section),
-            const Divider(height:1),
-            const SizedBox(height:PanelSpacing.field),
-            ListenableBuilder(
-              listenable:lib,
-              builder:(context,_)=>GoogleDriveSettings(
-                key:const ValueKey('google-drive-settings'),
-                russian:lib.ru,
-                auth:lib.googleDriveAuth,
-                account:lib.googleDriveAccount,
-                active:lib.syncProvider=='googleDrive' && lib.hasGoogleDriveConfig,
-                otherProviderActive:lib.syncProvider=='webdav' && lib.hasWebDavConfig,
-                syncing:lib.syncing || lib.changingSyncProvider,
-                syncOnStartup:lib.googleDriveSyncOnStartup,
-                syncOnEdit:lib.googleDriveSyncOnEdit,
-                syncError:lib.syncProvider=='googleDrive'?lib.lastSyncError:'',
-                onConnect:({required chooseAccount,required confirmAccount}) async {
-                  await lib.connectGoogleDrive(
-                    chooseAccount:chooseAccount,confirmAccount:confirmAccount);
-                  if(mounted)setState(()=>selected=null);
-                },
-                onDisconnect:lib.disconnectGoogleDrive,
-                onActivate:()=>lib.setActiveSyncProvider('googleDrive'),
-                onSync:() async {
-                  await lib.syncActiveProvider();
-                  if(mounted)setState(()=>selected=null);
-                },
-                onPreferences:lib.saveGoogleDrivePreferences,
-              ),
-            ),
-            ] else ...[
-              const SizedBox(height: PanelSpacing.field),
-              Text(
-                lib.t(
-                  'Google Drive is unavailable in Mango Voice. Saved account settings are retained for Mango.',
-                  'Google Диск недоступен в Mango Voice. Настройки аккаунта сохранены для Mango.',
-                ),
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
-              ),
-            ],
             const SizedBox(height: PanelSpacing.section),
             Container(
               key: const ValueKey('settings-version-card'),
@@ -6302,7 +6255,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     children: [
                       if (Platform.isAndroid || lib.androidSpeechFlavor)
                         Text(
-                          lib.androidSpeechFlavor ? 'Mango Voice' : 'Mango',
+                          'Mango',
                           key: const ValueKey('android-flavor-label'),
                           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                         )
@@ -6336,8 +6289,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       lib.androidSpeechFlavor
                           ? lib.t('Offline transcription · Nextcloud / WebDAV',
                               'Офлайн-распознавание · Nextcloud / WebDAV')
-                          : lib.t('Google Drive · Nextcloud / WebDAV',
-                              'Google Диск · Nextcloud / WebDAV'),
+                          : 'Nextcloud / WebDAV',
                       key: const ValueKey('android-flavor-capabilities'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 11),

@@ -215,8 +215,6 @@ public class MainActivity extends FlutterActivity {
           case "open": { File dir = new File(getCacheDir(), "preview"); dir.mkdirs(); File f = new File(dir, safe(a.getString("name"))); try (FileOutputStream s = new FileOutputStream(f)) { s.write(Base64.decode(a.getString("data"), Base64.DEFAULT)); } Uri uri = Uri.parse("content://" + getPackageName() + ".preview/" + Uri.encode(f.getName())); Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, getContentResolver().getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(intent); ok(reply, true); break; }
           case "googleDriveQaProfile": ok(reply, isDriveQa()); break;
           case "googleDriveAvailability": ok(reply, googleDriveAuth.available()); break;
-          case "googleDriveAuthorize": googleDriveAuth.authorize(a, reply); break;
-          case "googleDriveClearToken": googleDriveAuth.clear(a, reply); break;
           case "openUrl": { String raw = a.getString("url").trim(); Uri uri = Uri.parse(raw); String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(); if (scheme.equals("javascript") || scheme.equals("vbscript") || scheme.equals("data") || scheme.isEmpty()) throw new IllegalArgumentException("Unsupported URI scheme."); startActivity(new Intent(Intent.ACTION_VIEW, uri)); ok(reply, true); break; }
           case "authenticate": authenticate(() -> ok(reply, true), () -> ok(reply, false)); break;
           case "protect": ok(reply, encrypt(a.getString("data"))); break;

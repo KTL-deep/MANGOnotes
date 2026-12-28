@@ -75,23 +75,15 @@ extension GoogleDriveLibrary on Library {
 
   void _requireGoogleDriveAvailable() {
     if(!googleDriveAvailable) {
-      throw StateError(t('Google Drive is unavailable in Mango Voice.',
-          'Google Диск недоступен в Mango Voice.'));
+      throw StateError(t('Google Drive sync is archived.',
+          'Синхронизация через Google Диск приостановлена.'));
     }
   }
 
   DriveSyncStore _driveStore(DriveAccount account) {
     _requireGoogleDriveAvailable();
-    return _driveStoreFactory?.call(account) ?? GoogleDriveApi(
-      expectedAccountId:account.id,
-      accessToken:({required bool forceRefresh})=>googleDriveAuth.accessToken(
-        expectedAccountId:account.id,forceRefresh:forceRefresh),
-      loadPendingRootId:()async {
-        final saved=await db.getSetting(_drivePendingKey(account.id));
-        return saved?.isNotEmpty==true?saved:null;
-      },
-      savePendingRootId:(id)=>saveCollaborationState(_drivePendingKey(account.id),id??''),
-    );
+    return _driveStoreFactory?.call(account) ??
+        (throw StateError('Google Drive transport is archived.'));
   }
 
   void _resetSyncStatusForProvider() {
