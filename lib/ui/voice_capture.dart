@@ -7,6 +7,9 @@ import '../models.dart';
 import 'voice_note.dart';
 import 'theme.dart';
 
+/// Keep the recording surface and its contrast calculation identical.
+const voiceCaptureScrimOpacity = 0.75;
+
 enum VoiceCapturePhase {
   idle,
   starting,
@@ -298,7 +301,7 @@ class VoiceCapturePanel extends StatelessWidget {
       if (phase == VoiceCapturePhase.idle) return const SizedBox.shrink();
       final theme = Theme.of(context);
       final dimmedSurface = Color.alphaBlend(
-        Colors.black.withValues(alpha: .28),
+        Colors.black.withValues(alpha: voiceCaptureScrimOpacity),
         theme.colorScheme.surface,
       );
       final accent = FolioTheme.accentStrokeColor(theme, dimmedSurface);

@@ -396,6 +396,13 @@ void main() {
         tester.widget<AnimatedOpacity>(_k('voice-recording-scrim')).opacity,
         1,
       );
+      final scrim = tester.widget<ColoredBox>(
+        find.descendant(
+          of: _k('voice-recording-scrim'),
+          matching: find.byType(ColoredBox),
+        ),
+      );
+      expect(scrim.color, Colors.black.withValues(alpha: .75));
       await gesture.up();
       await tester.pumpAndSettle();
       _verifyOneCapture(lib, voice);

@@ -4970,7 +4970,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 key: const ValueKey('voice-recording-scrim'),
                 opacity: recording ? 1 : 0,
                 duration: AppMotion.duration(context, AppMotion.fast),
-                child: ColoredBox(color: Colors.black.withValues(alpha: .28)),
+                child: ColoredBox(color: Colors.black.withValues(alpha: voiceCaptureScrimOpacity)),
               ),
             );
           },

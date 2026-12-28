@@ -132,7 +132,7 @@ void main() {
           FolioTheme.accentStrokeColor(
             theme,
             Color.alphaBlend(
-              Colors.black.withValues(alpha: .28),
+              Colors.black.withValues(alpha: .75),
               theme.colorScheme.surface,
             ),
           ),
@@ -282,7 +282,7 @@ void main() {
           final expected = FolioTheme.accentStrokeColor(
             theme,
             Color.alphaBlend(
-              Colors.black.withValues(alpha: .28),
+              Colors.black.withValues(alpha: .75),
               theme.colorScheme.surface,
             ),
           );
@@ -291,7 +291,7 @@ void main() {
             FolioTheme.contrastRatio(
               wave.color,
               Color.alphaBlend(
-                Colors.black.withValues(alpha: .28),
+                Colors.black.withValues(alpha: .75),
                 theme.colorScheme.surface,
               ),
             ),
