@@ -1083,16 +1083,69 @@ class NoteEditorState extends State<NoteEditor> {
     setState(() {});
   }
 
+  // Retain a focus target owned by this editor when restoring a snapshot
+  // replaces the per-paragraph controllers and focus nodes. A second keyboard
+  // Undo/Redo must still target this note, just like pressing its toolbar.
+  final _historyFocus = FocusNode(
+    debugLabel: 'note-history',
+    skipTraversal: true,
+  );
+
+  bool get _historyAllowed {
+    if (!_canFind ||
+        _hasComposition(title.value) ||
+        _hasComposition(tags.value) ||
+        _hasComposition(_tagInput.value) ||
+        controllers.values.any((c) => _hasComposition(c.value))) {
+      return false;
+    }
+    final focused = FocusManager.instance.primaryFocus?.context;
+    final editable = focused?.mounted == true
+        ? focused!.findAncestorWidgetOfExactType<EditableText>()
+        : null;
+    return editable == null || !_hasComposition(editable.controller.value);
+  }
+
   void undo() {
-    if (_history.length < 2) return;
+    if (_history.length < 2 || !_historyAllowed) return;
     _future.add(_history.removeLast());
     restoreSnapshot(_history.last);
+    _historyFocus.requestFocus();
   }
 
   void redo() {
-    if (_future.isEmpty) return;
+    if (_future.isEmpty || !_historyAllowed) return;
     _history.add(_future.removeLast());
     restoreSnapshot(_history.last);
+    _historyFocus.requestFocus();
+  }
+
+  KeyEventResult _handleHistoryKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (!keys.isControlPressed ||
+        keys.isMetaPressed ||
+        keys.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph)) {
+      return KeyEventResult.ignored;
+    }
+    final z = event.physicalKey == PhysicalKeyboardKey.keyZ;
+    final y = event.physicalKey == PhysicalKeyboardKey.keyY;
+    final undoKey = z && !keys.isAltPressed && !keys.isShiftPressed;
+    final redoKey = (z && (keys.isAltPressed != keys.isShiftPressed)) ||
+        (y && !keys.isAltPressed && !keys.isShiftPressed);
+    if (!undoKey && !redoKey) return KeyEventResult.ignored;
+    // One transaction per actual key press, never the field's own history too.
+    // In particular a held key or an active IME must not erase a composition.
+    if (event is KeyDownEvent) {
+      if (undoKey) {
+        undo();
+      } else {
+        redo();
+      }
+    }
+    return KeyEventResult.handled;
   }
 
   late SearchHighlightController title;
@@ -2503,6 +2556,8 @@ class NoteEditorState extends State<NoteEditor> {
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
+        final historyKey = _handleHistoryKey(event);
+        if (historyKey != KeyEventResult.ignored) return historyKey;
         _spellMenuPointer = null;
         final b = note.blocks.where((x) => x['id'] == id).firstOrNull;
         if (b == null) return KeyEventResult.ignored;
@@ -6821,22 +6876,6 @@ class NoteEditorState extends State<NoteEditor> {
         shift: true,
       ): () => pasteWithMode('plain'),
       const PhysicalShortcutActivator(
-        LogicalKeyboardKey.keyZ,
-        physicalKey: PhysicalKeyboardKey.keyZ,
-        control: true,
-      ): undo,
-      const PhysicalShortcutActivator(
-        LogicalKeyboardKey.keyY,
-        physicalKey: PhysicalKeyboardKey.keyY,
-        control: true,
-      ): redo,
-      const PhysicalShortcutActivator(
-        LogicalKeyboardKey.keyZ,
-        physicalKey: PhysicalKeyboardKey.keyZ,
-        control: true,
-        shift: true,
-      ): redo,
-      const PhysicalShortcutActivator(
         LogicalKeyboardKey.arrowUp,
         physicalKey: PhysicalKeyboardKey.arrowUp,
         control: true,
@@ -6910,7 +6949,10 @@ class NoteEditorState extends State<NoteEditor> {
     final hiddenIds = hits.isEmpty && _globalSearch == null ? sections.hiddenIds : const <String>{};
     final editor = CallbackShortcuts(
       bindings: _buildEditorShortcuts(),
-      child: LayoutBuilder(
+      child: Focus(
+        focusNode: _historyFocus,
+        onKeyEvent: (_, event) => _handleHistoryKey(event),
+        child: LayoutBuilder(
         builder: (context, size) {
           _scheduleOutlineUpdate();
           // The shell already accounts for system bars and the IME. Limit
@@ -7310,6 +7352,7 @@ class NoteEditorState extends State<NoteEditor> {
             ],
           );
         },
+        ),
       ),
     );
     final surface = Material(type: MaterialType.transparency, child: editor);
@@ -8708,6 +8751,7 @@ class NoteEditorState extends State<NoteEditor> {
     _visualPrefixTimer?.cancel();
     _cancelNamedLinkTap();
     _itemSelectionFocus.dispose();
+    _historyFocus.dispose();
     _spellTimer?.cancel();
     _scrollController.dispose();
     title.dispose();
