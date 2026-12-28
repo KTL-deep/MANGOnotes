@@ -355,6 +355,32 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     setState(() => _focusMode = !_focusMode);
   }
 
+  void _exitFocusModeByEscape() {
+    if (_workspaceVoice.phase != VoiceCapturePhase.idle) {
+      unawaited(_cancelVoiceHold());
+    } else if (editor.currentState?.dismissFocusModeOverlay() != true) {
+      _toggleFocusMode();
+    }
+  }
+
+  // The entered/exited header buttons are different widgets. Native window
+  // activation or a removed button can leave focus at the route scope, outside
+  // the workspace Shortcuts widget. Handle only otherwise unhandled Escape in
+  // the current concentration route; never intercept a modal or another view.
+  KeyEventResult _focusEscapeFallback(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!mounted || !_voiceForeground || !_focusActive ||
+        _workspaceFocus.hasFocus ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape ||
+        keys.isControlPressed || keys.isAltPressed ||
+        keys.isShiftPressed || keys.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    _exitFocusModeByEscape();
+    return KeyEventResult.handled;
+  }
   void _onActiveSectionChanged(Note note, String? blockId) {
     if (!mounted || !identical(selected, note) || !_canInspect(note)) return;
     _activeSection.value = blockId == null ? null : (note, blockId);
@@ -750,6 +776,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance.addLateKeyEventHandler(_focusEscapeFallback);
     _workspaceVoice = VoiceCaptureController(
       backend: _workspaceVoiceBackend,
       isAllowed: () => _voiceAllowed && _voiceFolder != null &&
@@ -2913,7 +2940,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               if (_workspaceVoice.phase != VoiceCapturePhase.idle) {
                 unawaited(_cancelVoiceHold());
               } else if (focusActive) {
-                _toggleFocusMode();
+                _exitFocusModeByEscape();
               } else if (isFullscreen) {
                 Native.toggleFullscreen(enabled: false);
               } else if (selectedIds.isNotEmpty || selectMode) {
@@ -6838,6 +6865,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    FocusManager.instance.removeLateKeyEventHandler(_focusEscapeFallback);
     _voiceFolder = null;
     _clearPendingWidgetVoice();
     _voiceWidgetOpen = _voiceWidgetAllowed = false;

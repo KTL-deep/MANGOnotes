@@ -840,6 +840,33 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
+  /// Escape from concentration first dismisses editor-local ephemeral state.
+  /// Physical selection focus handlers usually do this themselves; this also
+  /// works after native focus leaves that child, without changing the note.
+  bool dismissFocusModeOverlay() {
+    if (_pickedListItems != null) {
+      _cancelItemSelection();
+      return true;
+    }
+    if (_rangeAnchor != null || _rangePick != null) {
+      _clearBlockRange();
+      return true;
+    }
+    if (_findOpen && _canFind) {
+      _toggleFind();
+      return true;
+    }
+    if (_tagSuggestions.isNotEmpty || _linkSuggestions.isNotEmpty ||
+        _tagInputSuggestions.isNotEmpty) {
+      setState(() {
+        _tagSuggestions = const [];
+        _linkSuggestions = const [];
+        _tagInputSuggestions = const [];
+      });
+      return true;
+    }
+    return false;
+  }
   void _showFindHit() {
     final hits = _findHits;
     if (hits.isEmpty) return;

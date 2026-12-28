@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/editor.dart';
+import 'package:folio/editor/note_find_bar.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/ui/theme.dart';
@@ -429,6 +430,89 @@ void main() {
     expect(_k('focus-inspector'), findsOneWidget);
   });
 
+  for (final (label, platform, size) in [
+    ('Windows', TargetPlatform.windows, const Size(1280, 800)),
+    ('Android hardware keyboard', TargetPlatform.android, const Size(770, 720)),
+  ]) {
+    testWidgets('Escape exits concentration from real editor focus and after entry on $label', (tester) async {
+      final lib = await _open(tester, size);
+      if (platform == TargetPlatform.android) {
+        await _tap(tester, find.text('Работа').first);
+      }
+      await _tap(tester, _k('swipe-sample'));
+      final toggle = _k('workspace-focus-mode');
+      final editor = tester.state<NoteEditorState>(find.byType(NoteEditor));
+      final body = editor.controller(lib.notes.single.blocks.last);
+      final bodyField = find.byWidgetPredicate((w) => w is TextField && w.controller == body);
+      final oldNote = editor.note.content();
+      final beforeToggle = _k('folder-sidebar-toggle');
+      expect(beforeToggle, findsOneWidget);
+      await _tap(tester, toggle);
+      expect(find.text('Выйти из фокуса'), findsOneWidget);
+      // The enter icon disappears when the workspace changes.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      await _tap(tester, toggle);
+      editor.titleFocus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(editor.titleFocus.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      await _tap(tester, toggle);
+      await _tap(tester, bodyField);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      expect(editor.note.content(), oldNote);
+      expect(tester.state<NoteEditorState>(find.byType(NoteEditor)), same(editor));
+      // The window can lose its focused child after a header rebuild or
+      // native activation; unhandled Escape still exits the current workspace.
+      await _tap(tester, toggle);
+      FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.ancestors.any((n) => n.debugLabel == 'workspace-shortcuts'), isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      // The note-local find panel closes first, then a second Escape exits.
+      await _tap(tester, toggle);
+      await _tap(tester, bodyField);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(find.byType(NoteFindBar), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(NoteFindBar), findsNothing);
+      expect(find.text('Выйти из фокуса'), findsOneWidget);
+      // A route-owned modal has priority; never dismiss the workspace below it.
+      final dialog = showDialog<void>(
+        context: tester.element(find.byType(NoteEditor)),
+        builder: (_) => const AlertDialog(
+          key: ValueKey('escape-proof-modal'),
+          title: Text('Synthetic modal'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_k('escape-proof-modal'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await dialog;
+      expect(_k('escape-proof-modal'), findsNothing);
+      expect(find.text('Выйти из фокуса'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      // Escape outside concentration must never re-enter it.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(beforeToggle, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
   testWidgets('Tablet can hide its one sidebar and return to it', (
     tester,
   ) async {
