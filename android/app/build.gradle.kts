@@ -62,8 +62,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 51
-        versionName = "1.12.3"
+        versionCode = 52
+        versionName = "1.12.4"
         ndk { abiFilters.addAll(androidAbis) }
     }
     flavorDimensions += "edition"

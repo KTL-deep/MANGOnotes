@@ -1,6 +1,6 @@
 # Сборка, подпись и устройство MANGOnotes
 
-Ниже — команды для стабильной ветки версии 1.12.3. Официальные сборки обеих платформ включают распознавание; смотрите [TinyASR](tinyasr.md). Это документация разработчика, а не действия, необходимые для обычной установки.
+Ниже — команды для стабильной ветки версии 1.12.4. Официальные сборки обеих платформ включают распознавание; смотрите [TinyASR](tinyasr.md). Это документация разработчика, а не действия, необходимые для обычной установки.
 
 > **Для разработчиков, собирающих собственный APK (не требуется для официального релиза):**
 > Сгенерируйте постоянный keystore локально командой `.\android\create-release-keystore.ps1` и добавьте 4 секрета в GitHub Actions (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Обновление поверх установленного приложения требует того же application ID и сертификата подписи, а также совместимого versionCode. Не удаляйте приложение для перехода на обновление.
@@ -38,7 +38,7 @@ app/
 ## Сборка из исходников
 
 ### Windows
-Для сборки 1.12.3 установите Rust 1.91.1 и MSVC, затем включите `$env:MANGO_TINYASR_ENABLED = 'true'` как описано в [инструкции TinyASR](tinyasr.md).
+Для сборки 1.12.4 установите Rust 1.91.1 и MSVC, затем включите `$env:MANGO_TINYASR_ENABLED = 'true'` как описано в [инструкции TinyASR](tinyasr.md).
 **Требования:** Flutter `3.44.1+`, .NET SDK `10.0+` (для portable-лаунчера — Rust).
 
 ```powershell
@@ -77,7 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-android.ps1 -Edition
 
 `Voice` в параметре скрипта означает speech flavor. Официальное приложение называется Mango и
 публикуется одним файлом MANGOnotes-Android-arm64-v8a.apk. Старое имя Mango Voice больше не публикуется.
-Для разработки без TinyASR сохранена точка входа Dart lib/main.dart. Отдельной Android Gradle-сборки Standard в 1.12.3 нет. Google SDK и OAuth не нужны ни для одной сборки.
+Для разработки без TinyASR сохранена точка входа Dart lib/main.dart. Отдельной Android Gradle-сборки Standard в 1.12.4 нет. Google SDK и OAuth не нужны ни для одной сборки.
 
 ## Obtainium
 
