@@ -1,7 +1,9 @@
 param(
   [Parameter(Mandatory=$true)][string]$PreviousSetup,
   [Parameter(Mandatory=$true)][string]$CandidateSetup,
-  [Parameter(Mandatory=$true)][string]$PortableZip
+  [Parameter(Mandatory=$true)][string]$PortableZip,
+  [switch]$ArchiveGoogleDrive,
+  [string]$PreviousPortableZip
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
@@ -12,6 +14,7 @@ $install = Join-Path $root 'same-install-dir'
 $profile = Join-Path $root 'synthetic-library'
 $portableRoot = Join-Path $root 'portable-zip'
 $fixture = Join-Path $PSScriptRoot 'upgrade_fixture.py'
+$archiveFixture = Join-Path $PSScriptRoot 'windows_archive_upgrade_fixture.py'
 New-Item -ItemType Directory -Force $root, $profile | Out-Null
 
 function Install-Mango([string]$Setup) {
@@ -23,9 +26,9 @@ function Install-Mango([string]$Setup) {
   if ($task.ExitCode -ne 0) { throw "Setup exited with $($task.ExitCode)" }
 }
 
-function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePortableDefault) {
+function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePortableDefault, [string]$ExpectedScenario = "") {
   $start = @{
-    FilePath = $Exe; WorkingDirectory = (Split-Path -Parent $Exe); PassThru = $true
+    FilePath = $Exe; WorkingDirectory = (Split-Path -Parent $Exe); PassThru = $true; WindowStyle = "Hidden"
   }
   if (!$UsePortableDefault) {
     $start.ArgumentList = @('--data-dir', ('"' + $DataDirectory + '"'))
@@ -37,6 +40,9 @@ function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePorta
       if ($app.HasExited) { throw "Packaged MANGOnotes exited unexpectedly ($($app.ExitCode))" }
       if (Test-Path -LiteralPath $db) {
         & python $fixture ready $db
+        if ($LASTEXITCODE -eq 0 -and $ExpectedScenario) {
+          & python $archiveFixture ready $db --scenario $ExpectedScenario
+        }
         if ($LASTEXITCODE -eq 0) {
           Start-Sleep -Seconds 2
           if ($app.HasExited) { throw "Packaged MANGOnotes stopped during startup ($($app.ExitCode))" }
@@ -52,6 +58,91 @@ function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePorta
       if (!$app.WaitForExit(15000)) { throw 'Packaged MANGOnotes did not shut down' }
     }
   }
+}
+
+
+function Seal-ArchiveFixture([string]$PlainText) {
+  # Only synthetic constants are passed; never load credentials from a user.
+  $plain64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PlainText))
+  $command = ('Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([System.Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String("' + $plain64 + '"),$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser))')
+  $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+  $sealed = powershell.exe -NoProfile -NonInteractive -EncodedCommand $encodedCommand
+  if ($LASTEXITCODE -ne 0 -or !$sealed -or $sealed -eq $PlainText) { throw 'Synthetic DPAPI seal failed' }
+  return $sealed
+}
+
+function Invoke-ArchiveFixture([string]$Action, [string]$Db, [string]$Scenario) {
+  & python $archiveFixture $Action $Db --scenario $Scenario --webdav-cipher $davCipher --drive-cipher $driveCipher
+  if ($LASTEXITCODE -ne 0) { throw "Windows fixture $Action failed for $Scenario" }
+}
+
+if ($ArchiveGoogleDrive) {
+  if (!$PreviousPortableZip) { throw 'Archived-provider upgrade checks require the verified v1.11.0 Portable ZIP' }
+  $davCipher = Seal-ArchiveFixture 'synthetic-webdav-upgrade-only'
+  $driveCipher = Seal-ArchiveFixture '{"version":1,"id":"synthetic-archive-account","email":"synthetic@example.invalid","refreshToken":"synthetic-not-an-oauth-token"}'
+  $cases = @('webdav-only', 'google-only', 'google-with-webdav',
+             'webdav-with-google-history', 'local-with-google-history', 'google-pending')
+
+  # The previous real Setup initializes six independent profiles; do not
+  # launch the previous app after seeding active Google credentials.
+  Install-Mango $PreviousSetup
+  $exe = Join-Path $install 'MANGOnotes.exe'
+  foreach ($scenario in $cases) {
+    $caseProfile = Join-Path $root "setup-$scenario"
+    New-Item -ItemType Directory -Force $caseProfile | Out-Null
+    Invoke-MangoSmoke $exe $caseProfile $false
+    Invoke-ArchiveFixture 'seed' (Join-Path $caseProfile 'folio.sqlite') $scenario
+  }
+  Install-Mango $CandidateSetup
+  & python $archiveFixture binary $install
+  if ($LASTEXITCODE -ne 0) { throw 'Candidate Setup binary archive verification failed' }
+  foreach ($scenario in $cases) {
+    $caseProfile = Join-Path $root "setup-$scenario"
+    $caseDb = Join-Path $caseProfile 'folio.sqlite'
+    Invoke-MangoSmoke $exe $caseProfile $false $scenario
+    Invoke-ArchiveFixture 'check' $caseDb $scenario
+    # A second launch cannot resume an archived Google provider silently.
+    Invoke-MangoSmoke $exe $caseProfile $false $scenario
+    Invoke-ArchiveFixture 'check' $caseDb $scenario
+  }
+
+  # Update the actual previous portable package in the SAME directory,
+  # preserving the portable-data directory. Candidate package must not contain
+  # any test/user data. The old launcher and libraries are replaced by release assets.
+  $oldRoot = Join-Path $root 'old-portable'
+  Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PreviousPortableZip).Path -DestinationPath $oldRoot
+  $oldMarker = Get-ChildItem -LiteralPath $oldRoot -Recurse -Filter portable.mode -File | Select-Object -First 1
+  if (!$oldMarker) { throw 'Previous Portable ZIP is missing portable.mode' }
+  $oldHome = Split-Path -Parent $oldMarker.FullName
+  $oldExe = Join-Path $oldHome 'MANGOnotes.exe'
+  $oldData = Join-Path $oldHome 'portable-data'
+  if (Test-Path -LiteralPath $oldData) { throw 'Previous ZIP unexpectedly contained profile data' }
+  Invoke-MangoSmoke $oldExe $oldData $true
+  $oldDb = Join-Path $oldData 'folio.sqlite'
+  Invoke-ArchiveFixture 'seed' $oldDb 'google-with-webdav'
+
+  Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PortableZip).Path -DestinationPath $portableRoot
+  $marker = Get-ChildItem -LiteralPath $portableRoot -Recurse -Filter portable.mode -File | Select-Object -First 1
+  if (!$marker) { throw 'Candidate ZIP is missing portable.mode' }
+  $portableHome = Split-Path -Parent $marker.FullName
+  $portableExe = Join-Path $portableHome 'MANGOnotes.exe'
+  $portableData = Join-Path $portableHome 'portable-data'
+  if ((Test-Path -LiteralPath $portableData) -or (Test-Path -LiteralPath (Join-Path $portableHome 'editor-qa-data'))) {
+    throw 'Candidate ZIP unexpectedly contained profile data'
+  }
+  & python $archiveFixture binary $portableHome
+  if ($LASTEXITCODE -ne 0) { throw 'Candidate Portable binary archive verification failed' }
+  Copy-Item -Path (Join-Path $portableHome '*') -Destination $oldHome -Recurse -Force
+  if ((Get-FileHash (Join-Path $portableHome 'data/app.so')).Hash -ne (Get-FileHash (Join-Path $oldHome 'data/app.so')).Hash) {
+    throw 'Portable overlay did not update the candidate AOT'
+  }
+  Invoke-MangoSmoke $oldExe $oldData $true 'google-with-webdav'
+  Invoke-ArchiveFixture 'check' $oldDb 'google-with-webdav'
+  Invoke-MangoSmoke $oldExe $oldData $true 'google-with-webdav'
+  Invoke-ArchiveFixture 'check' $oldDb 'google-with-webdav'
+  Invoke-MangoSmoke $portableExe $portableData $true
+  Write-Output 'Windows v1.11.0 Setup (six profiles), real in-place Portable update/reopen, fresh Portable startup and archive binary checks passed.'
+  return
 }
 
 Install-Mango $PreviousSetup

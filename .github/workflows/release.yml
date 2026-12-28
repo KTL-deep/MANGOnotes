@@ -152,6 +152,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
             echo "RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+            echo "MANGO_REQUIRE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
             echo "Configured permanent release keystore."
           else
             echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing. Configure the 4 secrets to enable seamless in-place APK upgrades and Obtainium updates."
@@ -228,6 +229,8 @@ jobs:
       - run: flutter pub get
       - run: flutter precache --windows
       - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Verify archived profile with native Windows SQLite
+        run: flutter test --no-pub --reporter expanded test/archived_drive_windows_test.dart test/sync_provider_choice_test.dart
       - name: Run native Windows end-to-end checks
         shell: pwsh
         run: |
@@ -268,23 +271,23 @@ jobs:
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/setup-python@v5
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         with:
           python-version: '3.12'
       - name: Test real Setup upgrade and Portable startup
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
-          if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'No verified previous Windows release tag' }
+          $tag = 'v1.11.0' # Last stable that supported Google, on both platforms.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
+          $oldZip = Join-Path $env:RUNNER_TEMP 'mango-previous-portable.zip'
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-portable.zip --output $oldZip
+          if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Portable could not be downloaded' }
           & .\.github\scripts\test-windows-upgrade.ps1 -PreviousSetup $previous `
             -CandidateSetup dist\MANGOnotes-Windows-x64-Setup.exe `
-            -PortableZip dist\MANGOnotes-Windows-x64-portable.zip
+            -PortableZip dist\MANGOnotes-Windows-x64-portable.zip -PreviousPortableZip $oldZip -ArchiveGoogleDrive
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Windows-Artifacts
@@ -336,6 +339,14 @@ jobs:
             if [[ "$rc" == 0 ]]; then echo "Tag $tag already exists; refusing to overwrite an existing release."; exit 1; fi
             if [[ "$rc" != 2 ]]; then echo "Unable to verify tag availability."; exit 1; fi
           fi
+          # Never update an existing release. Distinguish an authenticated 404
+          # from unavailable API/rate-limit or other errors (fail closed).
+          set +e
+          result=$(gh api -i "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>&1)
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then echo "Release already exists; refusing to mutate it"; exit 1; fi
+          grep -Eq '^HTTP/[^ ]+ 404( |$)' <<<"$result" || { echo "Could not verify release absence"; exit 1; }
           echo "name=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
