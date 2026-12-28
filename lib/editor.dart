@@ -8543,13 +8543,21 @@ class NoteEditorState extends State<NoteEditor> {
             translate: lib.t, isAllowed: allowed, globalSearch: _globalSearch,
             durationMs: (b['voiceDurationMs'] as num?)?.toInt() ?? 0,
             onOpen: () => openAudio(false), onSave: () => openAudio(true),
-            onTranscribe: openTranscription != null && name.toLowerCase().endsWith('.m4a')
+            onTranscribe: openTranscription != null && name.toLowerCase().endsWith('.m4a') &&
+                !(b['voiceCapture'] == true && b['voiceTranscriptBlockId'] != null)
                 ? () async {
                     if (!allowed()) return;
                     final open = openTranscription;
                     if (open == null) return;
                     final transcript = await open(context, loadAudio, allowed, lib.t);
                     if (transcript == null || transcript.trim().isEmpty || !allowed()) return;
+                    if (b['voiceCapture'] == true) {
+                      if (lib.insertVoiceTranscript(owner, b['id'] as String, transcript)) {
+                        if (mounted) setState(() {});
+                        recordChange();
+                      }
+                      return;
+                    }
                     final index = owner.blocks.indexWhere((block) => identical(block, b));
                     if (index < 0) return;
                     setState(() => owner.blocks.insert(index + 1, {

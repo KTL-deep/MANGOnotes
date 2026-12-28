@@ -135,6 +135,11 @@ public final class WidgetFlowInstrumentedTest {
           TextView detail=view.findViewById(R.id.widget_detail);
           ready.set(detail!=null&&detail.getMaxLines()==Math.max(1,expected.previewLines)
               &&detail.getText().toString().contains("Check this"));
+        } else if(HomeWidgetProvider.VOICE.equals(kind)) {
+          View caption=view.findViewById(R.id.widget_voice_caption);
+          View mic=view.findViewById(R.id.widget_voice_icon);
+          ready.set(caption!=null&&mic!=null&&mic.getVisibility()==View.VISIBLE&&
+              (caption.getVisibility()==View.VISIBLE)==expected.voiceLabels);
         } else {
           View caption=view.findViewById(R.id.widget_create);
           View check=view.findViewById(R.id.widget_check_action);
@@ -192,6 +197,28 @@ public final class WidgetFlowInstrumentedTest {
       return q.moveToFirst()?q.getLong(0):-1;
     } catch(Exception ignored) {return -1;}
   }
+  private int voiceCacheFiles() {
+    File[] files=new File(c.getCacheDir(),"mango-voice").listFiles((dir,name)->name.startsWith("record-")&&name.endsWith(".m4a"));
+    return files==null?0:files.length;
+  }
+  private static boolean nodeHasLabel(android.view.accessibility.AccessibilityNodeInfo node,String... labels) {
+    if(node==null) return false;
+    try {
+      String text=String.valueOf(node.getText()), desc=String.valueOf(node.getContentDescription());
+      for(String label:labels) if(label.equals(text)||label.equals(desc)) return true;
+      for(int i=0;i<node.getChildCount();i++) if(nodeHasLabel(node.getChild(i),labels)) return true;
+      return false;
+    } finally { node.recycle(); }
+  }
+  private boolean voiceReady() {
+    try { return nodeHasLabel(ins.getUiAutomation().getRootInActiveWindow(),"Record","Записать"); }
+    catch(RuntimeException ignored) { return false; }
+  }
+  private void cancelVoice() {
+    // Ready-to-record has no microphone permission/capture yet; Back dismisses it.
+    ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+    waitUntil("Foreground voice confirmation dismissed",()->!voiceReady());
+  }
   private void backToHost() {
     MainActivity owner=MainActivity.widgetHost.get();
     assertNotNull(owner);
@@ -202,7 +229,7 @@ public final class WidgetFlowInstrumentedTest {
     AppWidgetManager manager=AppWidgetManager.getInstance(c);
     AppWidgetHost host=new AppWidgetHost(c,8027);
     int id=host.allocateAppWidgetId();
-    int pinnedId=host.allocateAppWidgetId(), quickId=host.allocateAppWidgetId();
+    int pinnedId=host.allocateAppWidgetId(), quickId=host.allocateAppWidgetId(), voiceId=host.allocateAppWidgetId();
     Activity config=null;
     try {
       assertTrue("CI must grant widget bind permission to the synthetic host",
@@ -315,6 +342,44 @@ public final class WidgetFlowInstrumentedTest {
       ins.runOnMainSync(()->assertTrue(quickView.findViewById(R.id.widget_create_action).performClick()));
       waitUntil("New note action creates exactly one note",()->noteCount()==countBefore+1);
 
+      // Fourth provider has no note selection, renders at 1x1 and wide sizes,
+      // and opens the actual foreground confirmation from both warm and cold app.
+      backToHost();
+      assertTrue(manager.bindAppWidgetIdIfAllowed(voiceId,new ComponentName(c,VoiceNoteWidgetProvider.class)));
+      assertEquals(HomeWidgetProvider.VOICE,HomeWidgetProvider.kind(c,voiceId));
+      assertNull("Voice widget has no note configuration",manager.getAppWidgetInfo(voiceId).configure);
+      assertEquals("",HomeWidgetProvider.selected(c,voiceId));
+      AppWidgetHostView voiceView=hostView(host,manager,voiceId,pinSurface);
+      waitUntil("Voice widget appears with caption",()->!text(voiceView,R.id.widget_voice_caption).isEmpty());
+      resize(manager,voiceId,voiceView,56,48);
+      screenshot(voiceView,"voice-min");
+      resize(manager,voiceId,voiceView,320,120);
+      screenshot(voiceView,"voice-wide");
+      resize(manager,voiceId,voiceView,160,56);
+      screenshot(voiceView,"voice-default");
+      int voiceNotesBefore=noteCount(), voiceFilesBefore=voiceCacheFiles();
+      assertTrue(voiceNotesBefore>=1);
+      MainActivity warmVoiceOwner=MainActivity.widgetHost.get();
+      assertNotNull(warmVoiceOwner);
+      ins.runOnMainSync(()->assertTrue(voiceView.findViewById(R.id.widget_root).performClick()));
+      waitUntil("Warm voice widget opens foreground Record confirmation",this::voiceReady);
+      assertSame(warmVoiceOwner,MainActivity.widgetHost.get());
+      assertEquals("Voice confirmation must not create an empty note",voiceNotesBefore,noteCount());
+      assertTrue("Voice confirmation has not opened microphone or recording file",voiceCacheFiles()<=voiceFilesBefore);
+      cancelVoice();
+      assertEquals(voiceNotesBefore,noteCount());
+      backToHost();
+      ins.runOnMainSync(warmVoiceOwner::finishAndRemoveTask);
+      waitUntil("Android disposed previous voice host",()->MainActivity.widgetHost.get()==null);
+      ins.runOnMainSync(()->assertTrue(voiceView.findViewById(R.id.widget_root).performClick()));
+      waitUntil("Cold voice widget opens foreground Record confirmation",this::voiceReady);
+      assertNotNull(MainActivity.widgetHost.get());
+      assertNotSame(warmVoiceOwner,MainActivity.widgetHost.get());
+      assertEquals("Cold voice confirmation must not make an empty note",voiceNotesBefore,noteCount());
+      assertTrue("Cold voice confirmation has not started capture",voiceCacheFiles()<=voiceFilesBefore);
+      cancelVoice();
+      assertEquals(voiceNotesBefore,noteCount());
+
       // Remove the visible text before a protected/deleted state is committed.
       ins.runOnMainSync(()->HomeWidgetProvider.clearNote(c,fixture));
       waitUntil("Invalidated widget does not display previous checklist",
@@ -322,6 +387,8 @@ public final class WidgetFlowInstrumentedTest {
       waitUntil("Pinned widget also clears previously visible title and preview",()->
           !text(pinView,R.id.widget_title).contains("Mango widget synthetic test")
               &&!text(pinView,R.id.widget_detail).contains("Check this"));
+      assertFalse("Voice remains available when a note is invalidated",text(voiceView,R.id.widget_voice_caption).isEmpty());
+      assertEquals("",HomeWidgetProvider.selected(c,voiceId));
       ins.runOnMainSync(pinSurface::finish);
     } finally {
       final Activity surface=config;
@@ -331,6 +398,7 @@ public final class WidgetFlowInstrumentedTest {
         host.deleteAppWidgetId(id);
         host.deleteAppWidgetId(pinnedId);
         host.deleteAppWidgetId(quickId);
+        host.deleteAppWidgetId(voiceId);
       });
     }
   }

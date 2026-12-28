@@ -16,4 +16,6 @@
   <string name="widget_empty_item">Пустой пункт</string>
   <string name="widget_progress">%1$d из %2$d</string>
   <string name="widget_more">Ещё %1$d</string>
+  <string name="widget_voice_label">MANGOnotes · Голосовая заметка</string>
+  <string name="widget_voice_action">Голосовая заметка</string>
 </resources>

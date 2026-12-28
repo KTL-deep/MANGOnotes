@@ -49,6 +49,8 @@ import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
 import 'ui/sync_provider_choice.dart';
 import 'ui/screen_capture_policy.dart';
+import 'ui/voice_note.dart';
+import 'ui/voice_capture.dart';
 
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
@@ -303,7 +305,8 @@ class _FolioState extends State<Folio> {
 
 class Home extends StatefulWidget {
   final Library lib;
-  const Home({super.key, required this.lib});
+  final VoiceAudioBackend? voiceCaptureBackend;
+  const Home({super.key, required this.lib, this.voiceCaptureBackend});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -313,6 +316,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   static const double _wideBreakpoint = 800.0;
 
   Library get lib => widget.lib;
+  late final VoiceAudioBackend _workspaceVoiceBackend =
+      widget.voiceCaptureBackend ?? NativeVoiceAudio();
+  late final VoiceCaptureController _workspaceVoice;
+  String? _voiceFolder, _voiceHoldOwner;
+  bool _voiceWidgetOpen = false, _voiceWidgetAllowed = false,
+      _voicePersisting = false, _voiceFinishing = false, _voiceForeground = true;
+  int _voiceLifecycleGeneration = 0;
   String view = 'all', query = '';
   Note? selected;
   final selectedIds = <String>{};
@@ -737,6 +747,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _workspaceVoice = VoiceCaptureController(
+      backend: _workspaceVoiceBackend,
+      isAllowed: () => _voiceAllowed && _voiceFolder != null &&
+          (ModalRoute.of(context)?.isCurrent ?? true),
+    );
     _collaboration = NoteCollaboration(
       lib,
       onChanged: _refreshSharedEditor,
@@ -850,6 +865,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<String> _handleAndroidWidget(Map<String, dynamic> data, {bool cold = false}) async {
     switch (data['action']) {
+      case 'voice':
+        if (!_voiceAvailable) return 'widgetUnavailable';
+        unawaited(_openWidgetVoice());
+        return 'widgetApplied';
       case 'new':
         final n = lib.create(SystemFolders.notes);
         navigateToNote(n.id);
@@ -1411,6 +1430,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _voiceForeground = true;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _voiceForeground = false;
+      _voiceLifecycleGeneration++;
+      _voiceWidgetAllowed = false;
+      if (_workspaceVoice.phase != VoiceCapturePhase.idle) unawaited(_cancelVoiceHold());
+    }
     if (state == AppLifecycleState.resumed && lib.dataDirectory.isNotEmpty) {
       _collaboration.poll();
     }
@@ -1730,7 +1757,217 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  bool get _voiceAllowed => mounted && _voiceForeground &&
+      selected?.locked != true && !lib.saveFailed;
+  bool get _voiceAvailable => _voiceAllowed && _workspaceVoiceBackend.supported &&
+      (ModalRoute.of(context)?.isCurrent ?? true) && !_voiceWidgetOpen && !_voicePersisting && !_voiceFinishing &&
+      _workspaceVoice.phase == VoiceCapturePhase.idle;
+
+  String _voiceDestination() {
+    if (SystemFolders.writableSystemFolders.contains(view)) return view;
+    return lib.folders.any((f) => f.id == view && !f.removed && f.rule == null)
+        ? view : SystemFolders.notes;
+  }
+
+  void _beginVoiceHold(String owner) {
+    if (!_voiceAvailable) return;
+    _voiceFolder = _voiceDestination();
+    _voiceHoldOwner = owner;
+    AppMotion.hapticImpact();
+    unawaited(_workspaceVoice.start());
+  }
+
+  void _moveVoiceHold(String owner, LongPressMoveUpdateDetails details) {
+    if (_voiceHoldOwner != owner || _workspaceVoice.isLocked ||
+        details.offsetFromOrigin.dy > -72) return;
+    if (_workspaceVoice.phase == VoiceCapturePhase.starting ||
+        _workspaceVoice.phase == VoiceCapturePhase.recording) {
+      _workspaceVoice.lock();
+      AppMotion.hapticSelection();
+    }
+  }
+
+  void _endVoiceHold(String owner) {
+    if (_voiceHoldOwner != owner) return;
+    _voiceHoldOwner = null;
+    if (!_workspaceVoice.isLocked) unawaited(_finishVoiceHold());
+  }
+
+  void _cancelVoicePointer(String owner) {
+    if (_voiceHoldOwner == owner) unawaited(_cancelVoiceHold());
+  }
+
+  Future<void> _cancelVoiceHold() async {
+    _voiceHoldOwner = null;
+    _voiceFolder = null;
+    await _workspaceVoice.cancel();
+  }
+
+  Future<void> _finishVoiceHold() async {
+    if (_voiceFinishing || _voiceFolder == null) return;
+    _voiceFinishing = true;
+    final folder = _voiceFolder!;
+    try {
+      final clip = await _workspaceVoice.finish();
+      if (clip != null && _voiceAllowed && _voiceFolder == folder) {
+        await _saveVoiceClip(folder, clip);
+      }
+    } finally {
+      _voiceFinishing = false;
+      if (_workspaceVoice.phase == VoiceCapturePhase.idle) _voiceFolder = null;
+    }
+  }
+
+  Future<void> _saveVoiceClip(String folder, VoiceClip clip) async {
+    if (!_voiceAllowed || _voicePersisting) return;
+    setState(() => _voicePersisting = true);
+    try {
+      final created = await lib.createVoiceNote(folder, clip.data, clip.durationMs);
+      if (!mounted) return;
+      if (created == null) {
+        error(lib.t('No voice note was saved.', 'Голосовая заметка не сохранена.'));
+        return;
+      }
+      if (_voiceForeground && selected?.locked != true) {
+        choose(created.folder);
+        navigateToNote(created.id);
+        await _recognizeNewVoiceNote(created, clip);
+      }
+    } catch (_) {
+      if (mounted) error(lib.t('Could not save this recording.', 'Не удалось сохранить запись.'));
+    } finally {
+      if (mounted) setState(() => _voicePersisting = false);
+    }
+  }
+
+  Future<void> _recognizeNewVoiceNote(Note note, VoiceClip clip) async {
+    final recognize = openAutomaticTranscription;
+    if (recognize == null) return;
+    final audio = note.blocks.where((b) => b['type'] == 'file' &&
+        b['voiceCapture'] == true).firstOrNull;
+    if (audio == null) return;
+    final id = audio['id'] as String;
+    final lifecycle = _voiceLifecycleGeneration;
+    bool allowed() => _voiceAllowed && lifecycle == _voiceLifecycleGeneration &&
+        identical(selected, note) &&
+        identical(lib.widgetNote(note.id), note) &&
+        note.blocks.any((b) => identical(b, audio)) && audio['voiceTranscriptBlockId'] == null;
+    // Persisted audio already exists before recognition opens; a denied or
+    // unavailable model never causes the original recording to be lost.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!allowed()) return;
+    String? transcript;
+    try {
+      transcript = await recognize(context,
+        () async => allowed() ? clip.data : '', allowed, lib.t);
+      if (transcript != null && transcript.trim().isNotEmpty && allowed() &&
+          lib.insertVoiceTranscript(note, id, transcript)) {
+        await lib.flush();
+        return;
+      }
+    } catch (_) {
+      // Keep the already committed voice note and offer the existing retry.
+    }
+    if (allowed()) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(lib.t(
+        'Recording saved. You can retry transcription from the audio menu.',
+        'Запись сохранена. Расшифровку можно повторить через меню аудио.',
+      ))));
+    }
+  }
+
+  Future<void> _openWidgetVoice() async {
+    if (!_voiceAvailable) return;
+    _voiceWidgetOpen = _voiceWidgetAllowed = true;
+    // Opening the widget never starts the microphone in a background activity.
+    // The existing compact recorder requires a visible, explicit Start action.
+    try {
+      final clip = await showDialog<VoiceClip>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => VoiceRecorderDialog(
+          backend: _workspaceVoiceBackend,
+          translate: lib.t,
+          isAllowed: () => _voiceAllowed && _voiceWidgetOpen && _voiceWidgetAllowed,
+        ),
+      );
+      if (clip != null && _voiceAllowed && _voiceWidgetOpen && _voiceWidgetAllowed) {
+        await _saveVoiceClip(SystemFolders.notes, clip);
+      }
+    } finally {
+      _voiceWidgetOpen = _voiceWidgetAllowed = false;
+    }
+  }
+
+  Widget _voiceComposeGesture(String owner, Widget child) {
+    if (!_workspaceVoiceBackend.supported) return child;
+    // The usual FAB/Tooltip long-press recognizer would win the gesture
+    // arena over hold-to-record. Keep hover help and accessibility without
+    // registering a second competing long-press recognizer.
+    return Tooltip(
+      message: lib.t('New note', 'Новая заметка'),
+      triggerMode: TooltipTriggerMode.manual,
+      child: Listener(
+      onPointerCancel: (_) => _cancelVoicePointer(owner),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPressStart: (_) => _beginVoiceHold(owner),
+        onLongPressMoveUpdate: (details) => _moveVoiceHold(owner, details),
+        onLongPressEnd: (_) => _endVoiceHold(owner),
+        onLongPressCancel: () => _cancelVoicePointer(owner),
+        child: child,
+      ),
+      ),
+    );
+  }
+
+  Widget _voiceComposeGlyph(BuildContext context, double size, {Color? color}) =>
+      ListenableBuilder(
+        listenable: _workspaceVoice,
+        builder: (context, _) {
+          final active = _workspaceVoice.phase != VoiceCapturePhase.idle;
+          return AnimatedSwitcher(
+            duration: AppMotion.duration(context, AppMotion.normal),
+            switchInCurve: AppMotion.enterCurve,
+            switchOutCurve: AppMotion.exitCurve,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: ScaleTransition(scale: animation, child: child),
+            ),
+            child: active
+                ? Icon(Icons.mic, key: const ValueKey('voice-compose-mic'), size: size, color: color)
+                : FolioIcon(FolioGlyph.compose, key: const ValueKey('voice-compose-glyph'), size: size, color: color),
+          );
+        },
+      );
+
+  Widget _voiceCaptureOverlay(bool phone) => ListenableBuilder(
+    listenable: _workspaceVoice,
+    builder: (context, _) {
+      if (_workspaceVoice.phase == VoiceCapturePhase.idle) return const SizedBox.shrink();
+      return Align(
+        alignment: Alignment.bottomRight,
+        child: Padding(
+          // On phones, keep the genuine signal immediately to the left of
+          // the existing FAB. The FAB remains above the scrim and owns the hold.
+          padding: EdgeInsets.fromLTRB(12, 0, phone ? 88 : 12, phone ? 20 : 16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 350),
+            child: VoiceCapturePanel(
+              controller: _workspaceVoice,
+              translate: lib.t,
+              onCancel: () => unawaited(_cancelVoiceHold()),
+              onStop: () => unawaited(_finishVoiceHold()),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
   void newNote() {
+    if (_workspaceVoice.phase != VoiceCapturePhase.idle ||
+        _voiceWidgetOpen || _voicePersisting || _voiceFinishing) return;
     setState(() {
       selectedIds.clear();
       selectMode = false;
@@ -2581,7 +2818,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           _EscapeIntent: CallbackAction<_EscapeIntent>(
             onInvoke: (_) {
-              if (focusActive) {
+              if (_workspaceVoice.phase != VoiceCapturePhase.idle) {
+                unawaited(_cancelVoiceHold());
+              } else if (focusActive) {
                 _toggleFocusMode();
               } else if (isFullscreen) {
                 Native.toggleFullscreen(enabled: false);
@@ -2618,7 +2857,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           },
           child: Scaffold(
             body: SafeArea(
-              child: Column(
+              child: Stack(children: [
+              Column(
                 children: [
                   if (medium)
                     Container(
@@ -2874,6 +3114,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+              Positioned.fill(child: _voiceCaptureOverlay(!medium)),
+              ]),
             ),
           ),
         ),
@@ -3981,12 +4223,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 ),
                 if (independentColumn)
-                  IconButton(
+                  _voiceComposeGesture('desktop-header', IconButton(
                     key: const ValueKey('notes-compose'),
-                    tooltip: lib.t('New note', 'Новая заметка'),
+                    tooltip: _workspaceVoiceBackend.supported ? null : lib.t('New note', 'Новая заметка'),
                     onPressed: newNote,
-                    icon: const FolioIcon(FolioGlyph.compose, size: 21),
-                  ),
+                    icon: _voiceComposeGlyph(context, 21),
+                  )),
                 if (phone && lib.hasActiveSyncConfig)
                   _SyncStatusDot(
                     key: const ValueKey('sync-status-dot-list'),
@@ -4598,17 +4840,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ],
       ),
         ),
+        // A dimmed list confirms native capture, not just a permission request.
+        // This barrier is below the existing FAB and the global controls, so
+        // it cannot steal the original pointer or prevent lock/stop/cancel.
+        Positioned.fill(child: ListenableBuilder(
+          listenable: _workspaceVoice,
+          builder: (context, _) {
+            final recording = _voiceAllowed &&
+                (_workspaceVoice.phase == VoiceCapturePhase.recording ||
+                 _workspaceVoice.phase == VoiceCapturePhase.locked);
+            return IgnorePointer(
+              ignoring: !recording,
+              child: AnimatedOpacity(
+                key: const ValueKey('voice-recording-scrim'),
+                opacity: recording ? 1 : 0,
+                duration: AppMotion.duration(context, AppMotion.fast),
+                child: ColoredBox(color: Colors.black.withValues(alpha: .28)),
+              ),
+            );
+          },
+        )),
         if (phone && !selectMode && selectedIds.isEmpty && view != SystemFolders.deleted)
           Positioned(
             right: 20, bottom: 20,
-            child: FloatingActionButton(
+            child: _voiceComposeGesture('mobile', FloatingActionButton(
               key: const ValueKey('focus-compose-mobile'), heroTag: null,
-              tooltip: lib.t('New note', 'Новая заметка'),
+              tooltip: _workspaceVoiceBackend.supported ? null : lib.t('New note', 'Новая заметка'),
               onPressed: newNote, elevation: 3,
               foregroundColor: cs.onPrimary, backgroundColor: cs.primary,
               shape: RoundedRectangleBorder(borderRadius: AppRadii.brLg),
-              child: const FolioIcon(FolioGlyph.compose, size: 25),
-            ),
+              child: _voiceComposeGlyph(context, 25),
+            )),
           ),
       ]),
     );
@@ -6481,6 +6743,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _voiceFolder = null;
+    _voiceWidgetOpen = _voiceWidgetAllowed = false;
+    _workspaceVoice.dispose();
     _collaboration.dispose();
     _foldersScroll.dispose();
     _tagsScroll.dispose();

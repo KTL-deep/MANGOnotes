@@ -10,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONObject;
 import org.junit.Test;
+import org.junit.Assume;
 import org.junit.runner.RunWith;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -47,6 +48,69 @@ public final class VoiceAudioInstrumentedTest {
     data.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(count * 2);
     return Base64.encodeToString(data.array(), Base64.NO_WRAP);
   }
+  @Test public void amplitudeNormalizationIsFiniteAndBounded() {
+    assertEquals(0d, VoiceAudio.normalizedAmplitude(-1), 0d);
+    assertEquals(0d, VoiceAudio.normalizedAmplitude(0), 0d);
+    assertEquals(16384d/32767d, VoiceAudio.normalizedAmplitude(16384), 1e-12);
+    assertEquals(1d, VoiceAudio.normalizedAmplitude(32767), 0d);
+    assertEquals(1d, VoiceAudio.normalizedAmplitude(Integer.MAX_VALUE), 0d);
+  }
+
+  /** Optional real MediaRecorder on a disposable emulator with explicitly
+   * pre-granted synthetic audio permission. Never asks a real device for mic. */
+  @Test public void actualForegroundCaptureAmplitudeAndStaleIsolationWhenAvailable() throws Exception {
+    Assume.assumeTrue("Synthetic emulator only",Build.FINGERPRINT.contains("generic") ||
+      Build.FINGERPRINT.contains("sdk_gphone") || Build.MODEL.contains("sdk_gphone"));
+    Assume.assumeTrue("Synthetic microphone permission not pre-granted",
+      context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED);
+    assertNull("No existing repository for synthetic capture test",MainActivity.widgetHost.get());
+    MainActivity activity=(MainActivity)ins.startActivitySync(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    JSONObject session=new JSONObject().put("session","voice-amplitude-ci");
+    JSONObject other=new JSONObject().put("session","voice-amplitude-stale");
+    try {
+      long limit=SystemClock.elapsedRealtime()+5000;
+      while(!activity.hasWindowFocus()&&SystemClock.elapsedRealtime()<limit) SystemClock.sleep(50);
+      Assume.assumeTrue("Synthetic foreground window unavailable",activity.hasWindowFocus());
+      try {
+        Assume.assumeTrue("Emulator capture unavailable",call(activity,"voiceStartCapture",session).getBoolean("value"));
+      } catch(Exception failure) { Assume.assumeNoException("Emulator MediaRecorder unavailable",failure); }
+      boolean sampled=false;
+      for(int i=0;i<5;i++) {
+        SystemClock.sleep(200);
+        JSONObject live=call(activity,"voiceCaptureStatus",session).getJSONObject("value");
+        assertTrue("Actual emulator capture remains active",live.getBoolean("recording"));
+        if(live.has("amplitude")) {
+          double peak=live.getDouble("amplitude");
+          assertTrue("Finite normalized microphone peak",Double.isFinite(peak)&&peak>=0d&&peak<=1d);
+          sampled=true;
+        }
+        JSONObject stale=call(activity,"voiceCaptureStatus",other).getJSONObject("value");
+        assertFalse(stale.getBoolean("recording"));
+        assertFalse("Stale session cannot read microphone peak",stale.has("amplitude"));
+      }
+      assertTrue("Active focused recorder returned an actual normalized peak",sampled);
+      // Actual background transition stops the native recording; do not save it.
+      ins.runOnMainSync(()->activity.moveTaskToBack(true));
+      long stoppedBy=SystemClock.elapsedRealtime()+5000;
+      JSONObject stopped;
+      do {
+        SystemClock.sleep(100);
+        stopped=call(activity,"voiceCaptureStatus",session).getJSONObject("value");
+      } while(stopped.getBoolean("recording")&&SystemClock.elapsedRealtime()<stoppedBy);
+      assertFalse(stopped.getBoolean("recording"));
+      assertFalse("Stopped/background capture has no peak",stopped.has("amplitude"));
+      call(activity,"voiceCancelCapture",session);
+      assertFalse(call(activity,"voiceCaptureStatus",session).getJSONObject("value").has("amplitude"));
+    } finally {
+      try { call(activity,"voiceCancelCapture",session); } finally {
+        ins.runOnMainSync(activity::finishAndRemoveTask);
+        long end=SystemClock.elapsedRealtime()+5000;
+        while(MainActivity.widgetHost.get()!=null&&SystemClock.elapsedRealtime()<end) SystemClock.sleep(50);
+        assertNull("Synthetic capture host closed",MainActivity.widgetHost.get());
+      }
+    }
+  }
+
   @Test public void actualLocalPlaybackAndTokenIsolation() throws Exception {
     assertTrue("Voice QA requires a disposable emulator", Build.FINGERPRINT.contains("generic") ||
       Build.FINGERPRINT.contains("sdk_gphone") || Build.MODEL.contains("sdk_gphone"));
@@ -58,6 +122,8 @@ public final class VoiceAudioInstrumentedTest {
       JSONObject capture = call(activity, "voiceCaptureStatus", session).getJSONObject("value");
       assertFalse(capture.getBoolean("recording"));
       assertFalse(capture.getBoolean("ready"));
+      assertFalse("Inactive microphone has no amplitude",capture.has("amplitude"));
+      assertFalse(call(activity,"voiceCaptureStatus",new JSONObject().put("session","stale")).getJSONObject("value").has("amplitude"));
       JSONObject playing = call(activity, "voiceLoadPlayback", new JSONObject().put("session", token).put("data", silence()).put("name", "qa.wav")).getJSONObject("value");
       assertTrue(playing.getBoolean("loaded"));
       assertTrue(playing.getInt("durationMs") >= 2900);

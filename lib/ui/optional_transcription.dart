@@ -11,6 +11,11 @@ typedef OpenTranscription = Future<String?> Function(
 
 OpenTranscription? openTranscription;
 
+/// Separate optional hook for a newly persisted voice recording. The speech
+/// edition recognises locally with no implicit model download; the ordinary
+/// entry point keeps this null.
+OpenTranscription? openAutomaticTranscription;
+
 /// Optional implementation-provided legal notices, shown only in that build.
 typedef RecognitionLegalNotice = Widget Function(
   BuildContext context,

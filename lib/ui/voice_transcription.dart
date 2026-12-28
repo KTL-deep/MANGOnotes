@@ -19,14 +19,16 @@ class VoiceTranscriptionDialog extends StatefulWidget {
   // Injection for deterministic UI tests. Production uses TinyAsrRequest.
   final TranscriptionRunner? runner;
   final VoidCallback? cancelRunner;
+  final bool automatic;
   const VoiceTranscriptionDialog({super.key, required this.loadData,
     required this.isAllowed, required this.translate,
-    this.runner, this.cancelRunner});
+    this.runner, this.cancelRunner, this.automatic = false});
   @override
   State<VoiceTranscriptionDialog> createState() => _VoiceTranscriptionDialogState();
 }
 
-class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
+class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog>
+    with WidgetsBindingObserver {
   TinyAsrRequest? _request;
   final controller = TextEditingController();
   Timer? _guard;
@@ -35,7 +37,53 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
   bool _initial = true, _running = false, _ready = false, _cancelled = false;
   String? _error, _stage;
   double? _progress;
+  ModalRoute<String>? _autoRoute;
+  bool _modelUnavailable = false, _closing = false;
+
+  bool get _foreground {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
+  bool get _autoAllowed => !_closing && !_cancelled && _foreground &&
+      _autoRoute?.isCurrent == true && widget.isAllowed();
+  bool get _allowed => widget.automatic ? _autoAllowed : widget.isAllowed();
+
+  void _closeAutomatic([String? result]) {
+    if (!mounted || _closing) return;
+    _closing = true;
+    final route = _autoRoute;
+    if (route == null || !route.isActive) return;
+    final navigator = route.navigator;
+    if (navigator == null) return;
+    if (route.isCurrent) {
+      navigator.pop(result);
+    } else {
+      // Never pop an unrelated route that covered the recording dialog.
+      navigator.removeRoute(route, result);
+    }
+  }
   String t(String en, String ru) => widget.translate(en, ru);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.automatic) WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.automatic && state != AppLifecycleState.resumed) {
+      _abortAutomatic();
+    }
+  }
+
+  void _abortAutomatic() {
+    if (!mounted || _closing) return;
+    if (!_cancelled) {
+      setState(_cancelWork);
+    }
+    if (!_running) _closeAutomatic();
+  }
 
   @override
   void didChangeDependencies() {
@@ -44,8 +92,24 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
       final code = Localizations.localeOf(context).languageCode;
       language = tinyAsrLanguages.contains(code) ? code : 'en';
       _initial = false;
+      if (widget.automatic) {
+        _autoRoute = ModalRoute.of<String>(context);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_autoAllowed) {
+            unawaited(_start());
+          } else {
+            _abortAutomatic();
+          }
+        });
+      }
       _guard = Timer.periodic(const Duration(milliseconds: 200), (_) {
-        if (widget.isAllowed() || !mounted) return;
+        if (!mounted) return;
+        if (widget.automatic) {
+          if (!_autoAllowed) _abortAutomatic();
+          return;
+        }
+        if (widget.isAllowed()) return;
         controller.clear();
         final confirmation = _confirmationContext;
         _confirmationContext = null;
@@ -63,6 +127,10 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
   }
 
   Future<bool> _confirmDownload() async {
+    if (widget.automatic) {
+      _modelUnavailable = true;
+      return false; // Automatic recognition is strictly offline.
+    }
     if (!mounted || _cancelled || !widget.isAllowed()) return false;
     return await showDialog<bool>(
       context: context,
@@ -92,7 +160,7 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
   }
 
   Future<void> _start() async {
-    if (_running || !widget.isAllowed() || _cancelled) return;
+    if (_running || !_allowed || _cancelled) return;
     setState(() { _running = true; _ready = false; _error = null; _stage = 'prepare'; _progress = null; });
     final request = TinyAsrRequest(uid());
     _request = request;
@@ -100,21 +168,38 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
       final text = await (widget.runner ?? request.run)(
         locale: () => language,
         loadData: widget.loadData,
-        allowed: () => mounted && !_cancelled && widget.isAllowed(),
+        allowed: () => mounted && !_cancelled && _allowed,
         progress: (stage, progress) {
-          if (mounted && !_cancelled) setState(() { _stage = stage; _progress = progress; });
+          if (mounted && !_cancelled && _allowed) setState(() { _stage = stage; _progress = progress; });
         },
         confirmDownload: _confirmDownload,
       );
       if (!mounted) return;
-      if (_cancelled || !widget.isAllowed()) return;
+      if (_cancelled || !_allowed) return;
+      if (widget.automatic) {
+        if (_modelUnavailable) {
+          setState(() => _error = _missingModelMessage());
+        } else if (text.trim().isNotEmpty) {
+          _closeAutomatic(text.trim());
+        } else {
+          setState(() => _error = t('Audio saved. No speech recognized.',
+            'Аудио сохранено. Речь не распознана.'));
+        }
+        return;
+      }
       controller.text = text;
       setState(() {
         _ready = true;
         if (text.isEmpty) _error = t('No speech recognized.', 'Речь не распознана.');
       });
     } catch (_) {
-      if (mounted && !_cancelled) setState(() {
+      if (widget.automatic) {
+        if (mounted && !_cancelled && _allowed) setState(() {
+          _error = _modelUnavailable ? _missingModelMessage() : t(
+            'Audio saved. Could not recognize speech. Try again from the audio menu.',
+            'Аудио сохранено. Не удалось распознать речь. Повторите из меню аудио.');
+        });
+      } else if (mounted && !_cancelled) setState(() {
         _error = t('Unable to transcribe. Check the recording and model installation.',
           'Не удалось расшифровать. Проверьте запись и установку модели.');
       });
@@ -122,10 +207,18 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
       _request = null;
       if (mounted) {
         setState(() => _running = false);
-        if (_cancelled || !widget.isAllowed()) Navigator.pop(context);
+        if (widget.automatic) {
+          if (!_closing && (_cancelled || !_allowed)) _closeAutomatic();
+        } else if (_cancelled || !widget.isAllowed()) {
+          Navigator.pop(context);
+        }
       }
     }
   }
+
+  String _missingModelMessage() => t(
+    'Audio saved. Install the offline recognition model from the audio menu.',
+    'Аудио сохранено. Установите офлайн-модель через меню аудио.');
 
   String _status() => switch (_stage) {
     'download' => t('Downloading and verifying…', 'Загрузка и проверка модели…'),
@@ -136,14 +229,47 @@ class _VoiceTranscriptionDialogState extends State<VoiceTranscriptionDialog> {
 
   @override
   void dispose() {
+    if (widget.automatic) WidgetsBinding.instance.removeObserver(this);
     _guard?.cancel();
     if (_running) _cancelWork();
     controller.dispose();
     super.dispose();
   }
 
+  Widget _automaticDialog() => PopScope(
+    canPop: !_running,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _running) _abortAutomatic();
+    },
+    child: AlertDialog(
+      key: const ValueKey('asr-automatic'),
+      semanticLabel: t('Recognizing speech', 'Распознавание речи'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      constraints: const BoxConstraints(maxWidth: 320),
+      content: SingleChildScrollView(child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_error ?? (_cancelled ? t('Cancelling…', 'Отмена…') :
+            t('Recognizing…', 'Распознавание…'))),
+          if (_error == null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(key: const ValueKey('asr-progress'),
+              value: _cancelled ? null : _progress),
+          ],
+        ],
+      )),
+      actions: [TextButton(
+        key: const ValueKey('asr-cancel'),
+        onPressed: _cancelled ? null : _abortAutomatic,
+        child: Text(_error == null ? t('Cancel', 'Отмена') : t('Close', 'Закрыть')),
+      )],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (widget.automatic) return _automaticDialog();
     return PopScope(
       canPop: !_running,
       child: AlertDialog(

@@ -19,6 +19,8 @@ typedef VoiceClip = ({String data, int durationMs});
 /// stopping another note's recording or player after navigation.
 abstract class VoiceAudioBackend {
   bool get supported;
+  /// Most recent real microphone level (0..1), or null when unavailable.
+  double? get captureAmplitude => null;
   Future<bool> startCapture(String session);
   Future<VoiceCaptureStatus> captureStatus(String session);
   Future<VoiceClip?> finishCapture(String session);
@@ -35,6 +37,9 @@ abstract class VoiceAudioBackend {
 }
 
 class NativeVoiceAudio extends VoiceAudioBackend {
+  double? _captureAmplitude;
+  @override
+  double? get captureAmplitude => _captureAmplitude;
   @override
   bool get supported => Platform.isAndroid || Platform.isWindows;
   Future<Map<String, dynamic>> _map(
@@ -51,13 +56,21 @@ class NativeVoiceAudio extends VoiceAudioBackend {
     durationMs: (m['durationMs'] as num?)?.toInt() ?? 0,
   );
   @override
-  Future<bool> startCapture(String session) async =>
-      await Native.call('voiceStartCapture', {'session': session}) == true;
+  Future<bool> startCapture(String session) async {
+    _captureAmplitude = null;
+    return await Native.call('voiceStartCapture', {'session': session}) == true;
+  }
   @override
   Future<VoiceCaptureStatus> captureStatus(String session) async {
+    _captureAmplitude = null;
     final m = await _map('voiceCaptureStatus', session);
+    final recording = m['recording'] == true;
+    final level = m['amplitude'];
+    if (recording && level is num && level.isFinite) {
+      _captureAmplitude = level.clamp(0, 1).toDouble();
+    }
     return (
-      recording: m['recording'] == true,
+      recording: recording,
       ready: m['ready'] == true,
       durationMs: (m['durationMs'] as num?)?.toInt() ?? 0,
     );
@@ -65,6 +78,7 @@ class NativeVoiceAudio extends VoiceAudioBackend {
 
   @override
   Future<VoiceClip?> finishCapture(String session) async {
+    _captureAmplitude = null;
     final result = await Native.call('voiceFinishCapture', {
       'session': session,
     });
@@ -78,8 +92,10 @@ class NativeVoiceAudio extends VoiceAudioBackend {
   }
 
   @override
-  Future<void> cancelCapture(String session) async =>
-      await Native.tryCall('voiceCancelCapture', {'session': session});
+  Future<void> cancelCapture(String session) async {
+    _captureAmplitude = null;
+    await Native.tryCall('voiceCancelCapture', {'session': session});
+  }
   @override
   Future<VoicePlaybackStatus> loadPlayback(
     String session,

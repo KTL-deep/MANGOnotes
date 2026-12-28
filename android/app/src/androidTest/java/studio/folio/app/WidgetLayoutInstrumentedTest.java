@@ -65,19 +65,23 @@ public final class WidgetLayoutInstrumentedTest {
         Configuration config=new Configuration(base.getResources().getConfiguration());
         config.densityDpi=density; config.fontScale=font; config.setLocale(java.util.Locale.forLanguageTag("ru"));
         Context c=base.createConfigurationContext(config);
-        for(String kind:new String[]{HomeWidgetProvider.QUICK,HomeWidgetProvider.NOTE,HomeWidgetProvider.CHECK}) {
-          int[][] sizes=HomeWidgetProvider.QUICK.equals(kind)
+        for(String kind:new String[]{HomeWidgetProvider.QUICK,HomeWidgetProvider.NOTE,HomeWidgetProvider.CHECK,HomeWidgetProvider.VOICE}) {
+          int[][] sizes=HomeWidgetProvider.VOICE.equals(kind)
+              ?new int[][]{{56,48},{96,48},{112,48},{160,48},{220,72},{320,120}}
+              :HomeWidgetProvider.QUICK.equals(kind)
               ?new int[][]{{160,48},{220,48},{480,120}}
               :HomeWidgetProvider.NOTE.equals(kind)
                   ?new int[][]{{160,120},{220,120},{260,180},{480,300}}
                   :new int[][]{{160,180},{220,180},{260,220},{480,360}};
           for(int[] s:sizes) {
             WidgetLayout metrics=new WidgetLayout(s[0],s[1],font);
-            int layout=HomeWidgetProvider.QUICK.equals(kind)?R.layout.quick_note_widget:
-                HomeWidgetProvider.CHECK.equals(kind)?R.layout.checklist_home_widget:R.layout.pinned_home_widget;
+            int layout=HomeWidgetProvider.layoutFor(kind);
             RemoteViews v=new RemoteViews(base.getPackageName(),layout);
             metrics.apply(v,kind);
-            if(HomeWidgetProvider.QUICK.equals(kind)) {
+            if(HomeWidgetProvider.VOICE.equals(kind)) {
+              v.setTextViewText(R.id.widget_voice_caption,c.getString(R.string.widget_voice_action));
+              v.setContentDescription(R.id.widget_root,c.getString(R.string.widget_voice_action));
+            } else if(HomeWidgetProvider.QUICK.equals(kind)) {
               v.setTextViewText(R.id.widget_create,"Заметка");
               v.setTextViewText(R.id.widget_check,"Чек-листы");
               v.setTextViewText(R.id.widget_search,"Поиск");
@@ -103,6 +107,15 @@ public final class WidgetLayoutInstrumentedTest {
                 View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
             parent.layout(0,0,w,h);
             assertContained(root,kind+" "+s[0]+"×"+s[1]+" dp / density "+density+" / font "+font);
+            if(HomeWidgetProvider.VOICE.equals(kind)) {
+              assertEquals(View.VISIBLE,root.findViewById(R.id.widget_voice_icon).getVisibility());
+              assertEquals(c.getString(R.string.widget_voice_action),root.getContentDescription());
+              TextView caption=root.findViewById(R.id.widget_voice_caption);
+              assertEquals(metrics.voiceLabels?View.VISIBLE:View.GONE,caption.getVisibility());
+              if(metrics.voiceLabels) assertEquals("Visible voice caption must not be ellipsized",0,caption.getLayout().getEllipsisCount(0));
+              assertNull("Voice widget never contains a selected note title",root.findViewById(R.id.widget_title));
+              assertNull("Voice widget never contains a note preview",root.findViewById(R.id.widget_detail));
+            }
             if(HomeWidgetProvider.QUICK.equals(kind)) for(int id:new int[]{R.id.widget_create_action,R.id.widget_check_action,R.id.widget_search_action}) {
               assertEquals(View.VISIBLE,root.findViewById(id).getVisibility());
             }
