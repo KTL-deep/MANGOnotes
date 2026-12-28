@@ -52,7 +52,7 @@ import 'ui/sync_provider_choice.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.11.0',
+  defaultValue: '1.12.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -6254,7 +6254,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     children: [
                       if (Platform.isAndroid || lib.androidSpeechFlavor)
                         Text(
-                          lib.androidSpeechFlavor ? 'Mango Voice' : 'Mango',
+                          'Mango',
                           key: const ValueKey('android-flavor-label'),
                           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                         )
