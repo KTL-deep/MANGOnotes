@@ -78,6 +78,7 @@ if($env:MANGO_TINYASR_ENABLED -ceq "true"){
   Copy-IfChanged "$PSScriptRoot\native\tinyasr\LICENSE" "$out\LICENSE-TinyASR-GPLv3.txt"
   Copy-IfChanged "$PSScriptRoot\docs\tinyasr.md" "$out\TinyASR-NOTICE.md"
   Copy-IfChanged "$PSScriptRoot\LICENSE" "$out\LICENSE-Mango-MIT.txt"
+  & "$PSScriptRoot\.github\scripts\collect-windows-asr-licenses.ps1" -FlutterSdk $sdk -Output $out
 }else{
   Remove-Item "$out\tinyasr.dll","$out\LICENSE-TinyASR-GPLv3.txt","$out\TinyASR-NOTICE.md","$out\LICENSE-Mango-MIT.txt" -Force -ErrorAction SilentlyContinue
 }

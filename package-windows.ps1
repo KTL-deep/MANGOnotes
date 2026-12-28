@@ -25,6 +25,21 @@ Copy-Item $dotnet "$package\runtime"
 Copy-Item "$runtime\host\fxr\$version\*" "$package\runtime\host\fxr\$version" -Recurse -Force
 Copy-Item "$runtime\shared\Microsoft.NETCore.App\$version\*" "$package\runtime\shared\Microsoft.NETCore.App\$version" -Recurse -Force
 Copy-Item "$runtime\shared\Microsoft.WindowsDesktop.App\$version\*" "$package\runtime\shared\Microsoft.WindowsDesktop.App\$version" -Recurse -Force
+if(Test-Path "$package\tinyasr.dll"){
+  $dotnetNotices=@(Get-ChildItem -Path $runtime -File | Where-Object {
+    $_.Name -match '^(LICENSE|THIRD[-_ ]?PARTY[-_ ]?NOTICES|ThirdPartyNotices)(\..+)?$'
+  })
+  if(!$dotnetNotices){throw 'Missing .NET redistribution license notices.'}
+  New-Item -ItemType Directory -Force "$package\licenses\dotnet" | Out-Null
+  $dotnetNotices | ForEach-Object {Copy-Item -LiteralPath $_.FullName "$package\licenses\dotnet" -Force}
+  @"
+.NET Runtime $version
+https://github.com/dotnet/runtime/tree/v$version
+https://github.com/dotnet/wpf/tree/v$version
+https://github.com/dotnet/winforms/tree/v$version
+"@ | Set-Content "$package\licenses\dotnet\source-provenance.txt" -Encoding UTF8
+}
+
 $rust="$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-msvc"
 if(!(Test-Path "$rust\bin\rustc.exe")){
   $rustcCmd=Get-Command rustc -ErrorAction SilentlyContinue

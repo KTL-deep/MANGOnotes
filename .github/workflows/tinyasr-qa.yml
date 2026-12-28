@@ -5,6 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
+  dart-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze lib test
+      - run: flutter test --no-pub
   windows-native:
     runs-on: windows-latest
     steps:
@@ -19,8 +31,7 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter precache --windows
-      - run: dart analyze lib test
-      - run: flutter test --no-pub
+      - run: flutter test --no-pub test/voice_transcription_test.dart
       - run: rustup toolchain install 1.91.1 --profile minimal
       - name: Native M4A decoding and real offline model checks
         shell: pwsh
