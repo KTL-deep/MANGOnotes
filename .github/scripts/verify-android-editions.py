@@ -76,7 +76,7 @@ def inspect(apk, abi, tool, release):
     badging=subprocess.check_output([str(executable(tool,'aapt')),'dump','badging',str(apk)],text=True,encoding='utf-8',errors='replace')
     if "application-label:'Mango'" not in badging: raise ValueError('wrong application label')
     package=re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",badging,re.M)
-    if not package or package.groups()!=('studio.folio.app','48','1.12.0'):raise ValueError('wrong package/version')
+    if not package or package.groups()!=('studio.folio.app','49','1.12.1'):raise ValueError('wrong package/version')
     native=re.search(r"^native-code:\s*(.*?)\s*$",badging,re.M)
     if not native or re.findall(r"'([^']+)'",native.group(1))!=[abi]:raise ValueError('wrong native ABI')
     certs=subprocess.check_output([str(executable(tool,'apksigner')),'verify','--print-certs',str(apk)],text=True,encoding='utf-8',errors='replace')

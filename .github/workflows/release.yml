@@ -107,6 +107,10 @@ jobs:
           if grep -q 'create("standard")' android/app/build.gradle.kts; then
             flutter build apk --debug --flavor standard --target lib/main.dart --target-platform android-x64
             cp build/app/outputs/flutter-apk/app-standard-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
+          elif grep -q 'create("speech")' android/app/build.gradle.kts; then
+            bash .github/scripts/build-tinyasr-android.sh x86_64
+            flutter build apk --debug --flavor speech --target lib/main_voice.dart --target-platform android-x64 --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
+            cp build/app/outputs/flutter-apk/app-speech-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
           else
             flutter build apk --debug --target-platform android-x64
             cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
@@ -288,7 +292,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.11.0' # Last stable that supported Google, on both platforms.
+          $tag = 'v1.12.0' # Previous stable unified Mango, synthetic archived-provider data.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
@@ -317,7 +321,7 @@ jobs:
       contents: read
 
   android-signed-upgrade:
-    name: Upgrade real 1.11.0 Standard and Voice with the signed unified APK
+    name: Upgrade real 1.12.0 Mango and Voice alias with the signed unified APK
     if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))
     needs: build-android
     permissions:
@@ -340,7 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p old
-          gh release download v1.11.0 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
+          gh release download v1.12.0 --repo "$GITHUB_REPOSITORY" --pattern MANGOnotes-Android-arm64-v8a.apk --pattern Mango-Voice-Android-arm64-v8a.apk --dir old
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
           if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" ]]; then
             "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
@@ -451,15 +455,13 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done > release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          ## Mango 1.12: редактор и офлайн-расшифровка
+          - Чекбокс применяется к текущей строке, а не добавляется в конец. Быстрый ввод `-- ` создаёт задачу; существующие варианты Markdown также сохранены.
+          - Соседние строки, форматирование, вложенность и состояние других задач сохраняются.
+          - Windows и Android: Nextcloud/WebDAV и офлайн-расшифровка TinyASR остаются. Google Drive по-прежнему в архиве, без удаления заметок, прежней конфигурации или облачных файлов.
+          - Android: MANGOnotes-Android-arm64-v8a.apk. Второй файл Mango-Voice-Android-arm64-v8a.apk — тот же APK, оставлен для совместимости обновлений. Перед обновлением сделайте резервную копию; приложение не удаляйте.
+          - Windows: MANGOnotes-Windows-x64-Setup.exe или MANGOnotes-Windows-x64-portable.zip.
 
-          - Маркеры Markdown при наборе превращаются в оформление; при выделении текст остаётся обычным редактируемым текстом. Завершение родительской задачи зачёркивает её вложенные пункты, не меняя их собственных галочек.
-          - Android и Windows: локальная расшифровка голосовых заметок с TinyASR после разовой загрузки модели. Синхронизация через Nextcloud / WebDAV остаётся.
-          - Вход через Google и синхронизация Drive приостановлены. Если раньше был выбран Google Диск, Mango оставит заметки локально и предложит выбор. В Nextcloud ничего не переносится автоматически, удалённое содержимое не меняется.
-          - Для Android скачайте MANGOnotes-Android-arm64-v8a.apk. Второе имя Mango-Voice-Android-arm64-v8a.apk сохранено для обновлений: это побайтово тот же APK. Перед установкой поверх 1.11.0 сохраните резервную копию; приложение не удаляйте.
-          - Windows: установщик MANGOnotes-Windows-x64-Setup.exe либо переносимый архив MANGOnotes-Windows-x64-portable.zip.
-
-          Бинарные сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.
+          Совмещённые сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.
           NOTES
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
