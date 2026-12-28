@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent v1.11.0 Standard/Voice debug installations -> unified Mango upgrades."""
 from __future__ import annotations
-import argparse, os, re, sqlite3, tempfile, time, hashlib, json
+import argparse, os, re, sqlite3, tempfile, time, hashlib, json, base64
 from pathlib import Path
 from contextlib import closing
 from upgrade_fixture import seed, ready, legacy_settings, NOTE_ID, TITLE, BODY, FILE, DATABASE
@@ -112,7 +112,12 @@ def upgrade(previous, candidate, candidate_test, provider,pending, expected_prov
         if not ready(before):raise ValueError('Previous app did not initialize DB')
         seed_profile(before,cipher,provider,pending)
         adb('shell','run-as',APP,'rm','-f','files/folio.sqlite-wal','files/folio.sqlite-shm')
-        adb('shell','run-as',APP,'sh','-c',"'cat > files/folio.sqlite'",data=before.read_bytes())
+        seeded=before.read_bytes()
+        # Windows adb stdin treats binary 0x1a as EOF. ASCII transport is
+        # lossless on either platform; verify the exact bytes before upgrade.
+        adb('shell','run-as',APP,'sh','-c',"'base64 -d > files/folio.sqlite'",data=base64.b64encode(seeded))
+        if existing.pull(DATABASE)!=seeded:
+            raise ValueError('Synthetic database transfer was not byte-identical')
         # Android itself must permit upgrade: no -d, uninstall or reset here.
         adb('install','-r',str(candidate));launch();initial();wait_for_provider(expected_provider,expected_pending)
         adb('shell','am','force-stop',APP)
