@@ -4,6 +4,7 @@ import 'package:folio/data/accent_color.dart';
 import 'package:folio/library.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/ui/theme.dart';
+import 'package:folio/ui/mango_outline.dart';
 
 class _Library extends Library {
   int customWrites = 0;
@@ -27,6 +28,17 @@ class _Library extends Library {
 }
 
 Finder key(String name) => find.byKey(ValueKey(name));
+Color settingsLogoStroke(WidgetTester tester) {
+  final paint = find.descendant(
+    of: key('settings-dialog'),
+    matching: find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is MangoOutlinePainter,
+    ),
+  );
+  return (tester.widget<CustomPaint>(paint).painter as MangoOutlinePainter)
+      .strokeColor;
+}
+
 Future<void> tap(WidgetTester tester, Finder target) async {
   await tester.ensureVisible(target);
   await tester.pumpAndSettle();
@@ -139,6 +151,8 @@ void main() {
         await tap(tester, key(menu));
         await tap(tester, find.text('Настройки').first);
         expect(key('settings-dialog'), findsOneWidget);
+        final amberStroke = settingsLogoStroke(tester);
+        expect(amberStroke, const Color(0xff805000));
         await tap(tester, key('accent-custom'));
         expect(key('custom-accent-dialog'), findsOneWidget);
         await tester.enterText(key('custom-accent-input'), 'bad');
@@ -173,6 +187,11 @@ void main() {
           Theme.of(tester.element(key('settings-dialog'))).colorScheme.primary,
           FolioTheme.resolveAccent('#0033FF').lightPrimary,
         );
+        expect(
+          settingsLogoStroke(tester),
+          FolioTheme.resolveAccent('#0033FF').lightPrimary,
+        );
+        expect(settingsLogoStroke(tester), isNot(amberStroke));
         expect(swatch(tester, 'accent-custom-swatch'), const Color(0xff0033ff));
         await tap(tester, find.text('Тёмная').first);
         expect(lib.theme, 'dark');
@@ -180,8 +199,16 @@ void main() {
           Theme.of(tester.element(key('settings-dialog'))).colorScheme.primary,
           FolioTheme.resolveAccent('#0033FF').darkPrimary,
         );
+        expect(
+          settingsLogoStroke(tester),
+          FolioTheme.resolveAccent('#0033FF').darkPrimary,
+        );
         await tap(tester, key('accent-blue'));
         expect(lib.accent, 'blue');
+        expect(
+          settingsLogoStroke(tester),
+          FolioTheme.resolveAccent('blue').darkPrimary,
+        );
         expect(lib.customAccentHex, '#0033FF');
         expect(swatch(tester, 'accent-custom-swatch'), const Color(0xff0033ff));
         await tap(tester, key('accent-custom'));
@@ -193,6 +220,10 @@ void main() {
         expect(lib.accent, '#0033FF');
         expect(lib.theme, 'dark');
         expect(lib.customWrites, 2);
+        expect(
+          settingsLogoStroke(tester),
+          FolioTheme.resolveAccent('#0033FF').darkPrimary,
+        );
         Navigator.of(tester.element(key('settings-dialog'))).pop();
         await tester.pumpAndSettle();
         expect(key('settings-dialog'), findsNothing);

@@ -13,6 +13,7 @@ import 'package:folio/editor.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/ui/theme.dart';
+import 'package:folio/ui/mango_outline.dart';
 
 /// No disk, network or platform data: exercise the real app and editor with
 /// an isolated in-memory note and explicitly stub preference persistence.
@@ -69,7 +70,7 @@ class _Fixture extends Library {
 
 Finder _k(String name) => find.byKey(ValueKey(name));
 Finder appLogo() => find.byWidgetPredicate(
-  (widget) => widget is Image && widget.semanticLabel == 'MANGOnotes',
+  (widget) => widget is CustomPaint && widget.painter is MangoOutlinePainter,
 );
 
 Future<_Fixture> _open(

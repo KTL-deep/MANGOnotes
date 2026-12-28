@@ -6,11 +6,12 @@ import '../library.dart';
 import '../data/smart_folder_rules.dart';
 import '../models.dart';
 import 'icons.dart';
+import 'mango_outline.dart';
 import 'tag_color_picker.dart';
 import 'tag_pill.dart';
 import 'theme.dart';
 
-/// The native launcher artwork is reused verbatim, not redrawn by the UI.
+/// The same outline as the launcher, using the active in-app theme stroke.
 class FocusBrand extends StatelessWidget {
   final bool phone;
   const FocusBrand({super.key, this.phone = false});
@@ -21,12 +22,18 @@ class FocusBrand extends StatelessWidget {
     return Align(
       alignment: Alignment.centerLeft,
       widthFactor: 1,
-      child: Image.asset(
-        'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
-        width: size,
-        height: size,
-        filterQuality: FilterQuality.medium,
-        semanticLabel: 'MANGOnotes',
+      child: Semantics(
+        label: 'MANGOnotes',
+        image: true,
+        child: CustomPaint(
+          key: const ValueKey('mango-outline-logo'),
+          size: Size.square(size),
+          painter: MangoOutlinePainter(MangoOutlinePainter.resolveStroke(
+            Theme.of(context), phone
+                ? Theme.of(context).colorScheme.surface
+                : Theme.of(context).colorScheme.surfaceContainerLow,
+          )),
+        ),
       ),
     );
   }
