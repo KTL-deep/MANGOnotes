@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -49,6 +50,22 @@ android {
         versionCode = if (driveQa) 47 else 46
         versionName = "1.10.0"
     }
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            manifestPlaceholders["mangoAppLabel"] = if (driveQa) "MANGOnotes Test" else "Mango"
+        }
+        create("speech") {
+            dimension = "edition"
+            manifestPlaceholders["mangoAppLabel"] = if (driveQa) "Mango Voice Test" else "Mango Voice"
+            // Dart opens a filesystem path; APK installer must extract the library.
+            // Configured globally below for the same package and both editions.
+        }
+    }
+    sourceSets.getByName("speech").jniLibs.srcDir(rootProject.file("../build/tinyasr-android/jniLibs"))
+    sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../test/fixtures"))
+    packaging.jniLibs.useLegacyPackaging = true
     if (driveQa) {
         sourceSets.getByName("main").manifest.srcFile("src/driveQa/AndroidManifest.xml")
     }
@@ -75,9 +92,34 @@ android {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    add("standardImplementation", "com.google.android.gms:play-services-auth:22.0.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 flutter { source = "../.." }
+
+// The edition is selected at build time, never an in-app toggle. Flutter
+// supplies these base64-encoded dart defines to Gradle; refuse mixed flavors.
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    val speech = variant.productFlavors.any { it.second == "speech" }
+    val taskName = "pre" + variant.name.replaceFirstChar { it.uppercase() } + "Build"
+    tasks.configureEach {
+        if (name == taskName) doFirst {
+            val defines = (project.findProperty("dart-defines") as? String).orEmpty()
+                .split(",").filter { it.isNotBlank() }.map {
+                    String(Base64.getDecoder().decode(it), Charsets.UTF_8)
+                }
+            fun enabled(key: String) = defines.contains(key + "=true")
+            val entrypoint = (project.findProperty("target") as? String).orEmpty().replace('\\', '/')
+            val voiceEntrypoint = entrypoint == "lib/main_voice.dart" || entrypoint.endsWith("/lib/main_voice.dart")
+            val standardEntrypoint = entrypoint.isEmpty() || entrypoint == "lib/main.dart" || entrypoint.endsWith("/lib/main.dart")
+            if ((!speech && !standardEntrypoint) || speech != voiceEntrypoint ||
+                speech != enabled("MANGO_ANDROID_SPEECH_FLAVOR") ||
+                speech != enabled("MANGO_TINYASR_ENABLED") ||
+                (speech && enabled("MANGO_GOOGLE_ANDROID_ENABLED"))) {
+                throw GradleException("Mango edition and Dart capabilities do not match.")
+            }
+        }
+    }
+}

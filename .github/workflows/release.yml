@@ -94,8 +94,13 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/previous-android" FETCH_HEAD
           cd "$RUNNER_TEMP/previous-android"
           flutter pub get
-          flutter build apk --debug --target-platform android-x64
-          cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
+          if grep -q 'create("standard")' android/app/build.gradle.kts; then
+            flutter build apk --debug --flavor standard --target lib/main.dart --target-platform android-x64
+            cp build/app/outputs/flutter-apk/app-standard-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
+          else
+            flutter build apk --debug --target-platform android-x64
+            cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/mango-previous-debug-x64.apk"
+          fi
       - name: Run real Android PDF, widgets and release upgrade smoke
         uses: reactivecircus/android-emulator-runner@v2
         env:

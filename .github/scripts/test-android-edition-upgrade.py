@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Synthetic standard -> speech -> standard in-place Android edition upgrade."""
+from __future__ import annotations
+import argparse, os, re, sqlite3, tempfile, subprocess
+from pathlib import Path
+from upgrade_fixture import seed, ready, legacy_settings, NOTE_ID, TITLE, BODY, FILE, DATABASE
+from importlib.machinery import SourceFileLoader
+from importlib.util import spec_from_loader, module_from_spec
+loader=SourceFileLoader("upgrade",str(Path(__file__).with_name("test-android-upgrade.py")))
+spec=spec_from_loader(loader.name,loader); existing=module_from_spec(spec);loader.exec_module(existing)
+adb=existing.adb; launch=existing.launch; initial=existing.wait_for_initial_database; snapshot=existing.snapshot
+APP=existing.APP
+DRIVE={
+ 'syncProvider':'googleDrive',
+ 'googleDriveAccountId':'synthetic-android-edition-account',
+ 'googleDriveAccountEmail':'synthetic@example.invalid',
+ 'googleDriveFolderId':'synthetic-android-edition-root',
+ 'googleDriveHasHistory':'true',
+ 'googleDriveSyncOnStartup':'false',
+ 'googleDriveSyncOnEdit':'true',
+}
+def verify(db,cipher):
+    with sqlite3.connect(db) as db:
+        for key,value in {**legacy_settings(cipher,True),**DRIVE}.items():
+            actual=db.execute('SELECT value FROM settings WHERE id=?',(key,)).fetchone()
+            if actual!=(value,): raise ValueError(f'Edition changed stored setting: {key}')
+        import json,base64
+        r=db.execute("SELECT payload FROM records WHERE kind='note' AND id=?",(NOTE_ID,)).fetchone()
+        if not r:raise ValueError('Missing note')
+        note=json.loads(r[0])
+        if note['title']!=TITLE or not any(b['type']=='text' and b.get('text')==BODY for b in note['blocks']):
+            raise ValueError('Note changed')
+        blocks=[b for b in note['blocks'] if b['type']=='file' and b['name']=='upgrade-fixture.txt']
+        if len(blocks)!=1:raise ValueError('Missing or duplicated attachment')
+        b=blocks[0]
+        if b.get('data'):
+            if base64.b64decode(b['data'])!=FILE:raise ValueError('Changed attachment')
+        else:
+            rel=Path(b['relPath'])
+            if len(rel.parts)!=2 or rel.parts[0]!='attachments': raise ValueError('Invalid attachment path')
+            if existing.pull(rel.as_posix())!=FILE:raise ValueError('Changed externalized attachment')
+def instrumentation(method,flag):
+    testclass=f'{APP}.TinyAsrEditionInstrumentedTest'
+    r=adb('shell','am','instrument','-w','-e','class',f'{testclass}#{method}','-e',flag,'true',existing.TEST_RUNNER)
+    if b'OK (1 test)' not in r.stdout or b'FAILURES' in r.stdout:
+        raise RuntimeError('Android edition instrumented check failed: '+r.stdout.decode(errors='replace')[-3500:])
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('standard',type=Path);p.add_argument('speech',type=Path)
+    p.add_argument('standard_test',type=Path);p.add_argument('speech_test',type=Path)
+    p.add_argument('wav',type=Path)
+    a=p.parse_args()
+    if os.getenv('GITHUB_ACTIONS')!='true' or not re.fullmatch(r'emulator-\d+',adb('get-serialno').stdout.decode().strip()) or adb('shell','getprop','ro.kernel.qemu').stdout.strip()!=b'1':
+        raise ValueError('Disposable CI emulator required')
+    if b'package:' in adb('shell','pm','path',APP,required=False).stdout:
+        raise ValueError('Already installed: not a fresh emulator')
+    # No real sign-ins; disable both network radios before installing the app.
+    adb('shell','svc','wifi','disable');adb('shell','svc','data','disable')
+    with tempfile.TemporaryDirectory() as t:
+        temp=Path(t)
+        adb('install',str(a.standard));launch();initial();adb('shell','am','force-stop',APP)
+        adb('install','-t',str(a.standard_test))
+        instrumentation('standardExcludesVoiceEngine','mangoStandardEdition')
+        existing.instrument('seedLegacyCredential','mangoLegacyUpgradeSeed')
+        cipher=existing.pull(existing.CIPHER_FILE).decode()
+        adb('shell','run-as',APP,'rm','-f','files/'+existing.CIPHER_FILE)
+        adb('shell','am','force-stop',APP)
+        pre=temp/'pre';pre.mkdir();before=snapshot(pre)
+        if not ready(before):raise ValueError('App did not initialize DB')
+        seed(before,cipher,True)
+        with sqlite3.connect(before) as db:
+            db.executemany('INSERT OR REPLACE INTO settings (id,value) VALUES (?,?)',DRIVE.items())
+            db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+        adb('shell','run-as',APP,'rm','-f','files/folio.sqlite-wal','files/folio.sqlite-shm')
+        adb('shell','run-as',APP,'sh','-c',"'cat > files/folio.sqlite'",data=before.read_bytes())
+        # In-place, same user data and Android Keystore, no downgrade flag.
+        adb('install','-r',str(a.speech));adb('install','-r','-t',str(a.speech_test))
+        launch();initial();adb('shell','am','force-stop',APP)
+        post=temp/'voice';post.mkdir();verify(snapshot(post),cipher)
+        existing.instrument('verifyLegacyCredential','mangoLegacyUpgradeVerify')
+        instrumentation('speechDecodesExistingM4aAndExcludesGms','mangoSpeechEdition')
+        a.wav.write_bytes(existing.pull('tinyasr-fixture.wav'))
+        adb('shell','run-as',APP,'rm','-f','files/tinyasr-fixture.wav')
+        adb('shell','am','force-stop',APP)
+        adb('install','-r',str(a.standard));adb('install','-r','-t',str(a.standard_test))
+        launch();initial();adb('shell','am','force-stop',APP)
+        end=temp/'standard';end.mkdir();verify(snapshot(end),cipher)
+        existing.instrument('verifyLegacyCredential','mangoLegacyUpgradeVerify')
+        instrumentation('standardExcludesVoiceEngine','mangoStandardEdition')
+        print('Standard -> Mango Voice -> Standard: app data, native-protected credential, Drive and WebDAV settings, active stored provider and note/attachment retained.')
+if __name__=='__main__':main()
