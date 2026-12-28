@@ -3524,7 +3524,8 @@ class NoteEditorState extends State<NoteEditor> {
     return TextStyle(
       fontSize: phone ? 30 : 40,
       fontWeight: FontWeight.w600,
-      height: 1.18,
+      // A title can wrap over glyphs with tall Cyrillic descenders.
+      height: 1.25,
       letterSpacing: phone ? -.65 : -1,
     );
   }
@@ -7090,6 +7091,8 @@ class NoteEditorState extends State<NoteEditor> {
                                     style: _titleTextStyle().copyWith(
                                       color: cs.onSurface,
                                     ),
+                                    // Let fallback fonts use their actual metrics.
+                                    strutStyle: const StrutStyle(forceStrutHeight: false),
                                     decoration: InputDecoration(
                                       hintText: lib.t('Title', 'Название'),
                                       border: InputBorder.none,
@@ -7978,6 +7981,16 @@ class NoteEditorState extends State<NoteEditor> {
           focusNode: focus(b['id']),
           maxLines: null,
           keyboardType: TextInputType.multiline,
+          // EditableText's default forced strut locks every visual line to
+          // this 17dp base font. A 28dp H1 span would then overlap the next
+          // line. Disable the forced strut only for blocks with larger rich
+          // text so ordinary checklist/paragraph spacing stays unchanged.
+          strutStyle: c.marks.any((mark) {
+            final kind = mark['s'] as String;
+            return const ['title','heading','subheading'].contains(kind) ||
+                (kind.startsWith('size:') &&
+                    (double.tryParse(kind.substring(5)) ?? 17) > 17);
+          }) ? const StrutStyle(forceStrutHeight: false) : null,
           style: TextStyle(
             fontSize: 17,
             height: isListOrCheck
@@ -8136,15 +8149,18 @@ class NoteEditorState extends State<NoteEditor> {
         );
 
         if (isQuote) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final amber = FolioTheme.resolveAccent('amber');
-          final mango = isDark ? amber.darkPrimary : amber.lightPrimary;
+          final theme = Theme.of(context);
+          final isDark = theme.brightness == Brightness.dark;
+          final quoteTint = cs.primary.withValues(alpha: isDark ? .14 : .09);
+          final quoteStroke = FolioTheme.accentStrokeColor(
+            theme, Color.alphaBlend(quoteTint, cs.surface),
+          );
           contentRow = Container(
             key: ValueKey('quote-${b['id']}'),
             padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
             decoration: BoxDecoration(
-              color: mango.withValues(alpha: isDark ? .14 : .09),
-              border: Border(left: BorderSide(color: mango, width: 4)),
+              color: quoteTint,
+              border: Border(left: BorderSide(color: quoteStroke, width: 4)),
               borderRadius: const BorderRadius.horizontal(
                 right: Radius.circular(8),
               ),

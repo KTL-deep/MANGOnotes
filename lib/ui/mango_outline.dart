@@ -12,21 +12,8 @@ class MangoOutlinePainter extends CustomPainter {
 
   final Color strokeColor;
 
-  static Color resolveStroke(ThemeData theme, Color background) {
-    final scheme = theme.colorScheme;
-    if (FolioTheme.contrastRatio(scheme.primary, background) >= 3) {
-      return scheme.primary;
-    }
-    // The light amber preset intentionally uses a darker amber action-text
-    // token. Reuse it instead of drawing a near-invisible bright stroke.
-    final action = theme.textButtonTheme.style?.foregroundColor
-        ?.resolve(const <WidgetState>{});
-    if (action != null && FolioTheme.contrastRatio(action, background) >= 3) {
-      return action;
-    }
-    return FolioTheme.contrastRatio(scheme.onSurface, background) >= 3
-        ? scheme.onSurface : FolioTheme.contrastingOnColor(background);
-  }
+  static Color resolveStroke(ThemeData theme, Color background) =>
+      FolioTheme.accentStrokeColor(theme, background);
 
   @override
   void paint(Canvas canvas, Size size) {
