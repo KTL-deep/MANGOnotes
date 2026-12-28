@@ -290,7 +290,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.12.4' # Previous stable unified Mango, synthetic archived-provider data.
+          $tag = 'v1.12.5' # Previous stable unified Mango, synthetic archived-provider data.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup could not be downloaded' }
@@ -453,12 +453,12 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done > release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          - Голосовая заметка по удержанию кнопки: отпустите для сохранения, проведите вверх для фиксации или влево для отмены. Анимация из 14 точек реагирует на голос; распознавание локальное при наличии модели, аудио сохраняется независимо. Новый адаптивный Android-виджет голосовой заметки.
-          - Палитра «Природные тона», свой HEX, все семь цветов в одном ряду; действия при смахивании в оттенках темы, удаление красное.
-          - Нажатие на разделитель под тегами сворачивает системные папки; состояние сохраняется. Исправлена иконка закреплённого Mango в Windows.
-          - Сохранены контурный логотип, стандартный Markdown и правила снимков экрана: защита сохраняется даже после временной разблокировки, пока заметка не снята с защиты полностью.
-          - Windows и Android: Nextcloud/WebDAV и офлайн-расшифровка TinyASR остаются. Google Drive по-прежнему в архиве, без удаления заметок, прежней конфигурации или облачных файлов.
-          - Android: один APK — MANGOnotes-Android-arm64-v8a.apk. Если ранее использовали Mango Voice, выберите этот файл и обновите фильтр автообновления. Пакет приложения и подпись совместимы; перед обновлением сделайте резервную копию, приложение не удаляйте.
+          - Затемнение экрана при записи голоса — 75%, с сохранённой акцентной дорожкой и компактной кнопкой.
+          - Системные папки раскрываются и скрываются плавно; центральный разделитель реагирует на нажатие. Один плюс открывает выбор обычной или смарт-папки без дублирования.
+          - Ctrl+Z и Ctrl+Alt+Z работают через общую историю заметки; Ctrl+Y и Ctrl+Shift+Z сохранены. Escape надёжно выводит из режима фокуса после локальных окон и выделений.
+          - Группировка открывается сразу на Android и Windows, с одинаковой иконкой; меню с тремя точками горизонтальны. В главном меню Windows убраны три дублирующие команды.
+          - Nextcloud/WebDAV, локальные заметки и офлайн-транскрипция TinyASR сохранены; Google Drive остаётся в архиве без удаления данных.
+          - Android: один APK — MANGOnotes-Android-arm64-v8a.apk. Если раньше использовали Mango Voice, выберите этот файл и смените фильтр автообновления. Пакет приложения и подпись совместимы; перед обновлением сделайте резервную копию, не удаляйте приложение.
           - Windows: MANGOnotes-Windows-x64-Setup.exe или MANGOnotes-Windows-x64-portable.zip.
 
           Совмещённые сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.

@@ -56,7 +56,7 @@ import 'ui/voice_capture.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.5',
+  defaultValue: '1.12.6',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
