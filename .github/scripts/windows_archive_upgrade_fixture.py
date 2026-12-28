@@ -172,7 +172,9 @@ def verify_binary(home: Path):
             raise ValueError('Required TinyASR distribution file missing: ' + rel)
     markers = ('accounts.google.com/o/oauth2', 'oauth2.googleapis.com/token',
                'oauth2.googleapis.com/revoke', 'www.googleapis.com/auth/drive.file',
-               '.apps.googleusercontent.com', 'MANGO_GOOGLE_DESKTOP_CLIENT_SECRET')
+               '.apps.googleusercontent.com', 'MANGO_GOOGLE_DESKTOP_CLIENT_SECRET',
+               'googleDriveAuthorize', 'googleDriveAvailability', 'googleDriveInvalidate',
+               'https://www.googleapis.com/drive/v3', 'https://www.googleapis.com/upload/drive/v3')
     for rel in ('data/app.so', 'MANGOnotes.dll'):
         blob = (home / rel).read_bytes()
         for marker in markers:
