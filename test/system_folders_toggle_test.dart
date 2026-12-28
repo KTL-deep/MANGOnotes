@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,6 +40,23 @@ class _Library extends Library {
       showSystemFolders = value != 'false';
       notifyListeners();
     }
+  }
+}
+
+class _DelayedLibrary extends _Library {
+  final pending = <Completer<void>>[];
+  final completed = <String>[];
+
+  @override
+  Future<void> preference(String key, String value) async {
+    if (key != 'showSystemFolders') return;
+    writes.add(value);
+    final gate = Completer<void>();
+    pending.add(gate);
+    await gate.future;
+    completed.add(value);
+    showSystemFolders = value != 'false';
+    notifyListeners();
   }
 }
 
@@ -144,6 +163,235 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
   }
+
+  for (final (width, scale, phone) in [
+    (320.0, 2.0, true),
+    (1280.0, 1.5, false),
+  ]) {
+    testWidgets(
+      'Real Home divider reverses smoothly, blocks hidden rows, and scales only pill $width/$scale',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = phone
+            ? TargetPlatform.android
+            : TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 1000);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final lib = _Library();
+        addTearDown(lib.dispose);
+        await tester.pumpWidget(app.Folio(lib: lib));
+        await tester.pumpAndSettle();
+        final toggle = _k('system-folders-toggle');
+        final pill = _k('system-folders-handle');
+        final reveal = _k('system-folders-reveal');
+        final pinned = _k('sidebar-nav-${SystemFolders.pinned}');
+        await tester.ensureVisible(toggle);
+        await tester.pumpAndSettle();
+        final hitSize = tester.getSize(toggle);
+        final restingPill = tester.getRect(pill);
+        final start = tester.getSize(reveal).height;
+        expect(start, greaterThan(0));
+        expect(restingPill.size, const Size(30, 4));
+        final gesture = await tester.startGesture(
+          tester.getRect(toggle).centerLeft + const Offset(24, 0),
+          kind: phone ? PointerDeviceKind.touch : PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.getRect(pill).width, lessThan(restingPill.width));
+        expect(tester.getRect(pill).center, restingPill.center);
+        expect(tester.getSize(toggle), hitSize);
+        expect(tester.getSize(reveal).height, start);
+        await gesture.cancel();
+        await tester.pumpAndSettle();
+        expect(tester.getRect(pill).size, restingPill.size);
+        expect(lib.writes, isEmpty);
+
+        await tester.tap(toggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final mid = tester.getSize(reveal).height;
+        expect(mid, greaterThan(0));
+        expect(mid, lessThan(start));
+        expect(pinned, findsOneWidget);
+        expect(
+          find.ancestor(
+            of: pinned,
+            matching: find.byWidgetPredicate(
+              (w) => w is ExcludeFocus && w.excluding,
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.ancestor(
+            of: pinned,
+            matching: find.byWidgetPredicate(
+              (w) => w is ExcludeSemantics && w.excluding,
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.ancestor(
+            of: pinned,
+            matching: find.byWidgetPredicate(
+              (w) => w is IgnorePointer && w.ignoring,
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(pinned.hitTestable(), findsNothing);
+        expect(
+          tester
+              .widget<Opacity>(
+                find
+                    .descendant(of: reveal, matching: find.byType(Opacity))
+                    .first,
+              )
+              .opacity,
+          inExclusiveRange(0, 1),
+        );
+        await tester.tap(toggle);
+        await tester.pump();
+        expect(tester.getSize(reveal).height, closeTo(mid, 1));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.getSize(reveal).height, greaterThan(mid));
+        expect(pinned.hitTestable(), findsNothing);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(reveal, findsNothing);
+        expect(pinned, findsNothing);
+        expect(lib.writes, ['false', 'true', 'false']);
+        await tester.tap(toggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.getSize(reveal).height, inExclusiveRange(0, start));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(reveal).height, closeTo(start, .01));
+        expect(tester.getSize(toggle), hitSize);
+        expect(tester.getRect(pill).size, restingPill.size);
+        expect(lib.writes, ['false', 'true', 'false', 'true']);
+        expect(
+          find.ancestor(
+            of: pinned,
+            matching: find.byWidgetPredicate(
+              (w) => w is ExcludeFocus && w.excluding,
+            ),
+          ),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
+
+  testWidgets(
+    'Reduced motion immediately hides and re-opens rows without animation',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 900);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final lib = _Library();
+      addTearDown(lib.dispose);
+      await tester.pumpWidget(app.Folio(lib: lib));
+      await tester.pumpAndSettle();
+      final toggle = _k('system-folders-toggle');
+      final reveal = _k('system-folders-reveal');
+      final pinned = _k('sidebar-nav-${SystemFolders.pinned}');
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      final expandedHeight = tester.getSize(reveal).height;
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(pinned, findsNothing);
+      expect(reveal, findsNothing);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(pinned, findsOneWidget);
+      expect(tester.getSize(reveal).height, expandedHeight);
+      expect(
+        tester
+            .widget<AnimatedScale>(_k('system-folders-handle-scale'))
+            .duration,
+        Duration.zero,
+      );
+      expect(lib.writes, ['false', 'true']);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'Rapid taps reverse optimistically during delayed persistence and failures roll back',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final lib = _DelayedLibrary();
+      addTearDown(lib.dispose);
+      await tester.pumpWidget(app.Folio(lib: lib));
+      await tester.pumpAndSettle();
+      final toggle = _k('system-folders-toggle');
+      final reveal = _k('system-folders-reveal');
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      final full = tester.getSize(reveal).height;
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(lib.writes, ['false']);
+      expect(lib.showSystemFolders, true);
+      final mid = tester.getSize(reveal).height;
+      expect(mid, lessThan(full));
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(lib.writes, ['false']);
+      expect(tester.getSize(reveal).height, greaterThan(mid));
+      lib.pending[0].complete();
+      await tester.pumpAndSettle();
+      expect(lib.writes, ['false', 'true']);
+      expect(lib.completed, ['false']);
+      expect(tester.getSize(reveal).height, full);
+      lib.pending[1].complete();
+      await tester.pumpAndSettle();
+      expect(lib.completed, ['false', 'true']);
+      expect(lib.showSystemFolders, true);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(reveal, findsNothing);
+      lib.pending[2].completeError(StateError('Synthetic write failure'));
+      await tester.pumpAndSettle();
+      expect(lib.showSystemFolders, true);
+      expect(tester.getSize(reveal).height, full);
+      expect(lib.writes, ['false', 'true', 'false']);
+      expect(find.textContaining('Synthetic write failure'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 
   test(
     'Persist device-only divider preference in actual Windows SQLite',

@@ -39,6 +39,7 @@ import 'ui/share_link_sheet.dart';
 import 'ui/smart_folder_dialog.dart';
 import 'ui/split_divider.dart';
 import 'ui/swipeable_note_tile.dart';
+import 'ui/system_folders_motion.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/compact_settings_switch.dart';
@@ -3392,6 +3393,39 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
+  // The actual device setting is written asynchronously. Keep the latest
+  // requested state visible immediately while serializing its persistence.
+  bool? _systemFoldersTarget;
+  bool _systemFoldersWriting = false;
+  bool get _systemFoldersExpanded =>
+      _systemFoldersTarget ?? lib.showSystemFolders;
+
+  void _toggleSystemFolders() {
+    setState(() => _systemFoldersTarget = !_systemFoldersExpanded);
+    if (!_systemFoldersWriting) unawaited(_persistSystemFolders());
+  }
+
+  Future<void> _persistSystemFolders() async {
+    _systemFoldersWriting = true;
+    try {
+      while (mounted && _systemFoldersTarget != null) {
+        final desired = _systemFoldersTarget!;
+        if (desired == lib.showSystemFolders) break;
+        try {
+          await lib.preference('showSystemFolders', desired.toString());
+        } catch (e) {
+          error(e);
+        }
+        // If another tap arrived during the write, apply its latest intent
+        // next; otherwise settle to the durable value (including rollback).
+        if (_systemFoldersTarget == desired) break;
+      }
+    } finally {
+      _systemFoldersWriting = false;
+      if (mounted) setState(() => _systemFoldersTarget = null);
+    }
+  }
+
   Widget sidebar({bool includeTags = true}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
@@ -3553,47 +3587,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     }(),
                   ]),
                   if (tags != null) tags,
-                  Semantics(
-                    button: true,
-                    expanded: lib.showSystemFolders,
+                  SystemFoldersToggle(
+                    expanded: _systemFoldersExpanded,
+                    phone: phone,
                     label: lib.t('System folders', 'Системные папки'),
-                    child: Tooltip(
-                      message: lib.showSystemFolders
-                          ? lib.t('Hide system folders', 'Скрыть системные папки')
-                          : lib.t('Show system folders', 'Показать системные папки'),
-                      excludeFromSemantics: true,
-                      child: InkWell(
-                        key: const ValueKey('system-folders-toggle'),
-                        onTap: () => guard(() => lib.preference(
-                          'showSystemFolders', (!lib.showSystemFolders).toString())),
-                        child: SizedBox(
-                          height: phone ? 30 : 24,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Divider(height: 1, indent: 18, endIndent: 18,
-                                color: cs.outlineVariant.withValues(alpha: .6)),
-                              Container(
-                                key: const ValueKey('system-folders-handle'),
-                                width: 30, height: 4,
-                                decoration: BoxDecoration(
-                                  color: cs.onSurfaceVariant.withValues(alpha: .8),
-                                  borderRadius: AppRadii.brPill,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                    tooltip: _systemFoldersExpanded
+                        ? lib.t('Hide system folders', 'Скрыть системные папки')
+                        : lib.t('Show system folders', 'Показать системные папки'),
+                    onTap: _toggleSystemFolders,
                   ),
-                  AnimatedSize(
-                    alignment: Alignment.topCenter,
-                    duration: AppMotion.duration(context, AppMotion.normal),
-                    curve: AppMotion.standardCurve,
-                    child: lib.showSystemFolders
-                        ?
-                      group([
+                  SystemFoldersReveal(
+                    expanded: _systemFoldersExpanded,
+                    child: group([
                         nav(
                           SystemFolders.recent,
                           AppIcons.recent,
@@ -3635,8 +3640,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           AppIcons.trash,
                           lib.t('Recently Deleted', 'Недавно удалённые'),
                         ),
-                      ])
-                        : const SizedBox.shrink(),
+                      ]),
                   ),
                   const SizedBox(height: 8),
                 ],
