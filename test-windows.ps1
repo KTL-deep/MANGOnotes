@@ -37,13 +37,18 @@ Copy-Item "$PSScriptRoot\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png
 Copy-Item "$runner\data\flutter_assets\*" "$bundle\data\flutter_assets" -Recurse -Force
 Copy-Item "$runner\data\icudtl.dat" "$bundle\data" -Force
 
+if($env:MANGO_TINYASR_QA -ceq "true"){
+  cargo +1.91.1 build --manifest-path native/tinyasr/Cargo.toml --release --features c-api --locked
+  if($LASTEXITCODE -ne 0){throw 'TinyASR QA engine build failed.'}
+  Copy-Item "$PSScriptRoot\native\tinyasr\target\release\tinyasr.dll" $runner -Force
+}
 # 4. Run real native Windows Flutter checks
 $resultDir="$PSScriptRoot\shots\$RunName"
 if(Test-Path "$resultDir\library"){Remove-Item "$resultDir\library" -Recurse -Force}
 if(Test-Path "$resultDir\results.json"){Remove-Item "$resultDir\results.json" -Force}
 New-Item -ItemType Directory -Force $resultDir | Out-Null
 $p=Start-Process -FilePath "$runner\MANGOnotes.exe" -ArgumentList @('--bundle',('"'+$bundle+'"'),'--data-dir',('"'+$resultDir+'\library"'),'--screenshot',('"'+$resultDir+'\unused.png"'),'--qa') -WindowStyle Hidden -PassThru
-if(!$p.WaitForExit(120000)){try{$p.Kill()}catch{};throw 'QA did not finish within 120 seconds.'}
+if(!$p.WaitForExit(240000)){try{$p.Kill()}catch{};throw 'QA did not finish within 240 seconds.'}
 if($p.ExitCode -ne 0){throw "QA runner exited with code $($p.ExitCode)."}
 if(!(Test-Path "$resultDir\results.json")){throw 'QA runner did not produce results.json.'}
 $result=Get-Content "$resultDir\results.json" -Raw | ConvertFrom-Json

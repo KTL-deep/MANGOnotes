@@ -16,6 +16,7 @@ if(!$SkipCompile){
   # protected build environment. It is not a confidential server/user secret:
   # installed binaries are inspectable. Do not copy it to logs/the source.
   $driveDefines = @()
+  if($env:MANGO_TINYASR_ENABLED -ceq "true"){$driveDefines += "-DMANGO_TINYASR_ENABLED=true"}
   $desktopCredential = [string]$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET
   $credentialBuild = ![string]::IsNullOrEmpty($desktopCredential)
   if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "-DMANGO_GOOGLE_DRIVE_QA=true"}
@@ -67,6 +68,17 @@ function Copy-IfChanged([string]$Source, [string]$Destination) {
     }
   }
   Copy-Item $Source $Destination -Force
+}
+if($env:MANGO_TINYASR_ENABLED -ceq "true"){
+  if($SkipCompile){throw 'TinyASR requires a fresh AOT build.'}
+  cargo +1.91.1 build --manifest-path native/tinyasr/Cargo.toml --release --features c-api --locked
+  if($LASTEXITCODE -ne 0){throw 'TinyASR build failed.'}
+  Copy-IfChanged "$PSScriptRoot\native\tinyasr\target\release\tinyasr.dll" $out
+  Copy-IfChanged "$PSScriptRoot\native\tinyasr\LICENSE" "$out\LICENSE-TinyASR-GPLv3.txt"
+  Copy-IfChanged "$PSScriptRoot\docs\tinyasr.md" "$out\TinyASR-NOTICE.md"
+  Copy-IfChanged "$PSScriptRoot\LICENSE" "$out\LICENSE-Mango-MIT.txt"
+}else{
+  Remove-Item "$out\tinyasr.dll","$out\LICENSE-TinyASR-GPLv3.txt","$out\TinyASR-NOTICE.md","$out\LICENSE-Mango-MIT.txt" -Force -ErrorAction SilentlyContinue
 }
 Copy-IfChanged "$engine\windows-x64-release\flutter_windows.dll" $out
 Copy-IfChanged "$engine\windows-x64\icudtl.dat" "$out\data"

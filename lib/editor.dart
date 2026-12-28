@@ -18,6 +18,7 @@ import 'editor/inline_tag.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
 import 'ui/voice_note.dart';
+import 'ui/voice_transcription.dart';
 import 'data/shortcut_config.dart';
 import 'data/smart_folder_rules.dart';
 import 'drawing.dart';
@@ -8136,6 +8137,25 @@ class NoteEditorState extends State<NoteEditor> {
             translate: lib.t, isAllowed: allowed, globalSearch: _globalSearch,
             durationMs: (b['voiceDurationMs'] as num?)?.toInt() ?? 0,
             onOpen: () => openAudio(false), onSave: () => openAudio(true),
+            onTranscribe: tinyAsrEnabled && name.toLowerCase().endsWith('.m4a')
+                ? () async {
+                    if (!allowed()) return;
+                    final transcript = await showDialog<String>(
+                      context: context, barrierDismissible: false,
+                      builder: (_) => VoiceTranscriptionDialog(
+                        loadData: loadAudio, isAllowed: allowed, translate: lib.t,
+                      ),
+                    );
+                    if (transcript == null || transcript.trim().isEmpty || !allowed()) return;
+                    final index = owner.blocks.indexWhere((block) => identical(block, b));
+                    if (index < 0) return;
+                    setState(() => owner.blocks.insert(index + 1, {
+                      'id': uid(), 'type': 'text', 'text': transcript,
+                      'marks': <dynamic>[],
+                    }));
+                    recordChange();
+                  }
+                : null,
             onDelete: () {
               if (!allowed()) return;
               setState(() => owner.blocks.remove(b));

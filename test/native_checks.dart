@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import '../lib/main.dart' as app;
 import '../lib/database.dart';
 import '../lib/data/attachment_store.dart';
+import '../lib/data/tinyasr_engine.dart';
+import '../lib/data/tinyasr_model.dart';
 import '../lib/data/image_cache.dart';
 import '../lib/data/smart_folder_rules.dart';
 import '../lib/data/note_grouping.dart';
@@ -107,6 +109,46 @@ void main(List<String> args) async {
   try {
     await lib.open(directory: path);
     check(lib.notes.isEmpty, 'Fresh library contains no sample notes');
+    if (Platform.environment['MANGO_TINYASR_QA'] == 'true') {
+      final model = TinyAsrModels(path);
+      final modelSource = Platform.environment['MANGO_TINYASR_QA_MODELS']!;
+      await model.directory.create(recursive: true);
+      for (final spec in TinyAsrModels.specs) {
+        await File('$modelSource/${spec.name}').copy('${model.directory.path}/${spec.name}');
+      }
+      check(await model.ready(), 'TinyASR pinned expanded hashes verified');
+      final fixture = Platform.environment['MANGO_TINYASR_QA_AUDIO']!;
+      final audio = base64Encode(await File(fixture).readAsBytes());
+      final before = await File(fixture).readAsBytes();
+      final stages = <String>[];
+      bool confirmationCalled = false;
+      final transcription = await TinyAsrRequest('qa-asr').run(
+        locale: () => 'en', loadData: () async => audio,
+        allowed: () => true,
+        progress: (stage, _) => stages.add(stage),
+        confirmDownload: () async { confirmationCalled = true; return false; },
+      );
+      check(transcription.toLowerCase().contains('review the project notes') &&
+          transcription.toLowerCase().contains('agree the schedule'),
+          'Windows native M4A decoder and real TinyASR engine recognize the English fixture: $transcription');
+      check(!confirmationCalled && stages.contains('decode') &&
+          stages.contains('recognize') && !stages.contains('download'),
+          'Installed model recognizes offline without downloading');
+      check(base64Encode(before) == base64Encode(await File(fixture).readAsBytes()) &&
+          lib.notes.isEmpty, 'Transcription does not modify audio or note data');
+      final scratch = Directory('$path/tinyasr-volatile');
+      check(!await scratch.exists() || await scratch.list().isEmpty,
+          'Native decoded scratch files released');
+      var blocked = false;
+      try {
+        await TinyAsrRequest('qa-blocked').run(
+          locale: () => 'ru', loadData: () async => throw StateError('must not read'),
+          allowed: () => false,
+          progress: (_, _) {}, confirmDownload: () async => false);
+      } catch (_) { blocked = true; }
+      check(blocked, 'Protected transcription fails closed');
+    }
+
     final render =
         await Native.call('renderPdfPage', {
               'data': _onePagePdf(),

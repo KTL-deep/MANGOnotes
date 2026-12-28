@@ -1,0 +1,64 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/ui/voice_transcription.dart';
+
+void main() {
+  testWidgets('Recognition is preview-only until explicit insertion', (tester) async {
+    String? inserted;
+    final result = Completer<String>();
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
+      Scaffold(body: TextButton(onPressed: () async {
+        inserted = await showDialog<String>(context: context,
+          builder: (_) => VoiceTranscriptionDialog(
+            loadData: () async => 'fixture', isAllowed: () => true,
+            translate: (en, _) => en,
+            runner: ({required locale, required loadData, required allowed,
+                required progress, required confirmDownload}) {
+              expect(locale(), 'en');
+              progress('recognize', .5);
+              return result.future;
+            },
+          ));
+      }, child: const Text('Open'))))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('asr-start')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('asr-progress')), findsOneWidget);
+    expect(inserted, isNull);
+    result.complete('Recognized');
+    await tester.pumpAndSettle();
+    expect(inserted, isNull);
+    await tester.enterText(find.byKey(const ValueKey('asr-preview')), 'Corrected');
+    await tester.tap(find.byKey(const ValueKey('asr-insert')));
+    await tester.pumpAndSettle();
+    expect(inserted, 'Corrected');
+  });
+
+  testWidgets('Cancel waits for work cleanup and never inserts', (tester) async {
+    String? inserted;
+    final result = Completer<String>();
+    var cancelled = false;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
+      Scaffold(body: TextButton(onPressed: () async {
+        inserted = await showDialog<String>(context: context,
+          builder: (_) => VoiceTranscriptionDialog(
+            loadData: () async => 'fixture', isAllowed: () => true,
+            translate: (en, _) => en,
+            runner: ({required locale, required loadData, required allowed,
+                required progress, required confirmDownload}) => result.future,
+            cancelRunner: () { cancelled = true; result.complete('Discard this'); },
+          ));
+      }, child: const Text('Open'))))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('asr-start')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('asr-cancel')));
+    await tester.pumpAndSettle();
+    expect(cancelled, isTrue);
+    expect(inserted, isNull);
+    expect(find.byType(VoiceTranscriptionDialog), findsNothing);
+  });
+}
