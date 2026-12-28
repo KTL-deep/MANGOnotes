@@ -78,7 +78,10 @@ public final class TinyAsrEditionInstrumentedTest {
       try(RandomAccessFile r=new RandomAccessFile(wav,"r")){
         byte[] header=new byte[44];r.readFully(header);ByteBuffer b=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
         assertEquals(1,b.getShort(20));assertEquals(1,b.getShort(22));assertEquals(16000,b.getInt(24));assertEquals(16,b.getShort(34));
-        int size=b.getInt(40);assertEquals(44L+size,r.length());assertTrue(size>=16000*2 && size<=20*16000*2);
+        int size=b.getInt(40);assertEquals(44L+size,r.length());
+        double expected = language.equals("english") ? 3.870 : language.equals("russian") ? 15.000 : 5.877;
+        double actual = size / (16000.0 * 2);
+        assertEquals("Decoded AAC duration must preserve the beginning and the end: "+language,expected,actual,0.15);
       }
       // Only a synthetic QA asset is copied for the test executable.
       try(InputStream from=new FileInputStream(wav);OutputStream to=target.openFileOutput("tinyasr-fixture-"+language+".wav",Context.MODE_PRIVATE)){

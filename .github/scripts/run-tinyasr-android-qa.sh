@@ -51,7 +51,7 @@ python3 - "$out" <<'PYCODE'
 import json,re,sys
 from pathlib import Path
 out=Path(sys.argv[1])
-expected={'en': ('tomorrow','project notes','schedule'), 'ru': ('русский язык',), 'uk': ('книга фактів',)}
+expected={'en': ('tomorrow','project notes','schedule'), 'ru': ('о названии','русский язык'), 'uk': ('світова','книга фактів')}
 for code, words in expected.items():
     text=" ".join(i["text"] for line in (out/f"recognition-{code}.jsonl").read_text().splitlines() if line.strip() for i in json.loads(line))
     normalized=re.sub(r'[^\w ]','',text.lower())

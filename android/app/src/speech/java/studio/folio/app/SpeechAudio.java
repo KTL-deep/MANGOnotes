@@ -32,6 +32,7 @@ final class SpeechAudio {
     final String token;
     volatile boolean cancelled;
     boolean decoding = true;
+    volatile String stage = "input";
     File wav;
     Job(String token) { this.token = token; }
   }
@@ -117,7 +118,13 @@ final class SpeechAudio {
         if (job != next || closed || next.cancelled || error != null) {
           delete(result);
           if (job == next) job = null;
-          MainActivity.fail(reply, new IOException(next.cancelled || closed ? "Recognition cancelled." : "Audio decode failed."));
+          // Do not return MediaCodec/extractor paths, raw messages or audio.
+          String diagnosis = error == null ? "" : " [" + next.stage + "/" +
+              error.getClass().getSimpleName() +
+              (error instanceof MediaCodec.CodecException ?
+                  "/" + ((MediaCodec.CodecException) error).getErrorCode() : "") + "]";
+          MainActivity.fail(reply, new IOException(next.cancelled || closed ? "Recognition cancelled." :
+              "Audio decode failed." + diagnosis));
           return;
         }
         next.wav = result;
@@ -139,6 +146,7 @@ final class SpeechAudio {
     MediaExtractor extractor = new MediaExtractor();
     MediaCodec codec = null;
     try (RandomAccessFile wav = new RandomAccessFile(output, "rw")) {
+      next.stage = "extractor";
       extractor.setDataSource(input.getAbsolutePath());
       MediaFormat format = null;
       for (int i = 0; i < extractor.getTrackCount(); i++) {
@@ -147,11 +155,35 @@ final class SpeechAudio {
         if ("audio/mp4a-latm".equals(mime)) { extractor.selectTrack(i); format = candidate; break; }
       }
       if (format == null) throw new IOException("Unsupported voice note.");
-      if (format.containsKey(MediaFormat.KEY_DURATION) && format.getLong(MediaFormat.KEY_DURATION) > MAX_US)
-        throw new IOException("Recording exceeds length limit.");
-      codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
-      format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
-      codec.configure(format, null, null, 0);
+      long expectedUs = format.containsKey(MediaFormat.KEY_DURATION) ? format.getLong(MediaFormat.KEY_DURATION) : 0;
+      if (expectedUs > MAX_US) throw new IOException("Recording exceeds length limit.");
+      // Explicitly rewind the chosen track before the very first AAC access
+      // unit. Some extractors' initial state is not the first sync sample.
+      extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+      next.stage = "configure";
+      // Pass only the AAC decoder parameters, not container edit-list
+      // metadata (encoder delay/padding, duration, seek hints). Extractor
+      // already resolves the timeline; forwarding its trim keys can make
+      // codec implementations discard the same samples a second time.
+      // Older AOSP MPEG4Extractor versions also computed AAC encoder delay
+      // using movie rather than audio-track time scale; keep the priming PCM
+      // instead of accepting buggy container-derived delay values.
+      MediaFormat decoderFormat = MediaFormat.createAudioFormat(
+          format.getString(MediaFormat.KEY_MIME),
+          format.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+          format.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+      for (int i = 0; i < 4; ++i) {
+        String key = "csd-" + i;
+        if (format.containsKey(key)) {
+          ByteBuffer csd = format.getByteBuffer(key);
+          if (csd != null) decoderFormat.setByteBuffer(key, csd.duplicate());
+        }
+      }
+      if (format.containsKey(MediaFormat.KEY_AAC_PROFILE))
+        decoderFormat.setInteger(MediaFormat.KEY_AAC_PROFILE, format.getInteger(MediaFormat.KEY_AAC_PROFILE));
+      decoderFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+      codec = MediaCodec.createDecoderByType(decoderFormat.getString(MediaFormat.KEY_MIME));
+      codec.configure(decoderFormat, null, null, 0);
       codec.start();
       wav.setLength(0);
       wav.write(new byte[44]);
@@ -162,12 +194,14 @@ final class SpeechAudio {
       boolean inputEnded = false, outputEnded = false;
       MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
       long progress = SystemClock.elapsedRealtime();
+      long shift = Long.MIN_VALUE, lastTime = 0;
       int rate = 0, channels = 0, encoding = 0;
       while (!outputEnded) {
         check(next);
         if (SystemClock.elapsedRealtime() - progress > 15000)
           throw new IOException("Audio decoder stalled.");
         if (!inputEnded) {
+          next.stage = "input-buffer";
           int index = codec.dequeueInputBuffer(10000);
           if (index >= 0) {
             ByteBuffer data = codec.getInputBuffer(index);
@@ -175,20 +209,30 @@ final class SpeechAudio {
             data.clear();
             int count = extractor.readSampleData(data, 0);
             if (count < 0) {
-              codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+              codec.queueInputBuffer(index, 0, 0, lastTime, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
               inputEnded = true;
             } else {
               long time = extractor.getSampleTime();
-              if (time < 0 || time > MAX_US || count > data.capacity())
+              // A valid first AAC packet can have negative presentation
+              // time because of encoder priming (e.g. -64ms). It still
+              // contains a complete access unit and must reach the decoder.
+              next.stage = "sample-time";
+              if (time < -250000 || time > MAX_US || count > data.capacity())
                 throw new IOException("Recording exceeds length limit.");
-              codec.queueInputBuffer(index, 0, count, time, 0);
+              if (shift == Long.MIN_VALUE) shift = Math.min(0L, time);
+              long normalized = time - shift;
+              if (normalized < 0) normalized = 0;
+              lastTime = normalized;
+              codec.queueInputBuffer(index, 0, count, normalized, 0);
               extractor.advance();
             }
             progress = SystemClock.elapsedRealtime();
           }
         }
+        next.stage = "output-buffer";
         int index = codec.dequeueOutputBuffer(info, 10000);
         if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          next.stage = "pcm-format";
           MediaFormat decoded = codec.getOutputFormat();
           int newRate = decoded.getInteger(MediaFormat.KEY_SAMPLE_RATE);
           int newChannels = decoded.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
@@ -205,6 +249,7 @@ final class SpeechAudio {
         } else if (index >= 0) {
           try {
             if (info.size > 0) {
+              next.stage = "pcm-data";
               ByteBuffer data = codec.getOutputBuffer(index);
               if (data == null || resampler == null || info.offset < 0 || info.size < 0 ||
                   (long) info.offset + info.size > data.capacity())
@@ -234,7 +279,14 @@ final class SpeechAudio {
           } finally { codec.releaseOutputBuffer(index, false); }
         }
       }
+      next.stage = "pcm-length";
       if (resampler == null || writer.samples == 0) throw new IOException("No decoded speech.");
+      // Fail closed on materially shortened output rather than quietly
+      // transcribing a truncated recording. Allow bounded timestamp/priming
+      // rounding, without padding synthetic samples or changing the audio.
+      long actualUs = writer.samples * 1000000L / RATE;
+      if (expectedUs > 0 && actualUs + 300000L < expectedUs)
+        throw new IOException("Decoded recording is incomplete.");
       writer.flush();
       int size = writer.samples * 2;
       ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
