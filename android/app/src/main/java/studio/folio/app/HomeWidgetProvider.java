@@ -15,7 +15,7 @@ import java.util.Locale;
 
 /** Widget preferences contain only widget IDs and selected note IDs. */
 public class HomeWidgetProvider extends AppWidgetProvider {
-  static final String QUICK="quick", NOTE="note", CHECK="check";
+  static final String QUICK="quick", NOTE="note", CHECK="check", VOICE="voice";
   static final String EXTRA_KIND="kind", EXTRA_ACTION="widgetAction", EXTRA_BLOCK="block",
       EXTRA_EXPECTED="expected", EXTRA_NOTE="note";
   static final int[] ROWS={R.id.widget_row0,R.id.widget_row1,R.id.widget_row2,R.id.widget_row3};
@@ -26,11 +26,12 @@ public class HomeWidgetProvider extends AppWidgetProvider {
   static String selected(Context c,int id) { return prefs(c).getString(key(id),""); }
   static String kind(Context c,int id) {
     android.appwidget.AppWidgetProviderInfo info=AppWidgetManager.getInstance(c).getAppWidgetInfo(id);
-    if(info==null) return "";
+    if(info==null||info.provider==null||!c.getPackageName().equals(info.provider.getPackageName())) return "";
     String name=info.provider.getClassName();
     if(name.equals(QuickNoteWidgetProvider.class.getName())) return QUICK;
     if(name.equals(PinnedNoteWidgetProvider.class.getName())) return NOTE;
     if(name.equals(ChecklistWidgetProvider.class.getName())) return CHECK;
+    if(name.equals(VoiceNoteWidgetProvider.class.getName())) return VOICE;
     return "";
   }
   static PendingIntent action(Context c,int id,String type,String note,String block,boolean expected) {
@@ -64,14 +65,15 @@ public class HomeWidgetProvider extends AppWidgetProvider {
   @Override public void onRestored(Context c,int[] oldIds,int[] newIds) {
     android.content.SharedPreferences.Editor e=prefs(c).edit();
     for(int i=0;i<oldIds.length;i++) {
-      e.putString(key(newIds[i]),selected(c,oldIds[i])).remove(key(oldIds[i]));
+      if(this instanceof VoiceNoteWidgetProvider) e.remove(key(newIds[i])).remove(key(oldIds[i]));
+      else e.putString(key(newIds[i]),selected(c,oldIds[i])).remove(key(oldIds[i]));
     }
     e.apply();
     for(int id:newIds) render(c,id);
   }
   static void refresh(Context c) {
     AppWidgetManager m=AppWidgetManager.getInstance(c);
-    for(Class<?> type:new Class<?>[]{QuickNoteWidgetProvider.class,PinnedNoteWidgetProvider.class,ChecklistWidgetProvider.class})
+    for(Class<?> type:new Class<?>[]{QuickNoteWidgetProvider.class,PinnedNoteWidgetProvider.class,ChecklistWidgetProvider.class,VoiceNoteWidgetProvider.class})
       for(int id:m.getAppWidgetIds(new ComponentName(c,type))) render(c,id);
     WidgetConfigActivity.refreshOpen();
   }
@@ -84,14 +86,26 @@ public class HomeWidgetProvider extends AppWidgetProvider {
       for(int id:m.getAppWidgetIds(new ComponentName(c,type))) if(noteId.equals(selected(c,id))) render(c,id,true);
     WidgetConfigActivity.refreshOpen();
   }
+  static int layoutFor(String type) {
+    if(VOICE.equals(type)) return R.layout.voice_note_widget;
+    if(QUICK.equals(type)) return R.layout.quick_note_widget;
+    if(CHECK.equals(type)) return R.layout.checklist_home_widget;
+    return R.layout.pinned_home_widget;
+  }
+  private static void voiceAction(Context c,Context display,int id,RemoteViews v,int fg,int accent) {
+    v.setTextViewText(R.id.widget_voice_caption,display.getString(R.string.widget_voice_action));
+    v.setContentDescription(R.id.widget_root,display.getString(R.string.widget_voice_action));
+    v.setTextColor(R.id.widget_voice_caption,fg);
+    v.setImageViewIcon(R.id.widget_voice_icon,android.graphics.drawable.Icon.createWithResource(c,R.drawable.widget_ic_voice).setTint(accent));
+    v.setOnClickPendingIntent(R.id.widget_root,action(c,id,"voice","","",false));
+  }
   static void render(Context c,int id) { render(c,id,false); }
   static void render(Context c,int id,boolean hide) {
     String type=kind(c,id);
     if(type.isEmpty()) return;
     AppWidgetManager m=AppWidgetManager.getInstance(c);
-    boolean quick=QUICK.equals(type), check=CHECK.equals(type);
-    RemoteViews v=new RemoteViews(c.getPackageName(),quick?R.layout.quick_note_widget:
-        check?R.layout.checklist_home_widget:R.layout.pinned_home_widget);
+    boolean quick=QUICK.equals(type), check=CHECK.equals(type), voice=VOICE.equals(type);
+    RemoteViews v=new RemoteViews(c.getPackageName(),layoutFor(type));
     try(WidgetNotes store=new WidgetNotes(c)) {
       String theme=store.pref("theme","light");
       String lang=store.pref("language","en");
@@ -103,11 +117,14 @@ public class HomeWidgetProvider extends AppWidgetProvider {
       v.setInt(R.id.widget_root,"setBackgroundResource",dark?R.drawable.widget_bg_dark:R.drawable.widget_bg);
       Bundle opts=m.getAppWidgetOptions(id);
       WidgetLayout metrics=new WidgetLayout(
-          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,220),
-          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,quick?48:check?180:120),
+          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,voice?112:220),
+          opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,(voice||quick)?48:check?180:120),
           c.getResources().getConfiguration().fontScale);
       metrics.apply(v,type);
-      if(quick) {
+      if(voice) {
+        // Unlike pinned/checklist widgets, no note is selected or projected.
+        voiceAction(c,display,id,v,fg,accent);
+      } else if(quick) {
         v.setTextViewText(R.id.widget_create,display.getString(R.string.widget_new));
         v.setTextViewText(R.id.widget_check,display.getString(R.string.widget_checks));
         v.setTextViewText(R.id.widget_search,display.getString(R.string.widget_search));
@@ -158,8 +175,10 @@ public class HomeWidgetProvider extends AppWidgetProvider {
       m.updateAppWidget(id,v);
     } catch(RuntimeException ignored) {
       // Always overwrite an old host-side view with the empty layout on failure.
-      m.updateAppWidget(id,new RemoteViews(c.getPackageName(),quick?R.layout.quick_note_widget:
-          check?R.layout.checklist_home_widget:R.layout.pinned_home_widget));
+      RemoteViews fallback=new RemoteViews(c.getPackageName(),layoutFor(type));
+      // A standalone voice shortcut remains useful even before settings exist.
+      if(voice) voiceAction(c,c,id,fallback,0xff202124,accent("amber",false));
+      m.updateAppWidget(id,fallback);
     }
   }
   static Context localized(Context context,String language) {
@@ -194,13 +213,14 @@ public class HomeWidgetProvider extends AppWidgetProvider {
       int raw=0xff000000|Integer.parseInt(id.substring(1),16);
       return accessibleAccent(raw,dark?0xff191a1c:0xffffffff);
     }
+    // Keep the stable IDs and exact Natural Tones action tokens in FolioTheme.
     switch(id) {
-      case "blue":return dark?0xff60a5fa:0xff1d5fd6;
-      case "sage":return dark?0xff52c487:0xff2a7b50;
-      case "plum":return dark?0xffb794f4:0xff7647d8;
-      case "coral":return dark?0xfff4846c:0xffc94c35;
-      case "slate":return dark?0xff94a3b8:0xff475569;
-      default:return dark?0xffffb90e:0xffa56800;
+      case "blue":return dark?0xff87acb8:0xff4c6a74;
+      case "sage":return dark?0xff92ae84:0xff5a6b51;
+      case "plum":return dark?0xffb0a0b8:0xff6e6175;
+      case "coral":return dark?0xffcb9b82:0xff825e4c;
+      case "slate":return dark?0xffa4a79e:0xff656760;
+      default:return dark?0xffd0a05a:0xff7d6036;
     }
   }
 }

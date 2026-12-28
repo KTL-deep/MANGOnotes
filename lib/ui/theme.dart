@@ -59,60 +59,63 @@ class AccentOption {
 }
 
 class FolioTheme {
+  // The six stable IDs are persisted in existing libraries. Only their
+  // visual definitions change: approved Natural Tones palette, with exact
+  // swatches and adapted 4.65:1+ light/dark tokens.
   static const List<AccentOption> accents = [
     AccentOption(
       id: 'amber',
-      en: 'Amber',
-      ru: 'Янтарь',
-      seed: Color(0xffffb51b),
-      lightPrimary: Color(0xffffbc33),
-      darkPrimary: Color(0xffffb90e),
-      darkOnPrimary: Color(0xff231b09),
-    ),
-    AccentOption(
-      id: 'blue',
-      en: 'Cobalt',
-      ru: 'Кобальт',
-      seed: Color(0xff2563eb),
-      lightPrimary: Color(0xff1d5fd6),
-      darkPrimary: Color(0xff60a5fa),
-      darkOnPrimary: Color(0xff0b1e3d),
+      en: 'Mango',
+      ru: 'Манго',
+      seed: Color(0xffd0a05a),
+      lightPrimary: Color(0xff7d6036),
+      darkPrimary: Color(0xffd0a05a),
+      darkOnPrimary: Colors.black,
     ),
     AccentOption(
       id: 'sage',
       en: 'Sage',
       ru: 'Шалфей',
-      seed: Color(0xff2e8b57),
-      lightPrimary: Color(0xff2a7b50),
-      darkPrimary: Color(0xff52c487),
-      darkOnPrimary: Color(0xff0b2919),
+      seed: Color(0xff91ad83),
+      lightPrimary: Color(0xff5a6b51),
+      darkPrimary: Color(0xff92ae84),
+      darkOnPrimary: Colors.black,
+    ),
+    AccentOption(
+      id: 'blue',
+      en: 'Blue',
+      ru: 'Синий',
+      seed: Color(0xff709caa),
+      lightPrimary: Color(0xff4c6a74),
+      darkPrimary: Color(0xff87acb8),
+      darkOnPrimary: Colors.black,
     ),
     AccentOption(
       id: 'plum',
-      en: 'Plum',
-      ru: 'Слива',
-      seed: Color(0xff8b5cf6),
-      lightPrimary: Color(0xff7647d8),
-      darkPrimary: Color(0xffb794f4),
-      darkOnPrimary: Color(0xff22123d),
+      en: 'Lavender',
+      ru: 'Лаванда',
+      seed: Color(0xffa08da9),
+      lightPrimary: Color(0xff6e6175),
+      darkPrimary: Color(0xffb0a0b8),
+      darkOnPrimary: Colors.black,
     ),
     AccentOption(
       id: 'coral',
       en: 'Coral',
       ru: 'Коралл',
-      seed: Color(0xffe05d44),
-      lightPrimary: Color(0xffc94c35),
-      darkPrimary: Color(0xfff4846c),
-      darkOnPrimary: Color(0xff38120a),
+      seed: Color(0xffc58f73),
+      lightPrimary: Color(0xff825e4c),
+      darkPrimary: Color(0xffcb9b82),
+      darkOnPrimary: Colors.black,
     ),
     AccentOption(
       id: 'slate',
       en: 'Graphite',
       ru: 'Графит',
-      seed: Color(0xff5b6778),
-      lightPrimary: Color(0xff475569),
-      darkPrimary: Color(0xff94a3b8),
-      darkOnPrimary: Color(0xff131a24),
+      seed: Color(0xff94988d),
+      lightPrimary: Color(0xff656760),
+      darkPrimary: Color(0xffa4a79e),
+      darkOnPrimary: Colors.black,
     ),
   ];
 
@@ -123,9 +126,8 @@ class FolioTheme {
     return la > lb ? (la + .05) / (lb + .05) : (lb + .05) / (la + .05);
   }
 
-  /// Accent stroke for small graphical marks on an actual surface. Bright
-  /// fills (notably amber in light mode) use the existing contrast-safe action
-  /// token; custom accents are already adapted by the theme.
+  /// Accent stroke for small graphical marks on an actual surface. All
+  /// standard and custom accents use a contrast-safe primary/action token.
   static Color accentStrokeColor(ThemeData theme, Color background) {
     final scheme = theme.colorScheme;
     if (contrastRatio(scheme.primary, background) >= 3) {
@@ -215,9 +217,7 @@ class FolioTheme {
           brightness: dark ? Brightness.dark : Brightness.light,
         ).copyWith(
           primary: dark ? accent.darkPrimary : accent.lightPrimary,
-          onPrimary: dark || accent.id == 'amber'
-              ? accent.darkOnPrimary
-              : Colors.white,
+          onPrimary: dark ? accent.darkOnPrimary : Colors.white,
           surface: surface,
           surfaceContainerLowest: surfaceLowest,
           surfaceContainerLow: surfaceLow,
@@ -234,11 +234,9 @@ class FolioTheme {
               : const Color(0xff646660),
         );
 
-    // The bright mango fill is for surfaces. Text-only actions on white
-    // use a darker shade to maintain contrast without changing custom accents.
-    final actionText = !dark && accent.id == 'amber'
-        ? const Color(0xff805000)
-        : cs.primary;
+    // Each preset has an adapted light and dark primary. Keep action text,
+    // quotes, the logo and controls on the same accessible hue.
+    final actionText = cs.primary;
     return ThemeData(
       useMaterial3: true,
       splashFactory: NoSplash.splashFactory,

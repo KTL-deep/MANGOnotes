@@ -79,6 +79,11 @@
       <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/checklist_widget_info"/>
     </receiver>
+    <!-- Standalone microphone shortcut; recording starts only in foreground UI. -->
+    <receiver android:name=".VoiceNoteWidgetProvider" android:label="@string/widget_voice_label" android:exported="false">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/voice_note_widget_info"/>
+    </receiver>
     <provider
         android:name=".PreviewProvider"
         android:authorities="${applicationId}.preview"

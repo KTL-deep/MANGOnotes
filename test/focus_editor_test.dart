@@ -75,6 +75,51 @@ Future<NoteEditorState> openEditor(
 void main() {
   for (final phone in [false, true]) {
     for (final dark in [false, true]) {
+      for (final preset in FolioTheme.accents) {
+        testWidgets(
+          'Natural tone ${preset.id} quote and checklist phone=$phone dark=$dark',
+          (tester) async {
+            final quote = paragraph('natural-quote', 'Цитата')..['quote'] = true;
+            final task = paragraph('natural-task', 'Задача')
+              ..['type'] = 'check'
+              ..['done'] = true;
+            final note = Note(
+              id: 'natural-tone-note', title: 'Палитра', blocks: [quote, task],
+            );
+            await openEditor(
+              tester, note,
+              size: phone ? const Size(390, 844) : const Size(1400, 900),
+              dark: dark,
+              accent: preset.id,
+              platform: phone ? TargetPlatform.android : TargetPlatform.windows,
+            );
+            final theme = FolioTheme.build(dark: dark, accentId: preset.id);
+            final cs = theme.colorScheme;
+            final quoteDecoration = tester.widget<Container>(
+              find.byKey(const ValueKey('quote-natural-quote')),
+            ).decoration! as BoxDecoration;
+            final rule = (quoteDecoration.border! as Border).left;
+            final tinted = Color.alphaBlend(
+              cs.primary.withValues(alpha: dark ? .14 : .09), cs.surface,
+            );
+            expect(rule.width, 4);
+            expect(rule.color, cs.primary);
+            expect(FolioTheme.contrastRatio(rule.color, tinted), greaterThanOrEqualTo(3));
+            final checkbox = tester.widget<Checkbox>(find.byType(Checkbox));
+            expect(checkbox.value, isTrue);
+            expect(checkbox.activeColor, cs.primary);
+            expect(checkbox.checkColor, cs.onPrimary);
+            expect(FolioTheme.contrastRatio(checkbox.checkColor!, checkbox.activeColor!),
+                greaterThanOrEqualTo(4.5));
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
+    }
+  }
+
+  for (final phone in [false, true]) {
+    for (final dark in [false, true]) {
       testWidgets(
         'Headings keep the text axis; only quotes have a theme accent rule '
         '(phone: $phone, dark: $dark)',

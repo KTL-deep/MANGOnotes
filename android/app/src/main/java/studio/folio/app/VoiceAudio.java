@@ -164,10 +164,20 @@ final class VoiceAudio {
     }
     if (same(captureToken, token)) discardCapture();
   }
+  static double normalizedAmplitude(int peak) {
+    return Math.max(0d, Math.min(1d, peak / 32767d));
+  }
   private JSONObject captureStatus(String token) throws Exception {
     boolean owns = same(captureToken, token);
-    return new JSONObject().put("recording", owns && recorder != null)
+    JSONObject state = new JSONObject().put("recording", owns && recorder != null)
         .put("ready", owns && ready).put("durationMs", owns ? elapsed() : 0);
+    // MediaRecorder already owns the microphone. Only poll the peak from its
+    // exact current foreground session; no parallel audio input or reused peak.
+    if (owns && recorder != null && foreground && host.hasWindowFocus()) {
+      try { state.put("amplitude", normalizedAmplitude(recorder.getMaxAmplitude())); }
+      catch (RuntimeException ignored) { /* Platform/recorder unavailable; omit sample. */ }
+    }
+    return state;
   }
   private Object finish(String token) throws Exception {
     if (!same(captureToken, token)) return null;

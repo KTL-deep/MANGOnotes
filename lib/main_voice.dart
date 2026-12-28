@@ -21,6 +21,15 @@ void main(List<String> args) {
           loadData: loadAudio, isAllowed: allowed, translate: translate,
         ),
       );
+    openAutomaticTranscription = (context, loadAudio, allowed, translate) =>
+      showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => VoiceTranscriptionDialog(
+          loadData: loadAudio, isAllowed: allowed, translate: translate,
+          automatic: true,
+        ),
+      );
   }
   app.main(args);
 }

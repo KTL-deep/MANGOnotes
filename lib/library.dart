@@ -142,6 +142,7 @@ class Library extends ChangeNotifier {
   bool showOutline = false;
   bool showFolders = true;
   bool showGlobalTags = true;
+  bool showSystemFolders = true;
   bool typographicReplacements = true;
   bool autoCorrect = true;
   bool autoSortChecklists = false;
@@ -489,6 +490,7 @@ class Library extends ChangeNotifier {
     showOutline = (await db.getSetting('showOutline')) == 'true';
     showFolders = (await db.getSetting('showFolders') ?? 'true') != 'false';
     showGlobalTags = (await db.getSetting('showGlobalTags')) != 'false';
+    showSystemFolders = (await db.getSetting('showSystemFolders')) != 'false';
     typographicReplacements =
         (await db.getSetting('typographicReplacements') ?? 'true') != 'false';
     autoCorrect = (await db.getSetting('autoCorrect') ?? 'true') != 'false';
@@ -1150,6 +1152,142 @@ class Library extends ChangeNotifier {
 
   Note create([String folder = 'notes', String? source]) =>
       _createNote(folder, source: source);
+
+  /// Save a complete foreground voice capture as one ordinary note. The
+  /// attachment and record share the existing serialized SQLite transaction;
+  /// neither the UI nor the sync snapshot can see an empty or half-saved note.
+  Future<Note?> createVoiceNote(String folder, String data, int durationMs) async {
+    if (durationMs <= 0 || durationMs > 20 * 60 * 1000 ||
+        data.isEmpty || data.length > 35 * 1024 * 1024 ||
+        !_voiceFolderWritable(folder) || _applyingRemoteMerge) return null;
+    try {
+      final bytes = base64Decode(data);
+      if (bytes.isEmpty || bytes.length > 25 * 1024 * 1024) return null;
+    } on FormatException {
+      return null;
+    }
+    Note? result;
+    // An unsuccessful new creation is not a dirty existing note: let the
+    // caller report the failure without leaving a permanent saveFailed flag.
+    await _enqueue(() async {
+      if (!_voiceFolderWritable(folder) || _applyingRemoteMerge) return;
+      final now = DateTime.now();
+      final title = t('Voice note', 'Голосовая заметка');
+      final timestamp = now.toIso8601String().substring(0, 19)
+          .replaceAll('T', ' ').replaceAll(':', '-');
+      final note = Note(
+        id: uid(),
+        folder: folder,
+        title: title,
+        source: switch (folder) {
+          SystemFolders.quickNotes => 'quick',
+          SystemFolders.imported => 'imported',
+          SystemFolders.callRecordings => 'call_recording',
+          _ => null,
+        },
+        created: now.millisecondsSinceEpoch,
+        updated: now.millisecondsSinceEpoch,
+        blocks: [
+          {'id': uid(), 'type': 'file', 'name': '$title $timestamp.m4a',
+            'data': data, 'voiceDurationMs': durationMs, 'voiceCapture': true},
+          {'id': uid(), 'type': 'text', 'text': '', 'marks': <dynamic>[]},
+        ],
+      );
+      Map<String, dynamic>? stored;
+      final stagedFiles = <String>[];
+      try {
+        await _attachmentTransaction((created) async {
+          // Check persisted ancestry too: another desktop window may have
+          // removed the destination while this window still displays it.
+          if (!await _voiceFolderPersisted(folder)) return;
+          late Map<String, dynamic> prepared;
+          try {
+            prepared = await _prepareRecordForStorage(note, note.json(), created);
+          } finally {
+            stagedFiles.addAll(created);
+          }
+          if (!await _voiceFolderPersisted(folder)) {
+            throw StateError(t('The folder is no longer available.',
+                'Папка больше недоступна.'));
+          }
+          await db.execute('INSERT INTO records VALUES ('
+              '${NoteDatabase.quote(note.id)},${NoteDatabase.quote('note')},'
+              '${NoteDatabase.quote(jsonEncode(prepared))})');
+          if (!_voiceFolderWritable(folder)) {
+            throw StateError(t('The folder is no longer available.',
+                'Папка больше недоступна.'));
+          }
+          stored = prepared;
+        });
+      } catch (_) {
+        _savedFileCache.removeWhere((_, file) => stagedFiles.contains(file.relPath));
+        rethrow;
+      }
+      if (stored == null) return;
+      _applyCommittedFiles(note, stored!);
+      notes.add(note);
+      _noteSearchIndex.clear();
+      result = note;
+      notifyListeners();
+      _scheduleEditSync();
+      try {
+        await Native.notifyChanged(noteId: note.id,
+          widgetAllow: Platform.isAndroid ? widgetNote(note.id) != null : null);
+      } catch (_) {}
+    }, affectSaveState: false);
+    return result;
+  }
+
+  /// Commit a transcription result against the original voice capture only.
+  /// The audio is never replaced, and a completed capture is never inserted
+  /// twice (even if the user later deletes its transcript text).
+  bool insertVoiceTranscript(Note note, String audioBlockId, String transcript) {
+    final text = transcript.trim();
+    if (text.isEmpty || text.length > 200000 || audioBlockId.isEmpty ||
+        saveFailed || _applyingRemoteMerge || !identical(widgetNote(note.id), note)) {
+      return false;
+    }
+    final blocks = note.blocks;
+    final matches = blocks.where((b) => b['id'] == audioBlockId).toList();
+    if (matches.length != 1) return false;
+    final audio = matches.single;
+    if (audio['type'] != 'file' || audio['voiceCapture'] != true ||
+        audio['voiceTranscriptBlockId'] != null) return false;
+    final id = uid();
+    blocks.insert(blocks.indexOf(audio), {
+      'id': id, 'type': 'text', 'text': text, 'marks': <dynamic>[],
+    });
+    audio['voiceTranscriptBlockId'] = id;
+    changed(note);
+    return true;
+  }
+
+  bool _voiceFolderWritable(String folder) {
+    final seen = <String>{};
+    String? id = folder;
+    while (id != null && !SystemFolders.writableSystemFolders.contains(id)) {
+      if (!seen.add(id)) return false;
+      final current = folders.where((f) => f.id == id && !f.removed && f.rule == null).firstOrNull;
+      if (current == null) return false;
+      id = current.parent;
+    }
+    return true;
+  }
+
+  Future<bool> _voiceFolderPersisted(String folder) async {
+    final seen = <String>{};
+    String? id = folder;
+    while (id != null && !SystemFolders.writableSystemFolders.contains(id)) {
+      if (!seen.add(id)) return false;
+      final rows = await db.query("SELECT payload FROM records WHERE kind='folder' AND "
+          'id=${NoteDatabase.quote(id)}');
+      if (rows.length != 1) return false;
+      final current = Folder.from(jsonDecode(rows.single) as Map<String, dynamic>);
+      if (current.removed || current.rule != null) return false;
+      id = current.parent;
+    }
+    return _voiceFolderWritable(folder);
+  }
 
   /// A widget never writes the database itself. Resolve the current live
   /// object and compare the checkbox state from the rendered revision.
@@ -2085,6 +2223,15 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> preference(String key, String value) async {
+    if (key == 'showSystemFolders') {
+      // Device-only layout preference: never change the selected view or
+      // any note/folder records. Legacy/unknown values stay expanded.
+      final expanded = value != 'false';
+      await db.setting(key, expanded.toString());
+      showSystemFolders = expanded;
+      notifyListeners();
+      return;
+    }
     if (key == 'accent' && AccentHex.normalize(value) != null) {
       await setCustomAccent(value);
       return;

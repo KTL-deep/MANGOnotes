@@ -3,6 +3,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'icons.dart';
 import 'motion.dart';
+import 'theme.dart';
+
+enum _SwipeAction { pin, share, move, delete }
 
 /// Two-step spring-physics swipeable note tile:
 /// - Swipe left: reveals and latches a circular 3-action tray (left-to-right:
@@ -190,20 +193,40 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
 
   Widget _actionCircle({
     required Key key,
-    required Color color,
+    required _SwipeAction action,
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     double scale = 1.0,
   }) {
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final bg = widget.backgroundColor ?? cs.surfaceContainerLow;
+    final accent = cs.primary;
+    final fill = switch (action) {
+      _SwipeAction.pin => accent,
+      _SwipeAction.delete => dark ? const Color(0xffdf9f96) : const Color(0xffa34b42),
+      _SwipeAction.share => Color.alphaBlend(
+        accent.withValues(alpha: dark ? .22 : .14), bg),
+      _SwipeAction.move => Color.alphaBlend(
+        accent.withValues(alpha: dark ? .46 : .34), bg),
+    };
+    // Preserve the approved tonal hierarchy, while keeping custom accents
+    // readable even when the blended circle is close to the primary token.
+    final foreground = switch (action) {
+      _SwipeAction.pin => cs.onPrimary,
+      _SwipeAction.delete => FolioTheme.contrastingOnColor(fill),
+      _ => FolioTheme.contrastRatio(accent, fill) >= 3
+          ? accent : FolioTheme.contrastingOnColor(fill),
+    };
     final button = Semantics(
       label: label,
       button: true,
       child: Tooltip(
         message: label,
         child: Material(
-          color: color,
+          color: fill,
           shape: const CircleBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -216,7 +239,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
             child: SizedBox(
               width: _circleSize,
               height: _circleSize,
-              child: Center(child: Icon(icon, color: Colors.white, size: 21)),
+              child: Center(child: Icon(icon, color: foreground, size: 21)),
             ),
           ),
         ),
@@ -263,7 +286,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
                         child: Center(
                           child: _actionCircle(
                             key: ValueKey('swipe-pin-${widget.noteId}'),
-                            color: const Color(0xfff59e0b),
+                            action: _SwipeAction.pin,
                             icon: AppIcons.pinned,
                             label: widget.pinLabel,
                             onTap: widget.onPin,
@@ -293,7 +316,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
                               if (widget.showShare) ...[
                                 _actionCircle(
                                   key: ValueKey('swipe-share-${widget.noteId}'),
-                                  color: const Color(0xff0d9488),
+                                  action: _SwipeAction.share,
                                   icon: AppIcons.share,
                                   label: widget.shareLabel,
                                   onTap: widget.onShare,
@@ -303,7 +326,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
                               ],
                               _actionCircle(
                                 key: ValueKey('swipe-move-${widget.noteId}'),
-                                color: const Color(0xff2563eb),
+                                action: _SwipeAction.move,
                                 icon: AppIcons.move,
                                 label: widget.moveLabel,
                                 onTap: widget.onMove,
@@ -312,7 +335,7 @@ class _SwipeableNoteTileState extends State<SwipeableNoteTile> with SingleTicker
                               const SizedBox(width: 10),
                               _actionCircle(
                                 key: ValueKey('swipe-delete-${widget.noteId}'),
-                                color: const Color(0xffef4444),
+                                action: _SwipeAction.delete,
                                 icon: AppIcons.trash,
                                 label: widget.deleteLabel,
                                 onTap: widget.onDelete,

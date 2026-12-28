@@ -20,15 +20,30 @@ public class WidgetActionActivity extends Activity {
   static JSONObject consume(String supplied) {
     return supplied==null?null:pending.remove(supplied);
   }
+  static JSONObject voiceEvent(String kind,Intent source) throws org.json.JSONException {
+    if(source==null||!HomeWidgetProvider.VOICE.equals(kind)||!"voice".equals(source.getStringExtra(HomeWidgetProvider.EXTRA_ACTION))) return null;
+    // No note, block, or toggle state may accompany a standalone voice action.
+    Bundle extras=source.getExtras();
+    if(extras!=null) {
+      Object note=extras.get(HomeWidgetProvider.EXTRA_NOTE), block=extras.get(HomeWidgetProvider.EXTRA_BLOCK);
+      Object expected=extras.get(HomeWidgetProvider.EXTRA_EXPECTED);
+      if((note!=null&&!"".equals(note))||(block!=null&&!"".equals(block))||
+          (expected!=null&&!Boolean.FALSE.equals(expected))) return null;
+    }
+    return new JSONObject().put("event","androidWidget").put("action","voice");
+  }
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
     int id=getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,-1);
     String kind=HomeWidgetProvider.kind(this,id);
     String action=getIntent().getStringExtra(HomeWidgetProvider.EXTRA_ACTION);
-    if(action==null||kind.isEmpty()) {finish();return;}
+    if(action==null||kind.isEmpty()||("voice".equals(action)&&!HomeWidgetProvider.VOICE.equals(kind))) {finish();return;}
     try {
       JSONObject event=new JSONObject().put("event","androidWidget").put("action",action);
-      if(HomeWidgetProvider.QUICK.equals(kind)) {
+      if(HomeWidgetProvider.VOICE.equals(kind)) {
+        event=voiceEvent(kind,getIntent());
+        if(event==null) {finish();return;}
+      } else if(HomeWidgetProvider.QUICK.equals(kind)) {
         if(!java.util.Arrays.asList("new","checklists","search").contains(action)) {finish();return;}
       } else {
         String noteId=getIntent().getStringExtra(HomeWidgetProvider.EXTRA_NOTE);

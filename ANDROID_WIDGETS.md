@@ -1,9 +1,10 @@
-# Android home-screen widgets (candidate)
+# Android home-screen widgets
 
-Three widgets use Android RemoteViews and the existing Mango library:
+Four widgets use Android RemoteViews and the existing Mango library:
 - **Quick actions** (4×1) opens a new note, the checklist-filtered list, or global search. Only the explicit New note action creates a note. The previous Quick Note component remains registered; narrow old placements retain the new-note action.
 - **Pinned note** (4×2) displays its title, bounded plain-text preview and last-modified date. Choose a note during installation or with the gear.
 - **Checklist** (4×3) displays completion count and as many rows as the current size permits. Tap a row to change its checkbox; tap the title to open the full note. Gear changes the selected note.
+- **Voice note** (resizable compact launcher) opens Mango directly in its explicit voice-recording flow, without exposing note text in the launcher. Cold and warm starts use the existing library and the normal microphone permission/recording lifecycle. Resize it to check the icon-only and wider forms.
 
 Android 9+; system/app day-night palette and Mango accent. Widget state stores only local widget-to-note IDs and fail-closed invalidation flags. No note content is stored in widget preferences. Android's launcher necessarily receives the bounded visible text of eligible public notes; do not pin information you don't want on the home screen. Protected notes (even unlocked in Mango), trash, purged records, and inaccessible folders are excluded. The renderer never decrypts note bodies or includes attachments. A change to a protected/deleted state clears visible contents before save and remains hidden until a subsequent eligible commit. The provider rechecks access/IDs on every tap. No widget intent contains title or body. Android 9+ supports read-only SQLite access and immutable PendingIntents.
 
@@ -22,7 +23,7 @@ If Android has destroyed the engine, the widget opens Mango and applies the same
 
 ## Manual launcher verification (after successful candidate build)
 
-Use a fresh emulator or spare device; never uninstall an existing release to install an incompatible debug-signed APK. Create a synthetic note with three checkboxes and another plain note. Long-press an empty area on the Android home screen, choose Widgets → MANGOnotes and place all three widgets. Resize the pinned note to 4×2 and 4×3, and the checklist to 4×3. Check title, preview, modification date and count, both light/dark/system and the app accent. Choose the exact note with the gear.
+Use a fresh emulator or spare device; never uninstall an existing release to install an incompatible debug-signed APK. Create a synthetic note with three checkboxes and another plain note. Long-press an empty area on the Android home screen, choose Widgets → MANGOnotes and place all four widgets. Resize the pinned note to 4×2 and 4×3, and the checklist to 4×3. Check title, preview, modification date and count, both light/dark/system and the app accent. Choose the exact note with the gear.
 1. Tap Search and Checklists: global search/filter should open without a new note. New note should create exactly one.
 2. With Mango previously opened, return Home and tap an unchecked checklist row. No editing screen should open, the completion count should update after save, and opening that note should show the same state and other unchanged text.
 3. Remove Mango from recents (or kill its cached process on an emulator without using Force stop, because Android 15 force-stop can cancel widget PendingIntents). The next row tap should open Mango, validate the row, save and update the widget. No premature completion count.

@@ -70,9 +70,32 @@ void main() {
 
       try {
         await lib.open(directory: directory.path);
+        expect(lib.showSystemFolders, isTrue);
+        expect(await sqlite.getSetting('showSystemFolders'), isNull);
+        await lib.preference('showSystemFolders', 'false');
+        await restart();
+        expect(lib.showSystemFolders, isFalse);
+        await lib.preference('showSystemFolders', 'true');
+        await restart();
+        expect(lib.showSystemFolders, isTrue);
+        await sqlite.setting('showSystemFolders', 'legacy-unknown');
+        await restart();
+        expect(lib.showSystemFolders, isTrue);
         expect(lib.accent, 'blue'); // pre-feature setting is unchanged
         expect(lib.customAccentHex, isNull);
         expect(writes, isEmpty);
+        // Older saved IDs (not their former color values) remain stable.
+        for (final id in ['amber','blue','sage','plum','coral','slate']) {
+          await sqlite.setting('accent', id);
+          await restart();
+          expect(lib.accent, id);
+          expect(await sqlite.getSetting('accent'), id);
+          expect(lib.customAccentHex, isNull);
+          expect(writes, isEmpty);
+        }
+        await sqlite.setting('accent', 'blue');
+        await restart();
+
         await expectLater(lib.setCustomAccent('oops'), throwsArgumentError);
         expect(writes, isEmpty);
         await lib.setCustomAccent('  abCd12 ');
