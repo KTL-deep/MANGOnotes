@@ -12,11 +12,7 @@ if(!(Test-Path "$sdk\.git")){
 }
 $env:ANDROID_HOME=$AndroidSdk
 $env:ANDROID_SDK_ROOT=$AndroidSdk
-$driveDefines = @()
-if($env:MANGO_GOOGLE_ANDROID_ENABLED -ceq "true"){$driveDefines += "--dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true"}
-if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "--dart-define=MANGO_GOOGLE_DRIVE_QA=true"}
 if($Edition -eq 'Voice'){
-  if($env:MANGO_GOOGLE_DRIVE_QA -ceq 'true'){throw 'Voice is incompatible with Google Drive QA.'}
   $ndk=$env:MANGO_ASR_NDK
   if(!$ndk){$ndk=Join-Path $AndroidSdk 'ndk\28.2.13676358'}
   $clang=Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android28-clang.cmd'
@@ -32,7 +28,7 @@ if($Edition -eq 'Voice'){
   & "$sdk\bin\flutter.bat" build apk --release --flavor speech --target lib/main_voice.dart --target-platform android-arm64 --dart-define=MANGO_ANDROID_SPEECH_FLAVOR=true --dart-define=MANGO_TINYASR_ENABLED=true
   $asset='app-speech-release.apk'
 }else{
-  & "$sdk\bin\flutter.bat" build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64 @driveDefines
+  & "$sdk\bin\flutter.bat" build apk --release --flavor standard --target lib/main.dart --target-platform android-arm64
   $asset='app-standard-release.apk'
 }
 if($LASTEXITCODE -ne 0){throw 'Android APK compilation failed.'}

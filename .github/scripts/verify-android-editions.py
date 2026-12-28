@@ -51,8 +51,8 @@ def inspect(apk, edition, abi, tool, release):
             if google or asr!=[f'lib/{abi}/libtinyasr.so']:
                 raise ValueError('Voice APK contains GMS classes or incorrect ASR library')
         else:
-            if not google or asr:
-                raise ValueError('Mango APK missing GMS or containing ASR native library')
+            if google or asr:
+                raise ValueError('Mango APK contains archived GMS or Voice-only ASR library')
         prefix='assets/mango-voice-notices/'
         packaged={n[len(prefix):] for n in names if n.startswith(prefix) and not n.endswith('/')}
         if edition=='speech':
@@ -69,8 +69,8 @@ def inspect(apk, edition, abi, tool, release):
             if (api in app)!=(edition=='speech'):
                 raise ValueError('Dart AOT TinyASR code separation failed')
     manifest=subprocess.check_output([str(tool/'aapt'),'dump','xmltree',str(apk),'AndroidManifest.xml'],text=True)
-    if edition=='speech' and re.search(r'com\.google\.android\.gms|GoogleApiActivity',manifest):
-        raise ValueError('Voice manifest references GMS')
+    if re.search(r'com\.google\.android\.gms|GoogleApiActivity',manifest):
+        raise ValueError('Manifest references GMS')
     badging=subprocess.check_output([str(tool/'aapt'),'dump','badging',str(apk)],text=True)
     label='Mango Voice' if edition=='speech' else 'Mango'
     if f"application-label:'{label}'" not in badging:

@@ -12,50 +12,21 @@ if(!$SkipCompile){
   $appVer = '1.2.9'
   $pubLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([^\s+]+)' | Select-Object -First 1
   if($pubLine){$appVer = $pubLine.Matches[0].Groups[1].Value}
-  # Native OAuth's installed-client credential is compiled only from the
-  # protected build environment. It is not a confidential server/user secret:
-  # installed binaries are inspectable. Do not copy it to logs/the source.
-  $driveDefines = @()
-  if($env:MANGO_TINYASR_ENABLED -ceq "true"){$driveDefines += "-DMANGO_TINYASR_ENABLED=true"}
-  $desktopCredential = [string]$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET
-  $credentialBuild = ![string]::IsNullOrEmpty($desktopCredential)
-  if($env:MANGO_GOOGLE_DRIVE_QA -ceq "true"){$driveDefines += "-DMANGO_GOOGLE_DRIVE_QA=true"}
-  if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID){
-    if($env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -cnotmatch "^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$"){throw "Invalid public Google desktop client ID."}
-    $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_ID=$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID"
-  }
-  if($credentialBuild){
-    if(!$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -or $desktopCredential -cnotmatch "^[A-Za-z0-9._~-]{8,512}$"){throw 'Invalid protected Google Desktop build configuration.'}
-    $driveDefines += "-DMANGO_GOOGLE_DESKTOP_CLIENT_SECRET=$desktopCredential"
-  }
+  $buildDefines = @()
+  if($env:MANGO_TINYASR_ENABLED -ceq "true"){$buildDefines += "-DMANGO_TINYASR_ENABLED=true"}
   $entrypoint = if($env:MANGO_TINYASR_ENABLED -ceq "true"){"lib/main_voice.dart"}else{"lib/main.dart"}
   $compileLog = 'build\compile.log'
-  $snapshotLog = 'build\snapshot.log'
-  try {
-    # Never accept a stale intermediate if this frontend invocation fails.
-    Remove-Item -LiteralPath 'build/app.dill' -Force -ErrorAction SilentlyContinue
-    '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @driveDefines --verbosity=error $entrypoint *> $compileLog
-    if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw $(if($credentialBuild){'Flutter frontend failed in credential build.'}else{'Flutter frontend failed. See build/compile.log.'})}
-    if(Select-String -Path $compileLog -Pattern 'Error:'){
-      if(!$credentialBuild){Get-Content $compileLog | Select-String 'Error:' -Context 0,3}
-      throw 'Flutter compilation failed.'
-    }
-    if($credentialBuild){
-      & "$engine\windows-x64-release\gen_snapshot.exe" --deterministic --snapshot_kind=app-aot-elf "--elf=$out\data\app.so" build/app.dill *> $snapshotLog
-    }else{
-      & "$engine\windows-x64-release\gen_snapshot.exe" --deterministic --snapshot_kind=app-aot-elf "--elf=$out\data\app.so" build/app.dill
-    }
-    if($LASTEXITCODE -ne 0){throw 'Flutter AOT compilation failed.'}
-  }finally{
-    if($credentialBuild){
-      # Neither compiler diagnostics nor the kernel intermediate are needed
-      # in the package. Discard them even after a failed compilation.
-      Remove-Item -LiteralPath $compileLog,$snapshotLog,'build/app.dill' -Force -ErrorAction SilentlyContinue
-      Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
-      $desktopCredential = $null
-      $driveDefines = @()
-    }
+  New-Item -ItemType Directory -Force 'build' | Out-Null
+  # Never accept a stale intermediate if this frontend invocation fails.
+  Remove-Item -LiteralPath 'build/app.dill' -Force -ErrorAction SilentlyContinue
+  '' | & "$sdk\bin\cache\dart-sdk\bin\dartaotruntime.exe" "$sdk\bin\cache\dart-sdk\bin\snapshots\frontend_server_aot.dart.snapshot" --sdk-root "$engine/common/flutter_patched_sdk_product/" --target=flutter --aot --tfa --packages=.dart_tool/package_config.json --output-dill=build/app.dill '-Ddart.vm.product=true' "-DAPP_VERSION=$appVer" @buildDefines --verbosity=error $entrypoint *> $compileLog
+  if($LASTEXITCODE -ne 0 -or !(Test-Path build/app.dill)){throw 'Flutter frontend failed. See build/compile.log.'}
+  if(Select-String -Path $compileLog -Pattern 'Error:'){
+    Get-Content $compileLog | Select-String 'Error:' -Context 0,3
+    throw 'Flutter compilation failed.'
   }
+  & "$engine\windows-x64-release\gen_snapshot.exe" --deterministic --snapshot_kind=app-aot-elf "--elf=$out\data\app.so" build/app.dill
+  if($LASTEXITCODE -ne 0){throw 'Flutter AOT compilation failed.'}
 }
 dotnet build windows\Folio.csproj -c Release -o $out --ignore-failed-sources -p:NuGetAudit=false
 if($LASTEXITCODE -ne 0){throw 'Windows host compilation failed.'}

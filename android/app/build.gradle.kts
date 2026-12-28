@@ -29,7 +29,7 @@ val hasReleaseSigning =
 
 // Only the explicitly requested signed QA artifact gets a separate package.
 // The ordinary build retains studio.folio.app and never uses the QA manifest.
-val driveQa = System.getenv("MANGO_GOOGLE_DRIVE_QA") == "true"
+val driveQa = false // Archived. No environment switch enables Google OAuth.
 if (driveQa && !hasReleaseSigning) {
     throw GradleException("The isolated Google Drive QA APK requires the verified release signing key.")
 }
@@ -93,7 +93,6 @@ android {
 }
 
 dependencies {
-    add("standardImplementation", "com.google.android.gms:play-services-auth:22.0.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
@@ -145,7 +144,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
             if ((!speech && !standardEntrypoint) || speech != voiceEntrypoint ||
                 speech != enabled("MANGO_ANDROID_SPEECH_FLAVOR") ||
                 speech != enabled("MANGO_TINYASR_ENABLED") ||
-                (speech && enabled("MANGO_GOOGLE_ANDROID_ENABLED"))) {
+                enabled("MANGO_GOOGLE_ANDROID_ENABLED") || enabled("MANGO_GOOGLE_DRIVE_QA")) {
                 throw GradleException("Mango edition and Dart capabilities do not match.")
             }
         }

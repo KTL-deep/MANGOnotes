@@ -4,7 +4,7 @@ import android.content.Intent;
 import io.flutter.plugin.common.BasicMessageChannel;
 import org.json.JSONObject;
 
-/** Speech-only build: contains no Google SDK, OAuth implementation or network call. */
+/** All current builds: contains no Google SDK, OAuth implementation or network call. */
 final class GoogleDriveAuthBridge {
   GoogleDriveAuthBridge(MainActivity activity) {}
   boolean available() { return false; }

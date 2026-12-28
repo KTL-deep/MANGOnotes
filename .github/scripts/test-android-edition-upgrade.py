@@ -111,8 +111,8 @@ def main():
             db.commit();db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
         adb('shell','run-as',APP,'rm','-f','files/folio.sqlite-wal','files/folio.sqlite-shm')
         adb('shell','run-as',APP,'sh','-c',"'cat > files/folio.sqlite'",data=before.read_bytes())
-        adb('install','-r',str(a.standard));launch();initial();adb('shell','am','force-stop',APP)
-        new=temp/'new';new.mkdir();verify(snapshot(new),cipher,'googleDrive',False)
+        adb('install','-r',str(a.standard));launch();initial();wait_for_provider('none',True);adb('shell','am','force-stop',APP)
+        new=temp/'new';new.mkdir();verify(snapshot(new),cipher,'none',True)
         existing.instrument('verifyLegacyCredential','mangoLegacyUpgradeVerify')
         instrumentation('standardExcludesVoiceEngine','mangoStandardEdition')
         # In-place, same user data and Android Keystore, no downgrade flag.

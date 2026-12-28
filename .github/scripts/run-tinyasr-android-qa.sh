@@ -3,12 +3,10 @@ set -euo pipefail
 out="${RUNNER_TEMP:?}/mango-editions"
 mkdir -p "$out"
 # Separate entry points: standard Dart main excludes GPL ASR imports.
-flutter build apk --debug --flavor standard --target lib/main.dart --target-platform android-x64 \
-  --dart-define=MANGO_GOOGLE_ANDROID_ENABLED=true
+flutter build apk --debug --flavor standard --target lib/main.dart --target-platform android-x64
 cp build/app/outputs/flutter-apk/app-standard-debug.apk "$out/standard.apk"
-standard_defines=$(printf 'MANGO_GOOGLE_ANDROID_ENABLED=true' | base64 -w0)
 (cd android && ./gradlew :app:assembleStandardDebugAndroidTest -Ptarget-platform=android-x64 \
-  -Ptarget="$PWD/../lib/main.dart" -Pdart-defines="$standard_defines")
+  -Ptarget="$PWD/../lib/main.dart")
 cp build/app/outputs/apk/androidTest/standard/debug/app-standard-debug-androidTest.apk "$out/standard-test.apk"
 bash .github/scripts/build-tinyasr-android.sh x86_64
 flutter build apk --debug --flavor speech --target lib/main_voice.dart --target-platform android-x64 \

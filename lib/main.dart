@@ -47,7 +47,6 @@ import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
 import 'data/accent_color.dart';
 import 'ui/webdav_settings.dart';
-import 'ui/google_drive_settings.dart';
 import 'ui/sync_provider_choice.dart';
 
 final captureKey = GlobalKey();
@@ -5751,8 +5750,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         barrierDismissible: false,
         builder: (_) => SyncProviderChoiceDialog(
           russian: lib.ru,
-          googleDriveAvailable: lib.googleDriveAvailable && !mangoDriveQaMode,
-          hasGoogleDriveConfig: lib.hasGoogleDriveConfig,
           hasWebDavConfig: lib.hasWebDavConfig,
         ),
       );
@@ -6209,7 +6206,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 lib.t('Sync provider: ', 'Способ синхронизации: ')+
                   switch(lib.syncProvider) {
                     'webdav' when lib.hasWebDavConfig=>'Nextcloud / WebDAV',
-                    'googleDrive' when lib.googleDriveAvailable && lib.hasGoogleDriveConfig=>mangoDriveQaMode?'Google Drive Test':'Google Drive',
                     _=>lib.t('None','Не настроен'),
                   },
                 key:const ValueKey('active-sync-provider'),
@@ -6232,50 +6228,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (mounted) setState(() => selected = null);
               },
             ),
-            if (lib.googleDriveAvailable) ...[
-            const SizedBox(height:PanelSpacing.section),
-            const Divider(height:1),
-            const SizedBox(height:PanelSpacing.field),
-            ListenableBuilder(
-              listenable:lib,
-              builder:(context,_)=>GoogleDriveSettings(
-                key:const ValueKey('google-drive-settings'),
-                russian:lib.ru,
-                auth:lib.googleDriveAuth,
-                account:lib.googleDriveAccount,
-                active:lib.syncProvider=='googleDrive' && lib.hasGoogleDriveConfig,
-                otherProviderActive:lib.syncProvider=='webdav' && lib.hasWebDavConfig,
-                syncing:lib.syncing || lib.changingSyncProvider,
-                syncOnStartup:lib.googleDriveSyncOnStartup,
-                syncOnEdit:lib.googleDriveSyncOnEdit,
-                syncError:lib.syncProvider=='googleDrive'?lib.lastSyncError:'',
-                onConnect:({required chooseAccount,required confirmAccount}) async {
-                  await lib.connectGoogleDrive(
-                    chooseAccount:chooseAccount,confirmAccount:confirmAccount);
-                  if(mounted)setState(()=>selected=null);
-                },
-                onDisconnect:lib.disconnectGoogleDrive,
-                onActivate:()=>lib.setActiveSyncProvider('googleDrive'),
-                onSync:() async {
-                  await lib.syncActiveProvider();
-                  if(mounted)setState(()=>selected=null);
-                },
-                onPreferences:lib.saveGoogleDrivePreferences,
-              ),
-            ),
-            ] else ...[
-              const SizedBox(height: PanelSpacing.field),
-              Text(
-                lib.t(
-                  'Google Drive is unavailable in Mango Voice. Saved account settings are retained for Mango.',
-                  'Google Диск недоступен в Mango Voice. Настройки аккаунта сохранены для Mango.',
-                ),
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
-              ),
-            ],
             const SizedBox(height: PanelSpacing.section),
             Container(
               key: const ValueKey('settings-version-card'),
@@ -6336,8 +6288,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       lib.androidSpeechFlavor
                           ? lib.t('Offline transcription · Nextcloud / WebDAV',
                               'Офлайн-распознавание · Nextcloud / WebDAV')
-                          : lib.t('Google Drive · Nextcloud / WebDAV',
-                              'Google Диск · Nextcloud / WebDAV'),
+                          : 'Nextcloud / WebDAV',
                       key: const ValueKey('android-flavor-capabilities'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 11),

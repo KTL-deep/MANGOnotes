@@ -47,7 +47,11 @@ public final class TinyAsrEditionInstrumentedTest {
     Assume.assumeTrue(flag("mangoStandardEdition"));
     MainActivity host = start();
     try {
-      assertNotNull(target.getClassLoader().loadClass("com.google.android.gms.auth.api.identity.AuthorizationClient"));
+      try {
+        target.getClassLoader().loadClass("com.google.android.gms.auth.api.identity.AuthorizationClient");
+        fail("GMS code present in Mango");
+      } catch (ClassNotFoundException expected) { /* archived */ }
+      assertFalse(host.googleDriveAuth.available());
       assertTrue(call(host,"asrLibraryPath",new JSONObject()).isNull("value"));
       assertFalse(new File(target.getApplicationInfo().nativeLibraryDir,"libtinyasr.so").exists());
     } finally { ins.runOnMainSync(host::finish); }

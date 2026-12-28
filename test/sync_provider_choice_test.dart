@@ -12,8 +12,6 @@ void main() {
             context: context,
             builder: (_) => const SyncProviderChoiceDialog(
               russian: true,
-              googleDriveAvailable: false,
-              hasGoogleDriveConfig: true,
               hasWebDavConfig: true,
             ),
           );
@@ -24,14 +22,14 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('choose-google-drive-provider')), findsNothing);
-    expect(find.textContaining('Mango Voice'), findsOneWidget);
+    expect(find.textContaining('приостановлена'), findsOneWidget);
     expect(find.byKey(const ValueKey('choose-webdav-provider')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('choose-webdav-provider')));
     await tester.pumpAndSettle();
     expect(choice, 'webdav');
   });
 
-  testWidgets('Standard after pending migration requires explicit Drive choice', (tester) async {
+  testWidgets('Archived provider is not offered; local only requires an explicit selection', (tester) async {
     String? choice;
     await tester.pumpWidget(MaterialApp(
       home: Builder(builder: (context) => TextButton(
@@ -40,8 +38,6 @@ void main() {
             context: context,
             builder: (_) => const SyncProviderChoiceDialog(
               russian: false,
-              googleDriveAvailable: true,
-              hasGoogleDriveConfig: true,
               hasWebDavConfig: false,
             ),
           );
@@ -53,9 +49,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(choice, isNull);
     expect(find.text('Configure Nextcloud / WebDAV'), findsOneWidget);
-    expect(find.byKey(const ValueKey('choose-google-drive-provider')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('choose-google-drive-provider')));
+    expect(find.byKey(const ValueKey('choose-google-drive-provider')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('choose-local-provider')));
     await tester.pumpAndSettle();
-    expect(choice, 'googleDrive');
+    expect(choice, 'none');
   });
 }

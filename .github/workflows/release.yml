@@ -83,7 +83,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build previous release source for x86_64 synthetic upgrade
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,7 +104,7 @@ jobs:
       - name: Run real Android PDF, widgets and release upgrade smoke
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider') }}
+          MANGO_TEST_UPGRADE: ${{ (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) }}
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
@@ -161,15 +161,8 @@ jobs:
             fi
           fi
       - name: Build Android Release APK
-        env:
-          MANGO_GOOGLE_ANDROID_ENABLED: ${{ vars.MANGO_GOOGLE_ANDROID_ENABLED }}
-          MANGO_PRODUCTION_RELEASE: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) }}
         shell: bash
         run: |
-          if [[ "${MANGO_PRODUCTION_RELEASE,,}" == true && "$MANGO_GOOGLE_ANDROID_ENABLED" != true ]]; then
-            echo '::error::Production Google Drive Android configuration is required.'
-            exit 1
-          fi
           APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
           bash .github/scripts/build-android-release.sh "$APP_VER"
       - name: Locate preinstalled Android SDK manager
@@ -198,30 +191,6 @@ jobs:
         with:
           name: MANGOnotes-Android-APK
           path: dist/MANGOnotes-Android-arm64-v8a.apk
-
-      # Separate signed applicationId, not an update to the user's normal app.
-      # These artifacts are not used by the production publish job.
-      - name: Build isolated Google Drive Test Android APK
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider'
-        env:
-          MANGO_GOOGLE_ANDROID_ENABLED: 'true'
-          MANGO_GOOGLE_DRIVE_QA: 'true'
-        shell: bash
-        run: |
-          if [[ "${RELEASE_SIGNED:-false}" != true ]]; then
-            echo "QA package requires the registered production signing certificate."
-            exit 1
-          fi
-          APP_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
-          bash .github/scripts/build-android-release.sh "$APP_VER"
-          python3 .github/scripts/verify-drive-qa-apk.py \
-            build/app/outputs/flutter-apk/app-release.apk --version "$APP_VER" --version-code 48
-          cp build/app/outputs/flutter-apk/app-release.apk dist/MANGOnotes-GoogleDrive-Test-Android-arm64-v8a.apk
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider'
-        with:
-          name: MANGOnotes-GoogleDrive-Test-Android
-          path: dist/MANGOnotes-GoogleDrive-Test-Android-arm64-v8a.apk
 
   build-android-voice:
     name: Build Mango Voice APK (ARM64)
@@ -342,21 +311,12 @@ jobs:
           if-no-files-found: warn
       - name: Build Windows Release (Setup EXE + Portable ZIP)
         env:
-          MANGO_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.MANGO_GOOGLE_DESKTOP_CLIENT_ID }}
           MANGO_TINYASR_ENABLED: 'true'
-          MANGO_PRODUCTION_RELEASE: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) }}
-          MANGO_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))) && secrets.MANGO_GOOGLE_DESKTOP_CLIENT_SECRET || '' }}
         shell: pwsh
         run: |
-          if ($env:MANGO_PRODUCTION_RELEASE -eq 'true' -and (!$env:MANGO_GOOGLE_DESKTOP_CLIENT_ID -or !$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET)) { throw 'Production Google Drive Desktop configuration is required.' }
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
-          try {
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
-            if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
-            if ($env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -and ((Test-Path build/compile.log) -or (Test-Path build/snapshot.log) -or (Test-Path build/app.dill))) { throw 'Protected compiler intermediates were not cleared.' }
-          } finally {
-            Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
-          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ZipName MANGOnotes-Windows-x64-portable.zip
           if ($LASTEXITCODE -ne 0) { throw 'Windows release package failed.' }
           foreach($file in @('tinyasr.dll','licenses/TinyASR-GPLv3.txt','licenses/Mango-MIT.txt','licenses/Silero-VAD-MIT.txt','licenses/dart-sky_engine/LICENSE','licenses/source-provenance.txt')) {
@@ -375,11 +335,11 @@ jobs:
           & $iscc "/DMyAppVersion=$ver" "/DSourceDir=..\packages\MANGOnotes-Windows" "/DOutputDir=..\dist" windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Windows Setup EXE build failed.' }
       - uses: actions/setup-python@v5
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         with:
           python-version: '3.12'
       - name: Test real Setup upgrade and Portable startup
-        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades) || (github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider')
+        if: (github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -401,41 +361,6 @@ jobs:
 
       # The Windows QA binary is packaged only as a separate Portable ZIP.
       # No QA installer is produced; the normal artifacts above are unchanged.
-      - name: Build isolated Google Drive Test Windows Portable
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          MANGO_GOOGLE_DRIVE_QA: 'true'
-          MANGO_GOOGLE_DESKTOP_CLIENT_ID: '485104184529-kdoe2fsu4mj7jmmuveqcg69226b33pa4.apps.googleusercontent.com'
-          MANGO_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.MANGO_GOOGLE_DESKTOP_CLIENT_SECRET }}
-        shell: pwsh
-        run: |
-          $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
-          $qaDir = Join-Path $PWD 'build\windows\x64\runner\DriveQA'
-          if (!$env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET) { throw 'Protected Google Desktop build configuration is required for automatic-login QA.' }
-          try {
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 -OutDir $qaDir
-            if ($LASTEXITCODE -ne 0) { throw 'Google Drive Test build failed.' }
-            if ((Test-Path build/compile.log) -or (Test-Path build/snapshot.log) -or (Test-Path build/app.dill)) { throw 'Protected compiler intermediates were not cleared.' }
-          } finally {
-            Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ReleaseDir $qaDir -ZipName MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
-          if ($LASTEXITCODE -ne 0) { throw 'Google Drive Test ZIP failed.' }
-          Copy-Item packages\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip dist\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip -Force
-      - uses: actions/setup-python@v5
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          python-version: '3.12'
-      - name: Verify isolated Windows QA profile and refusal of normal library
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        shell: pwsh
-        run: |
-          & .\.github\scripts\test-drive-qa-portable.ps1 -PortableZip dist\MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/google-drive-provider' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          name: MANGOnotes-GoogleDrive-Test-Windows
-          path: dist/MANGOnotes-GoogleDrive-Test-Windows-x64-portable.zip
 
   android-edition-qa:
     name: Validate Mango and Mango Voice editions
@@ -525,8 +450,8 @@ jobs:
           cat > release/release-notes.md <<'NOTES'
           ## Mango: заметки, голос и синхронизация
 
-          - **Windows** — оба способа синхронизации, Nextcloud и Google Drive, плюс локальная расшифровка голосовых записей.
-          - **Mango (Android)** — привычная версия с Nextcloud и Google Drive, без TinyASR.
+          - **Windows** — синхронизация Nextcloud, плюс локальная расшифровка голосовых записей.
+          - **Mango (Android)** — привычная версия с Nextcloud, без TinyASR.
           - **Mango Voice (Android)** — Nextcloud и офлайн-расшифровка TinyASR, без Google Drive.
 
           Оба Android APK поддерживают запись и воспроизведение голоса. Для расшифровки выберите русский, английский или украинский язык; после разовой загрузки проверенной модели (~35 МБ) интернет не нужен. Результат можно исправить перед вставкой.

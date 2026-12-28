@@ -44,6 +44,9 @@ class _TrackingDrive extends MemoryDrive {
 }
 
 class _Library extends Library {
+  // Historical protocol tests use only the synthetic injected transport.
+  @override
+  bool get googleDriveAvailable => true;
   _Library(GoogleDriveAuth auth,DriveSyncStore Function(DriveAccount) factory)
       :super(driveAuth:auth,driveStoreFactory:factory);
   int webDavCalls=0;

@@ -86,7 +86,10 @@ class _TrackedDrive extends MemoryDrive {
 }
 
 class _UpgradeLibrary extends Library {
-  _UpgradeLibrary(GoogleDriveAuth auth,_TrackedDrive drive,{bool speech=false})
+  final bool legacy;
+  @override
+  bool get googleDriveAvailable => legacy && !androidSpeechFlavor ? true : super.googleDriveAvailable;
+  _UpgradeLibrary(GoogleDriveAuth auth,_TrackedDrive drive,{bool speech=false,this.legacy=true})
       :super(driveAuth:auth,driveStoreFactory:(_)=>drive,androidSpeechFlavor:speech);
   int webDavCalls = 0;
   bool offline = false;
@@ -217,9 +220,9 @@ void main() {
           expect(token,'synthetic-google-token');
           return const DriveAccount('synthetic-account','fixture@example.test');
         });
-      Future<_UpgradeLibrary> openApp({bool seed=false,bool speech=false}) async {
+      Future<_UpgradeLibrary> openApp({bool seed=false,bool speech=false,bool legacy=true}) async {
         await openDisk(seed:seed);
-        final result=_UpgradeLibrary(auth(),drive,speech:speech)
+        final result=_UpgradeLibrary(auth(),drive,speech:speech,legacy:legacy)
           ..baselineKey=nextcloudKey..expectedBaseline=legacyBaseline;
         lib=result;
         await result.open(directory:directory.path);
@@ -332,7 +335,7 @@ void main() {
         final oldAuth=storage.saved, oldRequests=backend.requests,
             oldClears=backend.clears, oldDriveCalls=drive.calls;
         await closeApp();
-        app=await openApp(speech:true);
+        app=await openApp(speech:expectedStartup,legacy:false);
         expect(app.googleDriveAvailable,false);
         expect(app.androidSpeechFlavor,true);
         expect(app.syncProviderChoicePending,true);
@@ -372,7 +375,7 @@ void main() {
         expect(app.notes.any((n)=>n.id==speechNote.id),true);
         // Return to speech APK and exercise both choices across fixtures.
         await closeApp();
-        app=await openApp(speech:true);
+        app=await openApp(speech:expectedStartup,legacy:false);
         expect(app.syncProviderChoicePending,true);
         if(expectedStartup) {
           await app.setActiveSyncProvider('webdav');
