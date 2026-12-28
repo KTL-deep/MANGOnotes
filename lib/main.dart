@@ -1989,22 +1989,42 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: _workspaceVoice,
       child: child,
-      builder: (context, child) => Tooltip(
-        message: _voiceStopOnTap ? lib.t('Stop and save', 'Стоп и сохранить')
-            : lib.t('New note', 'Новая заметка'),
-        triggerMode: TooltipTriggerMode.manual,
-        child: Listener(
-          onPointerCancel: (_) => _cancelVoicePointer(owner),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onLongPressStart: (_) => _beginVoiceHold(owner),
-            onLongPressMoveUpdate: (details) => _moveVoiceHold(owner, details),
-            onLongPressEnd: (_) => _endVoiceHold(owner),
-            onLongPressCancel: () => _cancelVoicePointer(owner),
-            child: child,
+      builder: (context, child) {
+        final canTap = _voiceStopOnTap ||
+            _workspaceVoice.phase == VoiceCapturePhase.idle;
+        final label = _voiceStopOnTap
+            ? lib.t('Stop and save', 'Стоп и сохранить')
+            : _workspaceVoice.phase == VoiceCapturePhase.idle
+                ? lib.t('New note', 'Новая заметка')
+                : lib.t('Recording', 'Запись');
+        // A manual Tooltip provides hover help but its tooltip field alone
+        // does not expose a native accessibility label. Publish one actionable
+        // button node; leave the physical FAB and long-press gesture unchanged.
+        return Semantics(
+          container: true,
+          excludeSemantics: true,
+          button: true,
+          enabled: canTap,
+          label: label,
+          onTap: canTap ? _voiceButtonTap : null,
+          child: Tooltip(
+            message: label,
+            excludeFromSemantics: true,
+            triggerMode: TooltipTriggerMode.manual,
+            child: Listener(
+              onPointerCancel: (_) => _cancelVoicePointer(owner),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (_) => _beginVoiceHold(owner),
+                onLongPressMoveUpdate: (details) => _moveVoiceHold(owner, details),
+                onLongPressEnd: (_) => _endVoiceHold(owner),
+                onLongPressCancel: () => _cancelVoicePointer(owner),
+                child: child,
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 

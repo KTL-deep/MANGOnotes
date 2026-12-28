@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -202,6 +202,57 @@ Future<void> _deliverVoiceWidget(WidgetTester tester) async {
 }
 
 void main() {
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'Compose exposes one native button label and action desktop=$desktop',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+
+        final voice = FakeVoice();
+        final lib = await _open(tester, voice, desktop: desktop);
+        final nodeFinder = find.semantics.byLabel('New note');
+        expect(nodeFinder.evaluate(), hasLength(1));
+        final data = nodeFinder.evaluate().single.getSemanticsData();
+        expect(data.flagsCollection.isButton, true);
+        expect(data.hasAction(SemanticsAction.tap), true);
+        tester.semantics.tap(nodeFinder);
+        await tester.pumpAndSettle();
+        expect(lib.ordinary, ['capture']);
+        expect(voice.starts, 0);
+        expect(lib.captures, isEmpty);
+        semantics.dispose();
+      },
+      variant: desktop ? _windows : _android,
+    );
+  }
+
+  testWidgets(
+    'Accessible compose changes to exactly one Stop and save action',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+
+      final voice = FakeVoice();
+      final lib = await _open(tester, voice);
+      final gesture = await _lockHold(tester);
+      await gesture.up();
+      await tester.pump();
+      expect(find.semantics.byLabel('New note').evaluate(), isEmpty);
+      final stop = find.semantics.byLabel('Stop and save');
+      expect(stop.evaluate(), hasLength(1));
+      expect(
+        stop.evaluate().single.getSemanticsData().hasAction(
+          SemanticsAction.tap,
+        ),
+        true,
+      );
+      tester.semantics.tap(stop);
+      await tester.pumpAndSettle();
+      _verifyOneCapture(lib, voice);
+      semantics.dispose();
+    },
+    variant: _android,
+  );
+
   testWidgets(
     'Warm Android widget event delivered before resumed opens foreground confirmation once',
     (tester) async {
