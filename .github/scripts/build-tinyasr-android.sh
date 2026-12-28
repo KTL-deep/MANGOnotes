@@ -24,7 +24,27 @@ out="$root/build/tinyasr-android/jniLibs/$abi"
 mkdir -p "$out"
 cp "$root/build/tinyasr-android/cargo/$rust_target/release/libtinyasr.so" "$out/"
 "$toolchain/llvm-nm" -D --defined-only "$out/libtinyasr.so" | grep ' tinyasr_version$'
-"$toolchain/llvm-readelf" -l "$out/libtinyasr.so" | grep -q '0x4000' || {
-  echo "Missing 16KiB page alignment"; exit 1;
-}
+"$toolchain/llvm-readelf" -lW "$out/libtinyasr.so" > "$out/../$abi-program-headers.txt"
+# On ARM64 the distributable library must support 16 KiB devices; check
+# every PT_LOAD rather than matching one hex string (larger alignment is OK).
+# x86_64 is only an emulator build. Derive its actual page size if connected.
+minimum=16384
+if [[ "$abi" == x86_64 ]] && command -v adb >/dev/null; then
+  page_size=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -d '\r\n' || true)
+  if [[ "$page_size" == 4096 ]]; then minimum=4096; fi
+fi
+python3 - "$out/../$abi-program-headers.txt" "$minimum" <<'PYCODE'
+import sys
+minimum=int(sys.argv[2])
+rows=[line.strip() for line in open(sys.argv[1]) if line.split()[:1]==['LOAD']]
+if not rows:
+    raise SystemExit('Missing PT_LOAD program headers')
+for row in rows:
+    print(row)
+    fields=row.split()
+    offset,vaddr,alignment=(int(fields[i],0) for i in (1,2,-1))
+    if alignment<minimum or alignment&(alignment-1) or (vaddr-offset)%alignment:
+        raise SystemExit(f'Invalid LOAD alignment or congruence: need >= {minimum} bytes')
+print(f'Validated all {len(rows)} PT_LOADs at >= {minimum} bytes')
+PYCODE
 echo "Pinned TinyASR engine built for $abi"

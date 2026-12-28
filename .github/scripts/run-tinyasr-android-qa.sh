@@ -34,7 +34,9 @@ sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
 ndk="${MANGO_ASR_NDK:-$sdk/ndk/28.2.13676358}"
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" \
   -O2 -Wall -Wextra -I native/tinyasr/include .github/scripts/tinyasr-android-probe.c \
-  "$out/libtinyasr.so" -o "$out/probe"
+  -L"$out" -ltinyasr -o "$out/probe"
+"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$out/probe" > "$out/probe-dynamic.txt"
+grep -E 'NEEDED.*\[libtinyasr\.so\]' "$out/probe-dynamic.txt"
 test -f "$RUNNER_TEMP/tinyasr-models/en-ru-uk.tzf"
 remote=/data/local/tmp/mango-tinyasr
 adb shell mkdir -p "$remote"
