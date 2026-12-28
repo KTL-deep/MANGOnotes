@@ -2226,6 +2226,9 @@ void main(List<String> args) async {
     );
     s4Editor.active = s4Editor.controller(chkSrc);
     s4Editor.activeId = chkSrc['id'] as String;
+    s4Editor.active!.selection = TextSelection(
+      baseOffset: 0, extentOffset: s4Editor.active!.text.length,
+    );
     s4Editor.convertTextToChecklist();
     await uiController.pump(const Duration(milliseconds: 150));
     final s4Checks = stage4Note.blocks

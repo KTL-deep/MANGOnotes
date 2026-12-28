@@ -26,10 +26,10 @@ def verify_signer(candidate, previous):
     verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
     sdk=os.environ.get('ANDROID_SDK_ROOT') or os.environ['ANDROID_HOME']
     tools=Path(sdk)/'build-tools'/'35.0.0'
-    if verifier.inspect(previous,tools,production=True)!=(47,'1.11.0'):
-        raise ValueError('Expected actual v1.11.0 production APK')
-    if verifier.inspect(candidate,tools,production=True)!=(48,'1.12.0'):
-        raise ValueError('Expected v1.12.0 production candidate')
+    if verifier.inspect(previous,tools,production=True)!=(48,'1.12.0'):
+        raise ValueError('Expected actual v1.12.0 production APK')
+    if verifier.inspect(candidate,tools,production=True)!=(49,'1.12.1'):
+        raise ValueError('Expected v1.12.1 production candidate')
 
 def ui():
     file='/data/local/tmp/mango-production-smoke.xml'
@@ -102,7 +102,7 @@ def main():
     if app_present(): raise ValueError('Refusing to alter an existing Mango installation')
     # No account initialization or remote sync. APKs are already local.
     adb('shell','svc','wifi','disable'); adb('shell','svc','data','disable')
-    for edition,previous in [('Standard',a.previous_standard),('Voice',a.previous_voice)]:
+    for edition,previous in [('Mango',a.previous_standard),('VoiceAlias',a.previous_voice)]:
         if app_present():raise ValueError('Scenario must start with an empty emulator profile')
         verify_signer(a.candidate,previous)
         title='Qa'+edition;body='Body'+edition
@@ -111,5 +111,5 @@ def main():
         # Install without uninstalling, data clearing or downgrade flag.
         adb('install','-r',a.candidate);launch();verify_note(title,body)
         adb('shell','am','force-stop',APP);adb('uninstall',APP)
-        print(f'Published {edition} v1.11.0 -> signed unified Mango 1.12.0: in-place ARM64 upgrade and UI note retention passed.')
+        print(f'Published {edition} v1.12.0 -> signed unified Mango 1.12.1: in-place ARM64 upgrade and UI note retention passed.')
 if __name__=='__main__':main()
