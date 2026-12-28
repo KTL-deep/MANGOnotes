@@ -104,12 +104,17 @@ void main() {
       }
       for(final criterion in NoteGroupingCriterion.values) {
         for(final asc in [true,false]) {
-          await click(key('list-more-menu'));
-          expect(key('list-grouping'),findsOneWidget);
-          expect(key('menu-group-date'),findsNothing);
-          expect(key('menu-group-tags'),findsNothing);
-          await click(key('list-grouping'));
-          expect(key('note-grouping-dialog'),findsOneWidget);
+          final trigger = key('list-more-menu');
+          final button = tester.widget<IconButton>(trigger);
+          expect((button.icon as Icon).icon, Icons.sort_rounded);
+          // Reentrant activation in the same frame cannot stack dialogs.
+          button.onPressed!();
+          button.onPressed!();
+          await tester.pumpAndSettle();
+          expect(key('list-grouping'), findsNothing);
+          expect(key('menu-group-date'), findsNothing);
+          expect(key('menu-group-tags'), findsNothing);
+          expect(key('note-grouping-dialog'), findsOneWidget);
           for(final choice in NoteGroupingCriterion.values) {
             expect(key('group-criterion-${choice.name}'),findsOneWidget);
           }
@@ -132,6 +137,14 @@ void main() {
           expect(tester.takeException(),isNull);
         }
       }
+      final beforeCancel = lib.groupingForDialog('work');
+      await click(key('list-more-menu'));
+      expect(key('note-grouping-dialog'), findsOneWidget);
+      await click(key('group-criterion-created'));
+      Navigator.of(tester.element(key('note-grouping-dialog'))).pop();
+      await tester.pumpAndSettle();
+      expect(key('note-grouping-dialog'), findsNothing);
+      expect(lib.groupingForDialog('work'), beforeCancel);
       expect(lib.effectiveGroup('all'),'none',reason:'folder choices do not affect other views');
       final saved=Folder.from(lib.folders.first.json());
       expect(saved.groupBy,'folder');

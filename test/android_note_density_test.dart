@@ -150,8 +150,9 @@ void main() {
       await tap(key('list-more-menu'));
       expect(key('list-density-standard'),findsNothing);
       expect(key('list-density-compact'),findsNothing);
-      expect(key('list-grouping'),findsOneWidget);
-      Navigator.of(tester.element(key('list-grouping'))).pop();
+      expect(key('list-grouping'),findsNothing);
+      expect(key('note-grouping-dialog'),findsOneWidget);
+      Navigator.of(tester.element(key('note-grouping-dialog'))).pop();
       await tester.pumpAndSettle();
       return height;
     }

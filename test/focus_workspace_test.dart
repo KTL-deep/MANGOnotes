@@ -548,8 +548,10 @@ void main() {
       await _tap(tester, _k('list-more-menu'));
       expect(_k('list-density-standard'),findsNothing);
       expect(_k('list-density-compact'),findsNothing);
-      expect(_k('list-grouping'),findsOneWidget);
-      Navigator.of(tester.element(_k('list-grouping'))).pop();
+      final groupingRoute = _k('note-grouping-dialog');
+      expect(_k('list-grouping'), findsNothing);
+      expect(groupingRoute, findsOneWidget);
+      Navigator.of(tester.element(groupingRoute)).pop();
       await tester.pumpAndSettle();
       expect(lib.compactNoteList,isFalse);
       await lib.preference('compactNoteList','true');

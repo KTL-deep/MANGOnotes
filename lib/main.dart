@@ -4168,6 +4168,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return '${date.year}';
   }
 
+  static const IconData _noteGroupingIcon = Icons.sort_rounded;
+  bool _groupingDialogOpen = false;
+
+  Future<void> _openNoteGrouping() async {
+    if (!mounted || _groupingDialogOpen) return;
+    final targetView = view;
+    _groupingDialogOpen = true;
+    try {
+      final choice = await showNoteGroupingDialog(context,
+        russian: lib.ru, initial: lib.groupingForDialog(targetView));
+      if (choice != null && mounted && view == targetView) {
+        await guard(() => lib.setGroupingForView(targetView, choice));
+      }
+    } finally {
+      _groupingDialogOpen = false;
+    }
+  }
+
   Widget noteList({bool independentColumn = false}) {
     final cs = Theme.of(context).colorScheme;
     final phone = MediaQuery.sizeOf(context).width < _phoneBreakpoint;
@@ -4393,33 +4411,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ),
                           ),
                         )
-                      : PopupMenuButton<String>(
-                  key: const ValueKey('list-more-menu'),
-                  tooltip: lib.t('List options', 'Параметры списка'),
-                  icon: Icon(phone ? AppIcons.more : Icons.sort_rounded, color: cs.onSurface, size: 21),
-                  onSelected: (v) async {
-                       if (v == 'grouping') {
-                        final targetView=view;
-                        final choice=await showNoteGroupingDialog(context,
-                          russian:lib.ru, initial:lib.groupingForDialog(targetView));
-                        if(choice!=null && mounted && view==targetView) {
-                          await guard(()=>lib.setGroupingForView(targetView,choice));
-                        }
-                      }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      key: const ValueKey('list-grouping'),
-                      height: PanelSpacing.target(context),
-                      value: 'grouping',
-                      child: Row(children:[
-                        const Icon(Icons.sort_rounded,size:19),
-                        const SizedBox(width:10),
-                        Expanded(child:Text(lib.t('Grouping','Группировка'))),
-                      ]),
-                    ),
-                  ],
-                ),
+                      : IconButton(
+                          key: const ValueKey('list-more-menu'),
+                          tooltip: lib.t('Grouping', 'Группировка'),
+                          onPressed: _openNoteGrouping,
+                          icon: Icon(_noteGroupingIcon, color: cs.onSurface, size: 21),
+                        ),
                 ),
               ],
             ),

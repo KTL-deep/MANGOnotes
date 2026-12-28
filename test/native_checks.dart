@@ -1698,7 +1698,11 @@ void main(List<String> args) async {
     check(find.byKey(const ValueKey('list-density-compact')).evaluate().isEmpty &&
       find.byKey(const ValueKey('list-density-standard')).evaluate().isEmpty,
       'Obsolete note density choices are removed from the native list menu');
-    Navigator.of(uiController.element(find.byKey(const ValueKey('list-grouping')))).pop();
+    final groupingDialog = find.byKey(const ValueKey('note-grouping-dialog'));
+    check(groupingDialog.evaluate().length == 1 &&
+      find.byKey(const ValueKey('list-grouping')).evaluate().isEmpty,
+      'Desktop grouping button opens its dialog directly without an intermediate popup');
+    Navigator.of(uiController.element(groupingDialog)).pop();
     await uiController.pump(const Duration(milliseconds: 180));
     await lib.preference('compactNoteList','true');
     await uiController.pump(const Duration(milliseconds: 220));
@@ -1948,13 +1952,13 @@ void main(List<String> args) async {
               .evaluate()
               .isNotEmpty &&
           find.byKey(const ValueKey('list-more-menu')).evaluate().isNotEmpty,
-      'Top bars are decluttered and retain their overflow menus',
+      'Top bars retain their workspace menu and direct grouping button',
     );
     await uiController.tap(find.byKey(const ValueKey('list-more-menu')));
     await uiController.pump(const Duration(milliseconds: 250));
     check(
       find.byKey(const ValueKey('menu-toggle-select-mode')).evaluate().isEmpty,
-      'The list overflow no longer has a multiselect command',
+      'The direct grouping dialog does not have a multiselect command',
     );
     Navigator.of(uiController.element(find.byType(app.Home))).pop();
     await uiController.pump(const Duration(milliseconds: 250));
