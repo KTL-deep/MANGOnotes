@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:folio/editor.dart';
 import 'package:folio/library.dart';
 import 'package:folio/main.dart' as app;
 import 'package:folio/models.dart';
+import 'package:folio/platform.dart';
 import 'package:folio/ui/optional_transcription.dart';
 import 'package:folio/ui/theme.dart';
 import 'package:folio/ui/voice_note.dart';
@@ -187,7 +189,106 @@ void _verifyOneCapture(_ComposeLibrary lib, FakeVoice voice) {
   expect(audio['voiceDurationMs'], 1200);
 }
 
+Future<void> _deliverVoiceWidget(WidgetTester tester) async {
+  await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .handlePlatformMessage(
+    Native.channel.name,
+    Native.channel.codec.encodeMessage(jsonEncode({
+      'event': 'androidWidget', 'action': 'voice',
+    })),
+    (_) {},
+  );
+  await tester.pump();
+}
+
 void main() {
+  testWidgets(
+    'Warm Android widget event delivered before resumed opens foreground confirmation once',
+    (tester) async {
+      final voice = FakeVoice();
+      final lib = await _open(tester, voice);
+      // Android onNewIntent can deliver the trusted widget event while Flutter
+      // still reports paused, before subsequent resume callbacks are processed.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      await _deliverVoiceWidget(tester);
+      await _deliverVoiceWidget(tester); // duplicate must coalesce into one dialog
+      expect(_k('voice-recorder-dialog'), findsNothing);
+      expect(voice.starts, 0);
+      expect(lib.captures, isEmpty);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_k('voice-recorder-dialog'), findsOneWidget);
+      expect(_k('voice-start'), findsOneWidget);
+      expect(voice.starts, 0);
+      expect(lib.captures, isEmpty);
+      expect(lib.ordinary, isEmpty);
+      await tester.tap(_k('voice-cancel'));
+      await tester.pumpAndSettle();
+      expect(_k('voice-recorder-dialog'), findsNothing);
+      expect(lib.notes, hasLength(1));
+    },
+    variant: _android,
+  );
+
+  testWidgets(
+    'Expired warm widget request never opens later without fresh user action',
+    (tester) async {
+      final voice = FakeVoice();
+      final lib = await _open(tester, voice);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _deliverVoiceWidget(tester);
+      await tester.pump(const Duration(seconds: 6));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_k('voice-recorder-dialog'), findsNothing);
+      expect(voice.starts, 0);
+      expect(lib.captures, isEmpty);
+      expect(lib.ordinary, isEmpty);
+      // A fresh user request while foregrounded still works normally.
+      await _deliverVoiceWidget(tester);
+      await tester.pumpAndSettle();
+      expect(_k('voice-recorder-dialog'), findsOneWidget);
+      await tester.tap(_k('voice-cancel'));
+      await tester.pumpAndSettle();
+      expect(lib.notes, hasLength(1));
+    },
+    variant: _android,
+  );
+
+  testWidgets(
+    'Pending warm widget request is rejected if the selected note becomes protected',
+    (tester) async {
+      final voice = FakeVoice();
+      final lib = await _open(tester, voice);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _deliverVoiceWidget(tester);
+      final dynamic home = tester.state(find.byType(app.Home));
+      lib.notes.single.locked = true;
+      home.selected = lib.notes.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_k('voice-recorder-dialog'), findsNothing);
+      expect(voice.starts, 0);
+      expect(lib.captures, isEmpty);
+      expect(lib.ordinary, isEmpty);
+      expect(lib.notes, hasLength(1));
+    },
+    variant: _android,
+  );
+
   testWidgets(
     'Real mobile FAB short tap creates an ordinary note in the selected folder',
     (tester) async {

@@ -324,6 +324,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _voicePersisting = false, _voiceFinishing = false, _voiceForeground = true;
   bool _voiceBackBlocked = false, _voiceErrorScheduled = false;
   int _voiceLifecycleGeneration = 0;
+  Timer? _voiceWidgetResumeDeadline;
   String view = 'all', query = '';
   Note? selected;
   final selectedIds = <String>{};
@@ -867,9 +868,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<String> _handleAndroidWidget(Map<String, dynamic> data, {bool cold = false}) async {
     switch (data['action']) {
       case 'voice':
-        if (!_voiceAvailable) return 'widgetUnavailable';
-        unawaited(_openWidgetVoice());
-        return 'widgetApplied';
+        return _requestWidgetVoice();
       case 'new':
         final n = lib.create(SystemFolders.notes);
         navigateToNote(n.id);
@@ -1431,7 +1430,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _voiceForeground = true;
+    if (state == AppLifecycleState.resumed) {
+      _voiceForeground = true;
+      _deliverWidgetVoiceOnResume();
+    }
+    if (state == AppLifecycleState.detached) _clearPendingWidgetVoice();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _voiceForeground = false;
@@ -1758,11 +1761,51 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  bool get _voiceAllowed => mounted && _voiceForeground &&
+  bool get _voiceSafeContext => mounted &&
       selected?.locked != true && !lib.saveFailed;
-  bool get _voiceAvailable => _voiceAllowed && _workspaceVoiceBackend.supported &&
+  bool get _voiceAllowed => _voiceSafeContext && _voiceForeground;
+  bool get _voiceActionAvailable => _voiceSafeContext && _workspaceVoiceBackend.supported &&
       (ModalRoute.of(context)?.isCurrent ?? true) && !_voiceWidgetOpen && !_voicePersisting && !_voiceFinishing &&
       _workspaceVoice.phase == VoiceCapturePhase.idle;
+  bool get _voiceAvailable => _voiceActionAvailable && _voiceForeground;
+
+  void _clearPendingWidgetVoice() {
+    _voiceWidgetResumeDeadline?.cancel();
+    _voiceWidgetResumeDeadline = null;
+  }
+
+  String _requestWidgetVoice() {
+    // Android may deliver the trusted one-use widget intent before Flutter
+    // receives resumed on a warm task. Never drop that event solely because
+    // its foreground transition is still in flight; never start the mic here.
+    if (!_voiceActionAvailable) return 'widgetUnavailable';
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == AppLifecycleState.resumed && _voiceAvailable) {
+      _clearPendingWidgetVoice();
+      unawaited(_openWidgetVoice());
+      return 'widgetApplied';
+    }
+    if (lifecycle == AppLifecycleState.detached) return 'widgetUnavailable';
+    // One bounded pending confirmation, not a durable command. Repeated taps
+    // coalesce without extending its deadline. Every guard is checked again
+    // after foreground return so protected notes/modals/recording stay private.
+    _voiceWidgetResumeDeadline ??= Timer(
+      const Duration(seconds: 5), _clearPendingWidgetVoice,
+    );
+    return 'widgetApplied';
+  }
+
+  void _deliverWidgetVoiceOnResume() {
+    final pending = _voiceWidgetResumeDeadline;
+    if (pending == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_voiceWidgetResumeDeadline, pending)) return;
+      _clearPendingWidgetVoice();
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          _voiceAvailable) unawaited(_openWidgetVoice());
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
 
   String _voiceDestination() {
     if (SystemFolders.writableSystemFolders.contains(view)) return view;
@@ -6796,6 +6839,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _voiceFolder = null;
+    _clearPendingWidgetVoice();
     _voiceWidgetOpen = _voiceWidgetAllowed = false;
     _workspaceVoice.removeListener(_voicePhaseChanged);
     _workspaceVoice.dispose();
