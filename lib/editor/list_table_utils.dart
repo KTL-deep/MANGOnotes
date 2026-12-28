@@ -61,11 +61,11 @@ class ListUtils {
 
   /// Visual Markdown: consume only a completed marker, never the user's text.
   static ({String kind, int prefixLength})? detectAutoListPrefix(String line) {
-    final hit = RegExp(r'^([-*+] \[([ xX])\] |-- |[-*+] |[0-9]{1,9}[.)] )').firstMatch(line);
+    final hit = RegExp(r'^([-*+] \[([ xX])\] |[-*+] |[0-9]{1,9}[.)] )').firstMatch(line);
     if (hit == null) return null;
     final task = hit[2];
     return (kind: task != null ? (task == ' ' ? 'check' : 'checked')
-        : hit[0] == '-- ' ? 'check' : RegExp(r'^[0-9]').hasMatch(line) ? 'number' : 'bullet',
+        : RegExp(r'^[0-9]').hasMatch(line) ? 'number' : 'bullet',
         prefixLength: hit.end);
   }
 

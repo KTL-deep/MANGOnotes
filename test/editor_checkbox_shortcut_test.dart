@@ -294,9 +294,14 @@ void main() {
 
     for (final entry in {
       '- ': 'bullet',
-      '-- ': 'check',
+      '* ': 'bullet',
+      '+ ': 'bullet',
       '- [ ] ': 'check',
       '- [x] ': 'checked',
+      '* [ ] ': 'check',
+      '* [x] ': 'checked',
+      '+ [ ] ': 'check',
+      '+ [x] ': 'checked',
     }.entries) {
       testWidgets(
         'Shortcut "${entry.key}" renders native block and removes marker; phone=$phone',
@@ -329,7 +334,7 @@ void main() {
     }
 
     testWidgets(
-      'Fast IME shortcut -- keeps every subsequent character; phone=$phone',
+      'Fast IME standard task shortcut keeps every subsequent character; phone=$phone',
       (tester) async {
         final note = Note(
           id: 'rapid-marker',
@@ -338,7 +343,7 @@ void main() {
         );
         final editor = await open(tester, note);
         final c = editor.controller(note.blocks.single);
-        await fastType(tester, c, '-- FastTask');
+        await fastType(tester, c, '- [ ] FastTask');
         await tester.pumpAndSettle();
         expectTask(note.blocks.single, 'FastTask');
       },
@@ -362,10 +367,10 @@ void main() {
         final c = editor.controller(note.blocks.single);
         c.selection = const TextSelection.collapsed(offset: 5);
         await tester.pumpAndSettle();
-        await fastType(tester, c, '\n-- FastTask');
+        await fastType(tester, c, '\n- [ ] FastTask');
         if (phone) {
-          expect(c.text, 'plain\n-- FastTask');
-          expect(note.blocks.single['text'], 'plain\n-- FastTask');
+          expect(c.text, 'plain\n- [ ] FastTask');
+          expect(note.blocks.single['text'], 'plain\n- [ ] FastTask');
           await tester.pump(const Duration(milliseconds: 180));
         }
         await tester.pumpAndSettle();
@@ -379,6 +384,42 @@ void main() {
       variant: variant,
     );
 
+    testWidgets(
+      'Nonstandard double hyphen prefix remains literal without typography; phone=$phone',
+      (tester) async {
+        final note = Note(
+          id: 'literal-double-prefix',
+          title: 'Literal double prefix fixture',
+          blocks: [plain('body')],
+        );
+        final editor = await open(tester, note);
+        editor.lib.typographicReplacements = false;
+        final controller = editor.controller(note.blocks.single);
+        await fastType(tester, controller, '-- Literal text');
+        await tester.pumpAndSettle();
+        expect(note.blocks.single['type'], 'text');
+        expect(note.blocks.single['list'], isNull);
+        expect(note.blocks.single['text'], '-- Literal text');
+      },
+      variant: variant,
+    );
+    testWidgets(
+      'Nonstandard double hyphen does not create a task with default typography; phone=$phone',
+      (tester) async {
+        final note = Note(
+          id: 'literal-default-typography',
+          title: 'Default typography fixture',
+          blocks: [plain('body')],
+        );
+        final editor = await open(tester, note);
+        final controller = editor.controller(note.blocks.single);
+        await type(tester, controller, '-- Literal text');
+        expect(note.blocks.single['type'], 'text');
+        expect(note.blocks.single['list'], isNull);
+        expect(note.blocks.single['text'].toString(), endsWith('Literal text'));
+      },
+      variant: variant,
+    );
     testWidgets(
       'Two hyphens in ordinary middle of paragraph never create checkbox; phone=$phone',
       (tester) async {

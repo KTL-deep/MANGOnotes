@@ -52,7 +52,7 @@ import 'ui/sync_provider_choice.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.1',
+  defaultValue: '1.12.2',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
