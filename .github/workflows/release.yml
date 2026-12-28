@@ -239,10 +239,13 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter precache --windows
+      - run: rustup toolchain install 1.91.1 --profile minimal
       - name: Run native Windows end-to-end checks
         shell: pwsh
         run: |
           $env:FLUTTER_ROOT = (Split-Path (Split-Path (Get-Command flutter).Source))
+          $env:MANGO_TINYASR_QA = 'true'
+          $env:MANGO_TINYASR_QA_AUDIO = (Resolve-Path test/fixtures/tinyasr-english.m4a).Path
           powershell -NoProfile -ExecutionPolicy Bypass -File .\test-windows.ps1 -RunName ci-qa
       - name: Preserve native test results
         if: always()
@@ -254,6 +257,7 @@ jobs:
       - name: Build Windows Release (Setup EXE + Portable ZIP)
         env:
           MANGO_GOOGLE_DESKTOP_CLIENT_ID: ${{ vars.MANGO_GOOGLE_DESKTOP_CLIENT_ID }}
+          MANGO_TINYASR_ENABLED: 'true'
           MANGO_PRODUCTION_RELEASE: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))) }}
           MANGO_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))) && secrets.MANGO_GOOGLE_DESKTOP_CLIENT_SECRET || '' }}
         shell: pwsh
@@ -268,6 +272,10 @@ jobs:
             Remove-Item Env:MANGO_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -ZipName MANGOnotes-Windows-x64-portable.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release package failed.' }
+          foreach($file in @('tinyasr.dll','licenses/TinyASR-GPLv3.txt','licenses/Mango-MIT.txt','licenses/Silero-VAD-MIT.txt','licenses/dart-sky_engine/LICENSE','licenses/source-provenance.txt')) {
+            if (!(Test-Path "packages/MANGOnotes-Windows/$file")) { throw "Windows release missing $file" }
+          }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item packages\MANGOnotes-Windows-x64-portable.zip dist\MANGOnotes-Windows-x64-portable.zip -Force
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
@@ -396,6 +404,22 @@ jobs:
           python3 .github/scripts/verify-release-apk.py \
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk \
             --previous "$RUNNER_TEMP/mango-previous-arm64.apk" --version "${CANDIDATE_TAG#v}"
+      - name: Archive corresponding source and calculate release checksums
+        shell: bash
+        run: |
+          mkdir -p release
+          git archive --format=zip --output=release/MANGOnotes-corresponding-source.zip "$GITHUB_SHA"
+          files=(
+            artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
+            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
+            artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
+            artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
+            release/MANGOnotes-corresponding-source.zip
+          )
+          for f in "${files[@]}"; do
+            test -s "$f"
+            printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
+          done > release/SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -409,3 +433,6 @@ jobs:
             artifacts/MANGOnotes-Android-APK/MANGOnotes-Android-arm64-v8a.apk
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-Setup.exe
             artifacts/MANGOnotes-Windows-Artifacts/MANGOnotes-Windows-x64-portable.zip
+            artifacts/MANGOnotes-Android-Voice-APK/Mango-Voice-Android-arm64-v8a.apk
+            release/MANGOnotes-corresponding-source.zip
+            release/SHA256SUMS.txt

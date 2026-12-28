@@ -61,6 +61,43 @@ void main() {
     expect(inserted, isNull);
   });
 
+  for (final (width, height) in [(320.0, 780.0), (600.0, 360.0)]) {
+    testWidgets('Compact preview and actions at ${width}x$height with 2x text', (tester) async {
+      tester.view.physicalSize = Size(width, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Builder(builder: (context) => Scaffold(body: TextButton(
+          onPressed: () => showDialog<String>(context: context,
+            builder: (_) => VoiceTranscriptionDialog(
+              loadData: () async => 'fixture', isAllowed: () => true,
+              translate: (_, ru) => ru,
+              runner: ({required locale, required loadData, required allowed,
+                  required progress, required confirmDownload}) async =>
+                List.filled(30, 'Длинная расшифровка речи.').join(' '),
+            )),
+          child: const Text('Open'),
+        ))),
+      ));
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(const ValueKey('asr-start')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('asr-preview')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('asr-cancel')));
+      await tester.tap(find.byKey(const ValueKey('asr-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.byType(VoiceTranscriptionDialog), findsNothing);
+    });
+  }
+
   testWidgets('Cancel waits for work cleanup and never inserts', (tester) async {
     String? inserted;
     final result = Completer<String>();

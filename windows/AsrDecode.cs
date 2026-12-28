@@ -47,7 +47,7 @@ internal sealed class AsrDecode : IDisposable
         {
             try
             {
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0 &&
+                if ((File.GetAttributes(dir) & System.IO.FileAttributes.ReparsePoint) == 0 &&
                     Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow.AddDays(-1))
                     Directory.Delete(dir, true);
             }

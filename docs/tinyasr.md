@@ -34,7 +34,8 @@ MIT text remains in LICENSE. TinyASR GPL text is native/tinyasr/LICENSE.
 Source upstream: https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b
 Model upstream: https://huggingface.co/TelegramMessenger/TinyASR/tree/7a22af6ecb5b28aab96afb92be6b528b079a4d7d
 TinyASR model and runtime GPL-3.0-or-later. Silero VAD is MIT per upstream
-notices; https://github.com/snakers4/silero-vad. The exact upstream sources,
+notices; the exact published MIT notice is preserved in native/tinyasr/SILERO-LICENSE.txt
+(from https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE). The exact upstream sources,
 training materials/model card and third-party notices must remain accessible.
 The Android Google Play Services auth libraries are not included in either the
 Windows build or Android Voice. Standard Android must be built and verified
