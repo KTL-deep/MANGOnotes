@@ -89,7 +89,7 @@ function Invoke-ArchiveFixture([string]$Action, [string]$Db, [string]$Scenario) 
 }
 
 if ($ArchiveGoogleDrive) {
-  if (!$PreviousPortableZip) { throw 'Archived-provider upgrade checks require the verified v1.12.3 Portable ZIP' }
+  if (!$PreviousPortableZip) { throw 'Archived-provider upgrade checks require the verified v1.12.4 Portable ZIP' }
   $davCipher = Seal-ArchiveFixture 'synthetic-webdav-upgrade-only'
   $driveCipher = Seal-ArchiveFixture '{"version":1,"id":"synthetic-archive-account","email":"synthetic@example.invalid","refreshToken":"synthetic-not-an-oauth-token"}'
   $cases = @('webdav-only', 'google-only', 'google-with-webdav',
@@ -155,7 +155,7 @@ if ($ArchiveGoogleDrive) {
   Invoke-MangoSmoke $oldExe $oldData $true 'google-with-webdav'
   Invoke-ArchiveFixture 'check' $oldDb 'google-with-webdav'
   Invoke-MangoSmoke $portableExe $portableData $true
-  Write-Output 'Windows v1.12.3 Setup (six profiles), real in-place Portable update/reopen, fresh Portable startup and archive binary checks passed.'
+  Write-Output 'Windows v1.12.4 Setup (six profiles), real in-place Portable update/reopen, fresh Portable startup and archive binary checks passed.'
   return
 }
 

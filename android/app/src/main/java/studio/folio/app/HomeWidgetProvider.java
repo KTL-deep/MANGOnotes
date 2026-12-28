@@ -213,13 +213,14 @@ public class HomeWidgetProvider extends AppWidgetProvider {
       int raw=0xff000000|Integer.parseInt(id.substring(1),16);
       return accessibleAccent(raw,dark?0xff191a1c:0xffffffff);
     }
+    // Keep the stable IDs and exact Natural Tones action tokens in FolioTheme.
     switch(id) {
-      case "blue":return dark?0xff60a5fa:0xff1d5fd6;
-      case "sage":return dark?0xff52c487:0xff2a7b50;
-      case "plum":return dark?0xffb794f4:0xff7647d8;
-      case "coral":return dark?0xfff4846c:0xffc94c35;
-      case "slate":return dark?0xff94a3b8:0xff475569;
-      default:return dark?0xffffb90e:0xffa56800;
+      case "blue":return dark?0xff87acb8:0xff4c6a74;
+      case "sage":return dark?0xff92ae84:0xff5a6b51;
+      case "plum":return dark?0xffb0a0b8:0xff6e6175;
+      case "coral":return dark?0xffcb9b82:0xff825e4c;
+      case "slate":return dark?0xffa4a79e:0xff656760;
+      default:return dark?0xffd0a05a:0xff7d6036;
     }
   }
 }

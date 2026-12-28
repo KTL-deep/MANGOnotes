@@ -58,6 +58,18 @@ public final class WidgetLayoutInstrumentedTest {
     }
   }
 
+  @Test public void naturalToneWidgetAccentsMatchAppTheme() {
+    String[] ids={"amber","sage","blue","plum","coral","slate"};
+    int[] light={0xff7d6036,0xff5a6b51,0xff4c6a74,0xff6e6175,0xff825e4c,0xff656760};
+    int[] dark={0xffd0a05a,0xff92ae84,0xff87acb8,0xffb0a0b8,0xffcb9b82,0xffa4a79e};
+    for(int i=0;i<ids.length;i++) {
+      assertEquals(ids[i],light[i],HomeWidgetProvider.accent(ids[i],false));
+      assertEquals(ids[i],dark[i],HomeWidgetProvider.accent(ids[i],true));
+      assertTrue(HomeWidgetProvider.contrast(light[i],0xffffffff)>=4.5);
+      assertTrue(HomeWidgetProvider.contrast(dark[i],0xff191a1c)>=4.5);
+    }
+  }
+
   @Test public void actualRemoteViewsFitMinMaxAcrossFontAndScreenScales() {
     Context base=InstrumentationRegistry.getInstrumentation().getTargetContext();
     InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
