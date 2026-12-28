@@ -278,7 +278,7 @@ void main() {
       expect(voice.starts, 0);
       expect(lib.captures, isEmpty);
       expect(lib.ordinary, isEmpty);
-      await tester.tap(_k('voice-cancel'));
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(_k('voice-recorder-dialog'), findsNothing);
       expect(lib.notes, hasLength(1));

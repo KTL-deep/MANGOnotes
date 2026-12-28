@@ -214,10 +214,51 @@ public final class WidgetFlowInstrumentedTest {
     try { return nodeHasLabel(ins.getUiAutomation().getRootInActiveWindow(),"Record","Записать"); }
     catch(RuntimeException ignored) { return false; }
   }
+  private boolean focused(MainActivity owner) {
+    AtomicReference<Boolean> focused=new AtomicReference<>(false);
+    ins.runOnMainSync(()->focused.set(owner.hasWindowFocus()&&!owner.isFinishing()));
+    return focused.get();
+  }
+  private boolean imeVisible(MainActivity owner) {
+    if(Build.VERSION.SDK_INT<30) return false;
+    AtomicReference<Boolean> shown=new AtomicReference<>(false);
+    ins.runOnMainSync(()->{
+      android.view.WindowInsets insets=owner.getWindow().getDecorView().getRootWindowInsets();
+      shown.set(insets!=null&&insets.isVisible(android.view.WindowInsets.Type.ime()));
+    });
+    return shown.get();
+  }
+  private void systemBack() {
+    // Inject through the real system focus rather than Instrumentation's
+    // app-window key delivery during an Activity/PendingIntent transition.
+    long down=SystemClock.uptimeMillis();
+    android.app.UiAutomation ui=ins.getUiAutomation();
+    assertTrue("System Back down accepted",ui.injectInputEvent(new android.view.KeyEvent(
+        down,down,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),true));
+    assertTrue("System Back up accepted",ui.injectInputEvent(new android.view.KeyEvent(
+        down,SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),true));
+  }
   private void cancelVoice() {
-    // Ready-to-record has no microphone permission/capture yet; Back dismisses it.
-    ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
-    waitUntil("Foreground voice confirmation dismissed",()->!voiceReady());
+    MainActivity owner=MainActivity.widgetHost.get();
+    assertNotNull(owner);
+    // The accessible dialog may appear before the native Activity has focus.
+    // Following the quick-new-note action, Android can also keep its IME
+    // visible temporarily: the first Back belongs to the keyboard, not Mango.
+    waitUntil("Voice confirmation has real foreground window focus",()->focused(owner)&&voiceReady());
+    boolean keyboardBack=imeVisible(owner);
+    if(keyboardBack) {
+      systemBack();
+      waitUntil("Back dismissed visible keyboard",()->!imeVisible(owner));
+    }
+    if(!keyboardBack||voiceReady()) {
+      waitUntil("Voice confirmation focused with keyboard hidden",()->focused(owner)&&!imeVisible(owner)&&voiceReady());
+      ins.waitForIdleSync();
+      systemBack();
+      waitUntil("Foreground voice confirmation dismissed",()->!voiceReady());
+    }
+    // A Back that simply backgrounds Mango is not successful dismissal.
+    assertSame(owner,MainActivity.widgetHost.get());
+    waitUntil("Mango remains foreground after cancel",()->focused(owner)&&!voiceReady());
   }
   private void backToHost() {
     MainActivity owner=MainActivity.widgetHost.get();
