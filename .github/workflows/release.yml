@@ -382,7 +382,6 @@ jobs:
   windows-setup-auto-qa:
     name: Signed current-user Setup auto-update and recovery (disposable Windows)
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
-    needs: analyze
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -430,7 +429,7 @@ jobs:
     # key to pull-request, workflow-dispatch or arbitrary tag jobs.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
     environment: mango-update-signing
-    needs: [build-android, build-windows, android-native-qa, android-edition-qa, android-signed-upgrade, windows-setup-auto-qa]
+    needs: [analyze, build-android, build-windows, android-native-qa, android-edition-qa, android-signed-upgrade, windows-setup-auto-qa]
     concurrency:
       group: mangonotes-production-publish
       cancel-in-progress: false

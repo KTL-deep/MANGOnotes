@@ -26,8 +26,6 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class MangoQAProfile {
- [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
- public static extern int CreateProfile(string sid, string name, StringBuilder path, uint length);
  [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
  public static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder path, ref uint length);
 }
@@ -54,19 +52,13 @@ if (!$Worker) {
     if (!(Get-LocalGroupMember $usersGroup | Where-Object { $_.SID.Value -eq $sid })) {
       Add-LocalGroupMember -Group $usersGroup -Member $user
     }
-    # Secondary Logon does not reliably initialize KnownFolders of a new
-    # never-interactively-logged-on account on hosted Windows Server runners.
-    $profileBuffer = New-Object Text.StringBuilder 1024
-    $hr = [MangoQAProfile]::CreateProfile($sid,$name,$profileBuffer,[uint32]$profileBuffer.Capacity)
-    if ($hr -ne 0) { throw ('CreateProfile failed HRESULT 0x{0:X8}' -f $hr) }
-    $expectedProfile = Join-Path (Join-Path $env:SystemDrive 'Users') $name
-    $actualProfile = $profileBuffer.ToString()
+    # Let Secondary Logon create/load the genuinely new user's profile. The
+    # independent CreateProfile RPC fails on hosted Server runners. Do not
+    # substitute an invented directory or manually create a profile hive.
+    $actualProfile = Join-Path (Join-Path $env:SystemDrive 'Users') $name
     $profileKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\' + $sid
-    $registeredProfile = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $profileKey -Name ProfileImagePath).ProfileImagePath)
-    if (!(Same-Path $actualProfile $expectedProfile) -or !(Same-Path $registeredProfile $actualProfile) -or !(Test-Path -LiteralPath $actualProfile -PathType Container) -or ((Get-Item -LiteralPath $actualProfile).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-      throw 'New CI account profile identity does not match the exact expected SID/path'
-    }
-    Write-Output 'Disposable standard-user profile created and exact SID registration validated.'
+    if ((Test-Path -LiteralPath $actualProfile) -or (Test-Path -LiteralPath $profileKey)) { throw 'New disposable user unexpectedly already has profile state' }
+    Write-Output 'Secondary Logon will create/load exact fresh disposable profile.'
     New-Item -ItemType Directory -Path $share | Out-Null
     # Grant only this synthetic folder to the synthetic user.
     & icacls.exe $share /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
@@ -100,6 +92,11 @@ if (!$Worker) {
       if ($runner.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch $expectedResult -Quiet)) { throw ("Non-elevated Setup worker failed in phase " + $phase) }
     }
     Invoke-Worker 'bootstrap' @('-Bootstrap') 'SETUP_PROFILE_BOOTSTRAP_PASS'
+    $registeredProfile = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $profileKey -Name ProfileImagePath).ProfileImagePath)
+    if (!(Same-Path $registeredProfile $actualProfile) -or !(Test-Path -LiteralPath $actualProfile -PathType Container) -or ((Get-Item -LiteralPath $actualProfile).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Secondary Logon did not create the exact expected SID profile'
+    }
+    Write-Output 'Controller verified real SID ProfileList registration and profile directory.'
     if ($Preflight) { Invoke-Worker 'preflight' @('-Preflight') 'SETUP_PROFILE_PREFLIGHT_PASS' }
     else { Invoke-Worker 'native' @() 'SETUP_AUTO_QA_PASS' }
   } finally {
@@ -126,10 +123,13 @@ if (!$ExpectedWorkerSid -or $who.User.Value -cne $ExpectedWorkerSid) { throw 'Wo
 if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -notmatch '\\MangoQA_[0-9a-f]{10}$') { throw 'Unexpected worker identity' }
 $profileBuffer = New-Object Text.StringBuilder 1024
 [uint32]$profileLength = $profileBuffer.Capacity
-if (![MangoQAProfile]::GetUserProfileDirectoryW($who.Token,$profileBuffer,[ref]$profileLength) -or
-    !(Same-Path $profileBuffer.ToString() $ExpectedUserProfile)) {
+if (![MangoQAProfile]::GetUserProfileDirectoryW($who.Token,$profileBuffer,[ref]$profileLength)) {
+  throw ('Native GetUserProfileDirectoryW failed, Win32=' + [Runtime.InteropServices.Marshal]::GetLastWin32Error())
+}
+if (!(Same-Path $profileBuffer.ToString() $ExpectedUserProfile) -or !(Test-Path -LiteralPath $ExpectedUserProfile -PathType Container) -or ((Get-Item -LiteralPath $ExpectedUserProfile).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
   throw 'Native current token profile directory does not match the exact controller profile'
 }
+Log 'Secondary Logon has created/loaded the real expected profile for the exact non-admin SID.'
 $expectedRoaming = Join-Path $ExpectedUserProfile 'AppData\Roaming'
 $expectedLocal = Join-Path $ExpectedUserProfile 'AppData\Local'
 $expectedStart = Join-Path $expectedRoaming 'Microsoft\Windows\Start Menu'
