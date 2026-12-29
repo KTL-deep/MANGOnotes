@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$Fixture,
-  [switch]$Worker
+  [switch]$Worker,
+  [string]$ExpectedWorkerSid
 )
 $ErrorActionPreference = 'Stop'
 # Only disposable CI. Fixture contains PUBLIC manifests/signatures and synthetic
@@ -13,7 +14,7 @@ $signature = 'MANGOnotes-update-manifest-v1.sig'
 $required = @($asset,$inventory,$manifest,$signature)
 $Fixture = (Resolve-Path -LiteralPath $Fixture).Path
 function Is-Elevated {
-  return ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  return ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 if (!$Worker) {
   if (!(Is-Elevated)) { throw 'Runner controller needs disposable local user provisioning permission' }
@@ -46,10 +47,19 @@ if (!$Worker) {
       }
     }
     $cred = [Management.Automation.PSCredential]::new(("$env:COMPUTERNAME\" + $name),$password)
-    $runner = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $cred -LoadUserProfile -PassThru -WindowStyle Hidden -WorkingDirectory $share -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + (Join-Path $share 'worker.ps1') + '"'),'-Fixture',('"' + $share + '"'),'-Worker')
+    $stdout = Join-Path $share 'worker-stdout.txt'
+    $stderr = Join-Path $share 'worker-stderr.txt'
+    $runner = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $cred -LoadUserProfile -PassThru -WindowStyle Hidden -WorkingDirectory $share -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + (Join-Path $share 'worker.ps1') + '"'),'-Fixture',('"' + $share + '"'),'-Worker','-ExpectedWorkerSid',$sid)
     # Never terminate an in-progress Inno instance: fail and let runner disposal
     # own isolation if the process hangs. The CI job timeout is the outer bound.
     $runner.WaitForExit()
+    Write-Output ("Worker process returned exit code {0}" -f $runner.ExitCode)
+    foreach ($diagnostic in @($stdout,$stderr)) {
+      if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
+        Write-Output ("Worker diagnostics: {0}" -f (Split-Path -Leaf $diagnostic))
+        Get-Content -LiteralPath $diagnostic | Write-Output
+      }
+    }
     $log = Join-Path $share 'result.txt'
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Output }
     if ($runner.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch 'SETUP_AUTO_QA_PASS' -Quiet)) { throw 'Non-elevated Setup update worker failed' }
@@ -61,13 +71,26 @@ if (!$Worker) {
   return
 }
 
-if (Is-Elevated) { throw 'Setup fixture must actually execute unelevated' }
-if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -notmatch '\\MangoQA_[0-9a-f]{10}$') { throw 'Unexpected worker identity' }
-$state = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MANGOnotes\update\ready'
-$profile = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Folio'
-if (Test-Path -LiteralPath $profile) { throw 'Synthetic user profile already contains a library' }
 $log = Join-Path $Fixture 'result.txt'
 function Log([string]$text) { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 }
+# Report errors even before the later native helper setup try/catch begins.
+trap {
+  try { Log ("FAIL before/during worker setup: " + $_.Exception.Message + " @ line " + $_.InvocationInfo.ScriptLineNumber) } catch { Write-Error -ErrorAction Continue $_ }
+  Write-Error -ErrorAction Continue $_
+  exit 1
+}
+Log ("Worker PowerShell {0}; identity verified below" -f $PSVersionTable.PSVersion)
+if (Is-Elevated) { throw 'Setup fixture must actually execute unelevated' }
+$who = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (!$ExpectedWorkerSid -or $who.User.Value -cne $ExpectedWorkerSid) { throw 'Worker SID does not match the disposable account created by the controller' }
+if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -notmatch '\\MangoQA_[0-9a-f]{10}$') { throw 'Unexpected worker identity' }
+$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData,[Environment+SpecialFolderOption]::Create)
+$roamingAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData,[Environment+SpecialFolderOption]::Create)
+if (!$localAppData -or !$roamingAppData) { throw 'Disposable account AppData KnownFolders were not initialized' }
+$state = Join-Path $localAppData 'MANGOnotes\update\ready'
+$profile = Join-Path $roamingAppData 'Folio'
+Log 'Unelevated account, SID and AppData paths initialized.'
+if (Test-Path -LiteralPath $profile) { throw 'Synthetic user profile already contains a library' }
 function Sha([string]$file) { return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Exact([string]$file,[string]$value) {
   if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))) { throw "Exact file identity mismatch: $(Split-Path -Leaf $file)" }
@@ -85,9 +108,12 @@ function Fixture-Edition([string]$name) {
 }
 $old = Fixture-Edition 'old'
 $next = Fixture-Edition 'next'
+Log 'Signed fixture metadata parsed and artifact hashes matched.'
 if ($old.key -cne $next.key -or $old.schema -ne $next.schema) { throw 'Fixture anchor/schema incompatibility' }
 $regKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6C1B5D-4A2E-4E8B-9D31-6F0E4F9C2B10}_is1'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'MANGOnotes.lnk'
+$programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs,[Environment+SpecialFolderOption]::Create)
+if (!$programs) { throw 'Disposable account Start Menu folder unavailable' }
+$shortcut = Join-Path $programs 'MANGOnotes.lnk'
 function Install([hashtable]$edition,[string]$root,[string[]]$extra=@(),[bool]$success=$true,[string]$flightStage='') {
   $args = @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="' + $root + '"')) + $extra
   if ($flightStage) {

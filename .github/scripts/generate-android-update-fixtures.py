@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate *synthetic* APK fixtures for the native updater instrumentation test.
 Only Android emulator/debug signing: never accept a production keystore path.
-Run after debug build has created ~/.android/debug.keystore; use --output under
-android/app build/generated/androidUpdateFixtures (Gradle source set below).
+Run after the debug build and pass the actual Gradle speechDebug signing report
+and APK. The emulator runner can change HOME/ANDROID_USER_HOME; never guess the
+key path or substitute a new signer for the actual APK.
 """
 from pathlib import Path
 import argparse, os, re, shutil, subprocess, tempfile, zipfile
@@ -16,17 +17,54 @@ def executable(root, name):
     return root / (name + ('.bat' if os.name == 'nt' and name == 'apksigner' else '.exe' if os.name == 'nt' else ''))
 
 
+def reported_debug_key(report):
+    # AGP is the authority for the actual signing store. Parse precisely the
+    # speechDebug variant; never read the release signing block or its key.
+    fields = None
+    for line in report.read_text(encoding='utf-8', errors='strict').splitlines():
+        if line.startswith('Variant: '):
+            if fields is not None: break
+            if line.strip() == 'Variant: speechDebug': fields = {}
+        elif fields is not None and ': ' in line:
+            name, value = line.split(': ', 1)
+            if name in ('Config', 'Store', 'Alias'):
+                if name in fields: raise SystemExit('Ambiguous speechDebug signing report.')
+                fields[name] = value.strip()
+    if fields is None or fields.get('Config') != 'debug' or fields.get('Alias', '').lower() != 'androiddebugkey':
+        raise SystemExit('Expected speechDebug standard debug signing config and alias.')
+    store = Path(fields.get('Store', ''))
+    if not store.is_absolute() or store.name.lower() != 'debug.keystore' or not store.is_file():
+        raise SystemExit('Actual Gradle speechDebug debug.keystore missing or invalid; refusing substitute signer.')
+    return store
+
+
+def signer_digest(tool, apk):
+    result = subprocess.run([str(executable(tool,'apksigner')), 'verify', '--print-certs', str(apk)],
+                            check=True, capture_output=True, text=True)
+    digests = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$', result.stdout, re.M)
+    if len(digests) != 1: raise SystemExit('Expected exactly one verified APK certificate.')
+    return digests[0].lower()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--sdk', required=True, type=Path)
     p.add_argument('--output', required=True, type=Path)
+    p.add_argument('--signing-report', required=True, type=Path)
+    p.add_argument('--app-apk', required=True, type=Path)
     p.add_argument('--version-code', default=1000000, type=int)
     args = p.parse_args()
     sdk = args.sdk.resolve()
     tool = max((x for x in (sdk/'build-tools').iterdir() if re.fullmatch(r'\d+\.\d+\.\d+', x.name) and executable(x,'aapt2').is_file()), key=lambda x: tuple(map(int,x.name.split('.'))))
     platform = max((x for x in (sdk/'platforms').iterdir() if x.name.removeprefix('android-').isdigit()), key=lambda x: int(x.name[8:]))
-    debug = Path.home()/'.android'/'debug.keystore'
-    if not debug.is_file(): raise SystemExit('Build the local debug APK first; standard debug key is missing.')
+    if os.environ.get('MANGO_LOCAL_DEBUG_SIGNING') != 'true' or os.environ.get('MANGO_REQUIRE_RELEASE_SIGNING') == 'true':
+        raise SystemExit('This fixture generator requires local-only debug signing.')
+    debug = reported_debug_key(args.signing_report)
+    badging = subprocess.run([str(executable(tool,'aapt')), 'dump', 'badging', str(args.app_apk)],
+                             check=True, capture_output=True, text=True).stdout
+    if "package: name='studio.folio.app'" not in badging or 'application-debuggable' not in badging:
+        raise SystemExit('Expected the actual debuggable studio.folio.app APK.')
+    app_digest = signer_digest(tool,args.app_apk)
     target = args.output.resolve(); target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='mango-update-fixture-') as tmp:
         work = Path(tmp); other = work/'other-test.keystore'
@@ -51,7 +89,9 @@ def main():
                 for lib in ('libapp.so','libflutter.so','libtinyasr.so'):
                     z.writestr('lib/arm64-v8a/'+lib,elf)
             run(executable(tool,'apksigner'),'sign','--ks',key,'--ks-key-alias','androiddebugkey','--ks-pass','pass:android','--key-pass','pass:android','--out',output,unsigned)
-            run(executable(tool,'apksigner'),'verify',output)
-    print('Generated seven signed, non-executable synthetic APK fixtures.')
+            digest = signer_digest(tool, output)
+            if (digest == app_digest) != (name != 'wrong-signer'):
+                raise SystemExit('Synthetic fixture signer does not match expected actual debug APK certificate.')
+    print('Generated seven signed, non-executable synthetic APK fixtures; exact actual debug APK certificate verified.')
 
 if __name__=='__main__': main()
