@@ -33,6 +33,8 @@ jobs:
         run: python3 .github/scripts/test-single-android-release.py
       - name: Verify the publisher signing contract using synthetic keys
         run: python3 .github/scripts/test-update-release-signing.py
+      - name: Verify canonical Portable ZIP writer and raw member paths
+        run: python3 .github/scripts/test-package-portable.py
       - name: Verify installed Setup inventory checker
         run: python3 .github/scripts/test-verify-setup-upgrade-inventory.py
       - name: Run Flutter regression tests

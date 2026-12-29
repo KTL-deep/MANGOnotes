@@ -111,6 +111,10 @@ if($env:MANGO_SIGNED_UPDATE_INVENTORY -eq 'true'){
   python .github/scripts/sign-update-release.py inventory --directory $package
   if($LASTEXITCODE -ne 0){throw 'Portable update inventory failed.'}
 }
-if(Test-Path "packages\$ZipName"){Remove-Item "packages\$ZipName" -Force}
-Compress-Archive -Path $package -DestinationPath "packages\$ZipName" -Force
+# Explicit raw POSIX ZIP paths; Windows PowerShell 5 Compress-Archive writes
+# backslashes, which Windows Python normalizes and Linux/native reject.
+$archiveArgs=@('--directory',$package,'--output',"$PSScriptRoot\packages\$ZipName")
+if($env:MANGO_SIGNED_UPDATE_INVENTORY -eq 'true'){$archiveArgs += '--require-inventory'}
+python .github/scripts/package-portable.py @archiveArgs
+if($LASTEXITCODE -ne 0){throw 'Portable ZIP creation/verification failed.'}
 Write-Output "Portable Windows package created: packages\$ZipName"

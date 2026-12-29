@@ -131,6 +131,25 @@ class SignedMetadata(unittest.TestCase):
         with self.assertRaises(ValueError):
             S.verify_inventory_archive(self.portable,self.version[0],2,self.kid,False)
 
+    def test_raw_backslash_zip_names_rejected_on_every_host(self):
+        # Modify equal-length local and central names of an otherwise valid ZIP.
+        # On Windows zipfile presents a normalized filename, but orig_filename
+        # preserves the raw backslash. This reproduces the Linux signing failure.
+        canonical = self.portable.read_bytes()
+        original = b'MANGOnotes-Windows/'
+        aliased = b'MANGOnotes-Windows\\'
+        self.assertGreater(canonical.count(original), 0)
+        self.portable.write_bytes(canonical.replace(original, aliased))
+        with zipfile.ZipFile(self.portable) as z:
+            self.assertTrue(any('\\' in i.orig_filename for i in z.infolist()))
+        with self.assertRaisesRegex(ValueError, 'Noncanonical raw ZIP entry path'):
+            S.verify_inventory_archive(self.portable,self.version[0],2,self.kid,False)
+        self.portable.write_bytes(canonical)
+        with zipfile.ZipFile(self.portable) as z:
+            self.assertTrue(all(i.orig_filename == i.filename and '\\' not in i.orig_filename for i in z.infolist()))
+        verified, signature = S.verify_inventory_archive(self.portable,self.version[0],2,self.kid,False)
+        self.assertEqual(verified,self.raw)
+        self.assertIsNone(signature)
     def test_setup_inventory_rejects_root_payload_mismatch_and_uncontrolled_files(self):
         base=S.strict_json(self.setup_inventory_raw)
         self.assertEqual(base['platform'],'windows-setup')

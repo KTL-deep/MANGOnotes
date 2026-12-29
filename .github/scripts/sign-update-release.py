@@ -208,6 +208,10 @@ def verify_inventory_archive(path, tag, schema, key_id, signed):
         require(len(infos) <= 40000 and sum(i.file_size for i in infos) <= 2 * 1024**3,
                 'Portable archive exceeds bounded inventory')
         for info in infos:
+            # zipfile Windows normalizes backslashes in ZipInfo.filename; Linux
+            # does not. Reject the raw alias on every host before path checks.
+            require(info.orig_filename == info.filename and '\\' not in info.orig_filename,
+                    'Noncanonical raw ZIP entry path')
             require(info.filename.startswith(PREFIX), 'Unexpected portable ZIP root')
             rel = info.filename[len(PREFIX):]
             if info.is_dir():
