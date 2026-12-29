@@ -3872,16 +3872,36 @@ tags: [работа, #план]
     await lib.preference('theme', 'dark');
     await lib.preference('language', 'ru');
     await uiController.pump(const Duration(milliseconds: 350));
+    final localizedCompose = find.byKey(const ValueKey('notes-compose'));
+    final localizedComposeTooltip = find.byTooltip('Новая заметка');
+    check(
+      localizedCompose.hitTestable().evaluate().isNotEmpty &&
+          (find.ancestor(of: localizedCompose, matching: localizedComposeTooltip)
+                  .evaluate().isNotEmpty ||
+              find.descendant(of: localizedCompose, matching: localizedComposeTooltip)
+                  .evaluate().isNotEmpty) &&
+          find.byTooltip('Скрыть библиотеку').hitTestable().evaluate().isNotEmpty,
+      'Russian labels appear on the visible independent New Note and library controls',
+    );
     await uiController.tap(find.byKey(const ValueKey('workspace-more-menu')));
     await uiController.pump(const Duration(milliseconds: 350));
-    final localizedCompose = find.byKey(const ValueKey('workspace-new-note'));
-    check(
-      find.descendant(of: localizedCompose, matching: find.text('Новая заметка'))
-          .hitTestable().evaluate().isNotEmpty &&
-          find.byTooltip('Скрыть библиотеку').evaluate().isNotEmpty,
-      'Russian labels appear on the visible library toggle and the New Note menu entry',
+    final localizedOptions = find.byWidgetPredicate(
+      (widget) => widget is PopupMenuItem<String>,
     );
-    Navigator.of(uiController.element(localizedCompose)).pop();
+    final localizedValues = localizedOptions.evaluate()
+        .map((element) => (element.widget as PopupMenuItem<String>).value).toList();
+    final localizedSettings = find.byWidgetPredicate(
+      (widget) => widget is PopupMenuItem<String> && widget.value == 'settings',
+    );
+    check(
+      localizedValues.join(',') == 'quick_note,join_collaboration,settings' &&
+          find.byKey(const ValueKey('workspace-new-note')).evaluate().isEmpty &&
+          find.byKey(const ValueKey('workspace-folders-visibility')).evaluate().isEmpty &&
+          find.descendant(of: localizedSettings, matching: find.text('Настройки'))
+              .hitTestable().evaluate().isNotEmpty,
+      'Russian Windows workspace menu retains the three localized nonduplicate actions',
+    );
+    Navigator.of(uiController.element(localizedSettings)).pop();
     await uiController.pump(const Duration(milliseconds: 250));
     await screenshot('$path/../russian-dark.png');
     await Native.call('testWindowSize', {'width': 490, 'height': 900});
