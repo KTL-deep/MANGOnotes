@@ -73,7 +73,7 @@ internal sealed class QuickNoteHost : IDisposable
         var menu = new ContextMenuStrip();
         menu.Items.Add("Quick Note", null, (_, _) => manager.ToggleQuickNoteWindow());
         menu.Items.Add("Open Notes", null, (_, _) => manager.FocusMainWindow());
-        menu.Items.Add("Capture Link / Selection", null, (_, _) => manager.OpenQuickNoteWindow(captureClipboard: true));
+        menu.Items.Add("Capture Link / Selection", null, (_, _) => { if (!manager.UpdateExitInProgress) manager.OpenQuickNoteWindow(captureClipboard: true); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => manager.ExitApplication());
 
@@ -225,7 +225,7 @@ internal sealed class QuickNoteHost : IDisposable
 
     void CheckHotCorner()
     {
-        if (hotCorner == "off") return;
+        if (hotCorner == "off" || manager.UpdateExitInProgress) return;
         var screen = Screen.PrimaryScreen;
         if (screen == null) return;
         var b = screen.Bounds;
@@ -454,7 +454,7 @@ internal sealed class QuickNoteHost : IDisposable
                 Registry.CurrentUser.DeleteSubKeyTree(rootPath, throwOnMissingSubKey: false);
                 return true;
             }
-            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "MANGOnotes.exe");
+            string exePath = Path.Combine(SetupLayout.PresentationRoot(AppContext.BaseDirectory), "MANGOnotes.exe");
             using var key = Registry.CurrentUser.CreateSubKey(rootPath);
             if (key == null) return false;
             key.SetValue("", "URL:Notes Link Protocol");

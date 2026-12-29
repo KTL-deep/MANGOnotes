@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory=$true)][string]$SourceIcon,
   [string]$ShortcutPath = '',
   [string]$ExpectedIconName = 'MANGOnotes-taskbar-outline-v1.ico',
+  [string]$PayloadHome = '',
   [switch]$AllowLocalIsolated,
   [string]$ScratchRoot = ''
 )
@@ -14,6 +15,7 @@ if ($PSVersionTable.PSEdition -eq 'Core') {
   $argsForWinPS = @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',$PSCommandPath,
     '-AppHome',$AppHome,'-SourceIcon',$SourceIcon,'-ExpectedIconName',$ExpectedIconName)
   if ($ShortcutPath) { $argsForWinPS += @('-ShortcutPath',$ShortcutPath) }
+  if ($PayloadHome) { $argsForWinPS += @('-PayloadHome',$PayloadHome) }
   if ($ScratchRoot) { $argsForWinPS += @('-ScratchRoot',$ScratchRoot) }
   if ($AllowLocalIsolated) { $argsForWinPS += '-AllowLocalIsolated' }
   & powershell.exe @argsForWinPS
@@ -46,7 +48,20 @@ if ($ExpectedIconName -ne [IO.Path]::GetFileName($ExpectedIconName) -or
   throw 'Expected a plain sidecar icon filename'
 }
 $launcher = Join-Path $appDir 'MANGOnotes.exe'
-$childExe = Join-Path $appDir 'runtime\dotnet.exe'
+$payloadDir = if ($PayloadHome) { (Resolve-Path -LiteralPath $PayloadHome).Path } else { $appDir }
+if ($PayloadHome) {
+  # The root selector and shortcut remain stable, while the actual child
+  # process comes from exactly one versioned Setup payload.
+  $pointer = Join-Path $appDir 'active-version.txt'
+  if (!(Test-Path -LiteralPath $pointer -PathType Leaf)) { throw 'Missing versioned Setup pointer' }
+  $tag = [IO.File]::ReadAllText($pointer)
+  if ($tag -cnotmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -or
+      ![string]::Equals($payloadDir,[IO.Path]::GetFullPath((Join-Path $appDir "versions\$tag")),[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Taskbar probe payload does not match the active Setup pointer'
+  }
+  if ((Get-Item -LiteralPath $payloadDir).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe Setup payload reparse point' }
+}
+$childExe = Join-Path $payloadDir 'runtime\dotnet.exe'
 $sidecar = Join-Path $appDir $ExpectedIconName
 foreach ($file in @($launcher,$childExe,$sidecar,$source)) {
   if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required taskbar test artifact missing: $file" }

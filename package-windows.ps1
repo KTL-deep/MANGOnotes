@@ -44,12 +44,9 @@ https://github.com/dotnet/winforms/tree/v$version
 "@ | Set-Content "$package\licenses\dotnet\source-provenance.txt" -Encoding UTF8
 }
 
-$rust="$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-msvc"
-if(!(Test-Path "$rust\bin\rustc.exe")){
-  $rustcCmd=Get-Command rustc -ErrorAction SilentlyContinue
-  if(!$rustcCmd){throw 'Rust toolchain (stable-x86_64-pc-windows-msvc) is required to build the portable launcher.'}
-  $rust=(& $rustcCmd.Source --print sysroot).Trim()
-}
+# Root Setup selector must remain byte-identical across compatible generations.
+$rust="$env:USERPROFILE\.rustup\toolchains\1.91.1-x86_64-pc-windows-msvc"
+if(!(Test-Path "$rust\bin\rustc.exe")){throw 'Pinned Rust 1.91.1 x64 MSVC toolchain is required for the versioned Setup selector.'}
 $linker="$rust\lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
 $kitsRoot='C:\Program Files (x86)\Windows Kits\10\Lib'
 $kitVersion=(Get-ChildItem -Path $kitsRoot -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
@@ -100,7 +97,7 @@ function ConvertTo-IconRes([string]$IcoPath, [string]$ResPath) {
 New-Item -ItemType Directory -Force "$PSScriptRoot\build" | Out-Null
 $launcherRes="$PSScriptRoot\build\launcher.res"
 ConvertTo-IconRes "$PSScriptRoot\windows\app.ico" $launcherRes
-& "$rust\bin\rustc.exe" windows\launcher.rs --edition 2021 -O -C panic=abort -C "linker=$linker" -C link-arg=/entry:mainCRTStartup -C link-arg=/nodefaultlib:msvcrt -C "link-arg=$launcherRes" -L "native=$kit\um\x64" -L "native=$kit\ucrt\x64" -l ucrt -o "$package\MANGOnotes.exe"
+& "$rust\bin\rustc.exe" windows\launcher.rs --edition 2021 -O -C panic=abort -C debuginfo=0 -C strip=symbols -C "linker=$linker" -C link-arg=/DEBUG:NONE -C link-arg=/Brepro -C link-arg=/entry:mainCRTStartup -C link-arg=/nodefaultlib:msvcrt -C "link-arg=$launcherRes" -L "native=$kit\um\x64" -L "native=$kit\ucrt\x64" -l ucrt -o "$package\MANGOnotes.exe"
 if($LASTEXITCODE -ne 0){throw 'Portable launcher compilation failed.'}
 [IO.File]::WriteAllText("$package\portable.mode", "")
 Copy-Item README.md "$package\Read me.txt"
@@ -108,6 +105,12 @@ foreach($notice in @('LICENSE.txt','ThirdPartyNotices.txt')){if(Test-Path "$runt
 $flutterLicense=Join-Path $sdk 'bin\cache\artifacts\engine\windows-x64-release\license.windows_flutter.md'
 if(Test-Path $flutterLicense){Copy-Item $flutterLicense "$package\Flutter-license.md"}
 foreach($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')){if(Test-Path "$env:WINDIR\System32\$dll"){Copy-Item "$env:WINDIR\System32\$dll" $package}}
+# Produce the inventory after all package and runtime files are finalized.
+# Only the trusted release workflow adds the matching detached signature.
+if($env:MANGO_SIGNED_UPDATE_INVENTORY -eq 'true'){
+  python .github/scripts/sign-update-release.py inventory --directory $package
+  if($LASTEXITCODE -ne 0){throw 'Portable update inventory failed.'}
+}
 if(Test-Path "packages\$ZipName"){Remove-Item "packages\$ZipName" -Force}
 Compress-Archive -Path $package -DestinationPath "packages\$ZipName" -Force
 Write-Output "Portable Windows package created: packages\$ZipName"

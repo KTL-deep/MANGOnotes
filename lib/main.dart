@@ -11,6 +11,8 @@ import 'data/google_drive_api.dart' show mangoDriveQaMode;
 import 'data/image_cache.dart';
 import 'data/search_query.dart';
 import 'data/release_update_checker.dart';
+import 'data/automatic_update_controller.dart';
+import 'data/native_automatic_update_backend.dart';
 import 'data/note_grouping.dart';
 import 'ui/note_grouping_dialog.dart';
 import 'ui/search_highlight.dart';
@@ -58,7 +60,7 @@ import 'ui/voice_capture.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.6',
+  defaultValue: '1.12.7',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -317,8 +319,9 @@ class Home extends StatefulWidget {
   final VoiceAudioBackend? voiceCaptureBackend;
   final bool enableReleaseChecks;
   final ReleaseUpdateChecker? updateChecker;
+  final AutomaticUpdateController? automaticUpdateController;
   const Home({super.key, required this.lib, this.voiceCaptureBackend,
-    this.enableReleaseChecks = false, this.updateChecker});
+    this.enableReleaseChecks = false, this.updateChecker, this.automaticUpdateController});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -329,6 +332,112 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Library get lib => widget.lib;
   late final ReleaseUpdateChecker? _releaseChecker;
+  late final AutomaticUpdateController? _automaticUpdater;
+  bool _updateHandoffActive = false;
+  DialogRoute<void>? _updateHandoffRoute;
+  Timer? _updateHandoffPoll;
+  final _deferredUpdateIntents = <Map<String, dynamic>>[];
+
+  bool get _updateActivityIdle => !Native.busy &&
+      _workspaceVoice.phase == VoiceCapturePhase.idle && !_voiceWidgetOpen &&
+      !_voicePersisting && !_voiceFinishing;
+
+  Future<bool> _beginUpdateHandoff({required bool showBarrier}) async {
+    if (!mounted || _updateHandoffActive || !_updateActivityIdle ||
+        (!showBarrier && ModalRoute.of(context)?.isCurrent != true) ||
+        !lib.beginUpdateHandoff()) return false;
+    _updateHandoffActive = true;
+    var ready = false;
+    try {
+      if (showBarrier) {
+        final nav = Navigator.of(context, rootNavigator: true);
+        final route = DialogRoute<void>(context: context,
+          barrierDismissible: false,
+          builder: (_) => PopScope(canPop: false, child: AlertDialog(
+            content: Row(mainAxisSize: MainAxisSize.min, children: [
+              const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 14),
+              Flexible(child: Text(lib.t('Preparing verified update...', 'Подготовка проверенного обновления...'))),
+            ]),
+          )),
+        );
+        _updateHandoffRoute = route;
+        unawaited(nav.push(route));
+      }
+      if (!await _collaboration.beginUpdateHandoff()) return false;
+      await lib.flush().timeout(const Duration(seconds: 8));
+      ready = mounted && _deferredUpdateIntents.isEmpty && _updateActivityIdle && !lib.saveFailed &&
+          !lib.saving && !lib.syncing && !lib.changingSyncProvider &&
+          !lib.syncPending && !lib.hasUnsyncedSyncChanges;
+      return ready;
+    } catch (_) {
+      return false;
+    } finally {
+      if (!ready) _releaseUpdateHandoff();
+    }
+  }
+
+  Future<void> _endAndroidUpdateHandoff(bool launched) async {
+    if (!launched) { _releaseUpdateHandoff(); return; }
+    // Keep the modal and data gates until the OS installer is dismissed. No
+    // installation or permission is granted by the app; the OS owns consent.
+    _updateHandoffPoll?.cancel();
+    _updateHandoffPoll = Timer.periodic(const Duration(milliseconds: 750), (_) {
+      if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      unawaited(_pollUpdateHandoff());
+    });
+    await _pollUpdateHandoff();
+  }
+
+  bool _updatePendingCheck = false;
+  Future<void> _pollUpdateHandoff() async {
+    if (!_updateHandoffActive || _updateHandoffPoll == null || _updatePendingCheck ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _updatePendingCheck = true;
+    try {
+      if (await Native.call('androidUpdateInstallerPending') == false) _releaseUpdateHandoff();
+    } catch (_) {} finally { _updatePendingCheck = false; }
+  }
+
+  void _releaseUpdateHandoff() {
+    _updateHandoffPoll?.cancel();
+    _updateHandoffPoll = null;
+    if (!_updateHandoffActive) return;
+    _updateHandoffActive = false;
+    lib.endUpdateHandoff();
+    _collaboration.endUpdateHandoff();
+    final route = _updateHandoffRoute;
+    _updateHandoffRoute = null;
+    if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    final pending = List<Map<String, dynamic>>.of(_deferredUpdateIntents);
+    _deferredUpdateIntents.clear();
+    if (mounted && pending.isNotEmpty) unawaited(_deliverDeferredUpdateIntents(pending));
+  }
+
+  Future<void> _deliverDeferredUpdateIntents(List<Map<String, dynamic>> events) async {
+    for (final data in events) {
+      if (!mounted) return;
+      switch (data['event']) {
+        case 'androidShare':
+          final text = data['text'] as String? ?? '';
+          if (text.trim().isNotEmpty) await _handleAndroidShare(text, data['subject'] as String? ?? '');
+        case 'androidQuickNote': _openAndroidQuickNote();
+        case 'uri':
+          final uri = data['uri'] as String?;
+          if (uri != null) await _handleFolioUri(uri);
+      }
+    }
+  }
+
+  void _observeUpdateRelease() {
+    final releases = [_releaseChecker?.notice, _releaseChecker?.manualResult?.release]
+        .whereType<OfficialRelease>();
+    OfficialRelease? newest;
+    for (final release in releases) {
+      if (newest == null || release.version.compareTo(newest.version) > 0) newest = release;
+    }
+    _automaticUpdater?.observeRelease(newest);
+  }
   Future<void> _openOfficialRelease(OfficialRelease release) async {
     // This Home checker is enabled only on the supported native hosts.
     // Use the existing bridge directly so simulated Android/Windows widget
@@ -799,6 +908,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           currentVersion: kAppVersion, readSetting: lib.db.getSetting,
           writeSetting: lib.db.setting,
         ) : null);
+    _automaticUpdater = widget.automaticUpdateController ??
+      (widget.enableReleaseChecks && lib.dataDirectory.isNotEmpty ? AutomaticUpdateController(
+        backend: NativeAutomaticUpdateBackend(
+          currentVersion: kAppVersion,
+          databaseSchema: () => lib.schemaVersion,
+          readOptIn: () async => await lib.db.getSetting(AutomaticUpdateController.enabledKey) == 'true',
+          isForeground: () => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+          beginAndroidHandoff: () => _beginUpdateHandoff(showBarrier: true),
+          endAndroidHandoff: _endAndroidUpdateHandoff,
+        ),
+        readSetting: lib.db.getSetting, writeSetting: lib.db.setting,
+      ) : null);
+    if (_automaticUpdater != null) {
+      _releaseChecker?.addListener(_observeUpdateRelease);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_automaticUpdater.start());
+      });
+    }
     if (_releaseChecker != null) WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_releaseChecker.start());
     });
@@ -845,11 +972,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (message != null && message.startsWith('{')) {
         try {
           final data = jsonDecode(message) as Map<String, dynamic>;
+          if (_updateHandoffActive) {
+            if (data['event'] == 'androidWidget') return 'widgetUnavailable';
+            if (const ['androidShare','androidQuickNote','uri'].contains(data['event'])) {
+              _deferredUpdateIntents.add(data);
+              return '';
+            }
+          }
           switch (data['event']) {
+            case 'updateCloseAborted':
+              _releaseUpdateHandoff();
             case 'closing':
-              await lib.flush();
-              if (lib.saveFailed) await lib.retrySaving();
-              await Native.tryCall('closeReply', {'ready': !lib.saveFailed});
+              final token = data['updateCloseToken'];
+              final requestUpdate = token is String && (_automaticUpdater?.allowAutomaticInstallOnExit ?? false);
+              var allowUpdate = false;
+              if (requestUpdate) allowUpdate = await _beginUpdateHandoff(showBarrier: false);
+              if (!allowUpdate) {
+                await lib.flush();
+                if (lib.saveFailed) await lib.retrySaving();
+              }
+              allowUpdate = allowUpdate && !lib.saveFailed &&
+                  (_automaticUpdater?.allowAutomaticInstallOnExit ?? false);
+              if (!allowUpdate && _updateHandoffActive) _releaseUpdateHandoff();
+              await Native.tryCall('closeReply', {'ready': !lib.saveFailed,
+                if (token is String) 'updateCloseToken': token,
+                'allowAutomaticUpdate': allowUpdate});
               return lib.saveFailed ? 'failed' : 'ready';
             case 'reload':
               await lib.reloadFromDisk(activeNoteId: selected?.id);
@@ -1486,7 +1633,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _voiceForeground = true;
-      _deliverWidgetVoiceOnResume();
+      if (_updateHandoffActive) unawaited(_pollUpdateHandoff());
+      else _deliverWidgetVoiceOnResume();
     }
     if (state == AppLifecycleState.detached) _clearPendingWidgetVoice();
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden ||
@@ -3191,6 +3339,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     ),
                   if (_releaseChecker != null && !focusActive)
                     ReleaseUpdateNotice(checker: _releaseChecker,
+                      automatic: _automaticUpdater,
                       translate: lib.t, openRelease: _openOfficialRelease),
                   if (lib.status.isNotEmpty)
                     MaterialBanner(
@@ -6795,6 +6944,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ],
                   if (_releaseChecker != null)
                     ReleaseUpdateSettings(checker: _releaseChecker,
+                      automatic: _automaticUpdater,
                       translate: lib.t, openRelease: _openOfficialRelease),
                   if (recognitionLegalNotice != null)
                     recognitionLegalNotice!(context, lib.t),
@@ -6899,7 +7049,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _updateHandoffPoll?.cancel();
+    if (_automaticUpdater != null) _releaseChecker?.removeListener(_observeUpdateRelease);
     _releaseChecker?.dispose();
+    _automaticUpdater?.dispose();
     FocusManager.instance.removeLateKeyEventHandler(_focusEscapeFallback);
     _voiceFolder = null;
     _clearPendingWidgetVoice();

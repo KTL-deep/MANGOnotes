@@ -13,5 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+    <EmbeddedResource Include="../assets/update/publisher-public.pem" LogicalName="MangoUpdatePublisherPublic.pem" Condition="Exists('../assets/update/publisher-public.pem')" />
   </ItemGroup>
 </Project>

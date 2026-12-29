@@ -45,6 +45,7 @@ class NoteCollaboration {
   Timer? _timer;
   bool _pollQueued = false;
   bool _closed = false;
+  bool _updatePaused = false;
 
   NoteCollaboration(
     this.library, {
@@ -109,7 +110,28 @@ class NoteCollaboration {
     }),
   );
 
+  /// Stop new collaboration work; finish queued work before installation.
+  Future<bool> beginUpdateHandoff() async {
+    if (_closed || _updatePaused) return false;
+    _updatePaused = true;
+    try {
+      await _loaded.timeout(const Duration(seconds: 5));
+      await _queue.timeout(const Duration(seconds: 5));
+      if (_closed) return false;
+      return true;
+    } catch (_) {
+      _updatePaused = false;
+      return false;
+    }
+  }
+  void endUpdateHandoff() {
+    if (!_updatePaused) return;
+    _updatePaused = false;
+    poll();
+  }
+
   Future<T> _run<T>(Future<T> Function() action) {
+    if (_updatePaused) return Future.error(StateError('Update handoff in progress.'));
     final result = _queue.then((_) async {
       await _loaded;
       if (_closed) throw StateError('Note collaboration is closed.');
@@ -223,7 +245,7 @@ class NoteCollaboration {
   }
 
   void poll() {
-    if (_closed || _pollQueued) return;
+    if (_closed || _updatePaused || _pollQueued) return;
     _pollQueued = true;
     unawaited(
       _run(() async {

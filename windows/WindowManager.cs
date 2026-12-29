@@ -15,6 +15,8 @@ internal sealed class WindowManager : ApplicationContext
     readonly bool isPortable;
     readonly WindowStateStore stateStore;
     readonly QuickNoteHost quickNoteHost;
+    readonly UpdateCoordinator updater;
+    bool updateExitInProgress, updateExitApproved;
     readonly List<FlutterWindow> windows = new();
     readonly Dictionary<string, FlutterWindow> noteWindows = new();
     FlutterWindow? mainWindow;
@@ -23,6 +25,8 @@ internal sealed class WindowManager : ApplicationContext
     bool exiting;
 
     public WindowStateStore StateStore => stateStore;
+    public UpdateCoordinator Updater => updater;
+    public bool UpdateExitInProgress => updateExitInProgress;
     public QuickNoteHost QuickNoteHost => quickNoteHost;
     public string DataDirectory => dataDirectory;
     public bool IsPortable => isPortable;
@@ -37,6 +41,7 @@ internal sealed class WindowManager : ApplicationContext
         isCapture = args.Contains("--screenshot");
         isQa = args.Contains("--qa");
         (dataDirectory, isPortable) = ResolveDataDirectory(args);
+        updater = new UpdateCoordinator(AppContext.BaseDirectory, dataDirectory, isPortable, isCapture || isQa || args.Contains("--secondary-qa"));
         stateStore = new WindowStateStore(dataDirectory);
         quickNoteHost = new QuickNoteHost(this, headless: isCapture || isQa);
 
@@ -92,6 +97,7 @@ internal sealed class WindowManager : ApplicationContext
 
     public FlutterWindow OpenMainWindow()
     {
+        if (updateExitInProgress) throw new InvalidOperationException("Update shutdown in progress");
         if (mainWindow != null && !mainWindow.IsDisposed)
         {
             RestoreAndFocus(mainWindow);
@@ -106,6 +112,7 @@ internal sealed class WindowManager : ApplicationContext
 
     public FlutterWindow OpenQuickNoteWindow(bool? forceNew = null, bool captureClipboard = false, string? launchUri = null)
     {
+        if (updateExitInProgress) throw new InvalidOperationException("Update shutdown in progress");
         if (quickNoteWindow != null && !quickNoteWindow.IsDisposed)
         {
             quickNoteWindow.TopMost = quickNoteAlwaysOnTop;
@@ -154,6 +161,7 @@ internal sealed class WindowManager : ApplicationContext
 
     public void ToggleQuickNoteWindow()
     {
+        if (updateExitInProgress) return;
         if (quickNoteWindow != null && !quickNoteWindow.IsDisposed && quickNoteWindow.Visible)
         {
             HideQuickNoteWindow();
@@ -176,6 +184,7 @@ internal sealed class WindowManager : ApplicationContext
 
     public FlutterWindow OpenNoteWindow(string noteId, string? title, bool showImmediately = true)
     {
+        if (updateExitInProgress) throw new InvalidOperationException("Update shutdown in progress");
         if (noteWindows.TryGetValue(noteId, out var existing) && !existing.IsDisposed)
         {
             RestoreAndFocus(existing);
@@ -244,6 +253,7 @@ internal sealed class WindowManager : ApplicationContext
                 if (windows.Count == 0)
                 {
                     quickNoteHost.Dispose();
+                    if (updateExitApproved) updater.LaunchAfterFlushedExit();
                     ExitThread();
                 }
             }
@@ -252,6 +262,7 @@ internal sealed class WindowManager : ApplicationContext
 
     public void FocusMainWindow(string? openNoteId = null)
     {
+        if (updateExitInProgress) return;
         var win = OpenMainWindow();
         if (!string.IsNullOrEmpty(openNoteId))
         {
@@ -293,7 +304,60 @@ internal sealed class WindowManager : ApplicationContext
         }
     }
 
-    public void ExitApplication() => CloseAllWindows();
+    public bool ShouldBeginSafeUpdateExit(FlutterWindow requested) => updater.HasReady && !requested.IsQuickNote &&
+        windows.All(w => w == requested || (w.IsQuickNote && !w.Visible));
+
+    public void BeginSafeUpdateExit()
+    {
+        if (updateExitInProgress || !updater.HasReady) return;
+        _ = SafeUpdateExitAsync();
+    }
+
+    async Task SafeUpdateExitAsync()
+    {
+        updateExitInProgress = true;
+        var snapshot = windows.ToArray();
+        var prepared = new List<FlutterWindow>();
+        bool ready = false;
+        try
+        {
+            if (VoiceAudio.AnyUnfinishedCapture) return;
+            foreach (var window in snapshot)
+            {
+                if (!window.PrepareUpdateClose()) return;
+                prepared.Add(window);
+            }
+            // Every window, including hidden warm Quick Note, must independently
+            // confirm its local save queue. Do not close a failed/timed-out one.
+            var primary = mainWindow;
+            foreach (var window in prepared)
+                if (!await window.FlushPreparedUpdateClose(window == primary && snapshot.Length == 1)) return;
+            if (VoiceAudio.AnyUnfinishedCapture || !windows.SequenceEqual(snapshot)) return;
+            ready = true;
+            updateExitApproved = snapshot.Length == 1 && primary != null && primary.UpdateInstallAllowed && updater.HasReady;
+            if (!updateExitApproved) updater.Cancel();
+            exiting = true;
+            foreach (var window in prepared) window.CloseAfterConfirmedUpdateFlush();
+        }
+        catch { ready = false; updateExitApproved = false; exiting = false; }
+        finally
+        {
+            if (!ready)
+            {
+                updater.Cancel();
+                foreach (var window in prepared) window.AbortPreparedUpdateClose();
+                updateExitInProgress = false;
+                MessageBox.Show("Automatic update deferred: all notes could not be safely closed. Nothing was installed.", "MANGOnotes", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+    }
+
+    public void ExitApplication()
+    {
+        if (updateExitInProgress) return;
+        if (updater.HasReady) BeginSafeUpdateExit();
+        else CloseAllWindows();
+    }
 
     public void BroadcastLibraryChanged(FlutterWindow source, string? noteId)
     {

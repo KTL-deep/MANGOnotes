@@ -256,7 +256,7 @@ extension GoogleDriveLibrary on Library {
   }
 
   Future<void> syncActiveProvider() async {
-    if(syncProviderChoicePending || syncing || changingSyncProvider)return;
+    if(_updateHandoff || syncProviderChoicePending || syncing || changingSyncProvider)return;
     if(syncProvider=='webdav' && hasWebDavConfig) {
       await sync(webDavUrl,webDavUser,webDavPassword);
     } else if(googleDriveAvailable && syncProvider=='googleDrive' && hasGoogleDriveConfig) {

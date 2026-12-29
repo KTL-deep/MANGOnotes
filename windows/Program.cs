@@ -13,13 +13,37 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] is "--apply-update-plan" or "--recover-update-plan")
+        {
+            bool recover = args[0] == "--recover-update-plan";
+            Environment.ExitCode = args.Length == (recover ? 2 : 3) ? UpdateCoordinator.RunHelper(args[1], recover, recover ? null : args[2]) : 1;
+            return;
+        }
+        // Do not bypass the launcher's interrupted-update barrier even when a
+        // user invokes the managed DLL through a separate dotnet executable.
+        FileStream? rootLease = null;
+        try
+        {
+            var layout=SetupLayout.Resolve(AppContext.BaseDirectory);
+            string root=layout?.Root ?? AppContext.BaseDirectory;
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.mode"))) rootLease = UpdateRootLease.Acquire(root, exclusive: false);
+            else if(layout!=null && File.Exists(Path.Combine(root,".mango-update-root.lock"))) rootLease = UpdateRootLease.Acquire(root, exclusive:false);
+            string marker = Path.Combine(root, UpdatePaths.Marker);
+            UpdatePaths.NoReparse(marker);
+            if (File.Exists(marker) || Directory.Exists(marker)) throw new IOException("Pending update");
+        }
+        catch
+        {
+            MessageBox.Show("An update is in progress or needs recovery. Do not start Mango until it finishes. If interrupted, see RECOVERY.txt in %LOCALAPPDATA%\\MANGOnotes\\update\\ready.", "MANGOnotes", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Environment.ExitCode = 5; return;
+        }
         TaskbarIdentity.SetProcessAppId();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         // Flutter pairs WM_CHAR / WM_SYSCHAR with WM_KEYDOWN to complete key
         // events, including Ctrl shortcuts. Let the child window receive both.
-        Application.Run(new WindowManager(args));
+        using (rootLease) Application.Run(new WindowManager(args));
     }
 
     internal static Icon? LoadAppIcon(Size? preferredSize = null)
@@ -696,6 +720,19 @@ internal sealed class FlutterWindow : Form
                             value = true;
                             break;
                         }
+                    case "verifyUpdateManifest":
+                        value = UpdateCoordinator.VerifyManifest(a); break;
+                    case "updateCacheDirectory":
+                        value = manager.Updater.CacheDirectory(); break;
+                    case "windowsUpdateCapability":
+                        value = manager.Updater.Capability(); break;
+                    case "stageWindowsUpdate":
+                        if (isQuickNote || noteId != null || capture || secondaryQa || arguments.Contains("--qa") || manager.UpdateExitInProgress || manager.OpenNoteIds.Count != 0)
+                            value = new { ready = false, reason = "manualRequired" };
+                        else value = await manager.Updater.StageAsync(a);
+                        break;
+                    case "cancelWindowsUpdate":
+                        value = manager.Updater.Cancel(); break;
                     case "openUrl":
                         {
                             string rawUrl = a.GetProperty("url").GetString() ?? "";
@@ -798,7 +835,12 @@ internal sealed class FlutterWindow : Form
                         break;
                     case "closeReply":
                         {
-                            bool ok = a.TryGetProperty("ready", out var rp) && rp.GetBoolean();
+                            bool ok = a.TryGetProperty("ready", out var rp) && rp.ValueKind == JsonValueKind.True;
+                            if (updateCloseToken != null)
+                            {
+                                if (!UpdateCloseAuthorization.Matches(a, updateCloseToken)) { value = false; break; }
+                                updateInstallAllowed = UpdateCloseAuthorization.Allows(a, updateCloseToken);
+                            }
                             pendingCloseReply?.TrySetResult(ok);
                             value = true;
                             break;
@@ -866,10 +908,60 @@ internal sealed class FlutterWindow : Form
         return Path.Combine(directory, $"{stem}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}{ext}");
     }
 
+    bool updateFlushConfirmed, updateInstallAllowed;
+    string? updateCloseToken;
+    public bool UpdateInstallAllowed => updateFlushConfirmed && updateInstallAllowed;
+    public bool PrepareUpdateClose()
+    {
+        if (IsDisposed || closing || closingRequested || !Enabled || privateAuthentications > 0 || messenger == IntPtr.Zero || controller == IntPtr.Zero) return false;
+        closingRequested = true;
+        updateFlushConfirmed = false; updateInstallAllowed = false;
+        Enabled = false; // no edits can race the flush during a normal exit
+        return true;
+    }
+
+    public async Task<bool> FlushPreparedUpdateClose(bool requirePrimaryAuthorization)
+    {
+        if (!closingRequested || IsDisposed || messenger == IntPtr.Zero || controller == IntPtr.Zero) return false;
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingCloseReply = reply;
+        try
+        {
+            updateCloseToken = requirePrimaryAuthorization ? Guid.NewGuid().ToString("N") : null;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @event = "closing", updateCloseToken, primaryUpdateWindow = requirePrimaryAuthorization });
+            if (!Engine.FlutterDesktopMessengerSend(messenger, "folio/native", bytes, (nuint)bytes.Length)) return false;
+            await Task.WhenAny(reply.Task, Task.Delay(15000));
+            return updateFlushConfirmed = reply.Task.IsCompletedSuccessfully && reply.Task.Result;
+        }
+        finally { pendingCloseReply = null; updateCloseToken = null; }
+    }
+
+    public void AbortPreparedUpdateClose()
+    {
+        if (IsDisposed) return;
+        closingRequested = false;
+        updateFlushConfirmed = false; updateInstallAllowed = false; updateCloseToken = null;
+        Enabled = true;
+        SendHostEvent("{\"event\":\"updateCloseAborted\"}");
+    }
+
+    public void CloseAfterConfirmedUpdateFlush()
+    {
+        if (!updateFlushConfirmed || !closingRequested || IsDisposed) throw new InvalidOperationException("Unsafe close refused");
+        closing = true;
+        Close();
+    }
+
     async void ClosingAsync(object? sender, FormClosingEventArgs e)
     {
         PersistGeometry();
         if (closing) return;
+        if (manager.UpdateExitInProgress || manager.ShouldBeginSafeUpdateExit(this))
+        {
+            e.Cancel = true;
+            manager.BeginSafeUpdateExit();
+            return;
+        }
         // Floating Quick Note hides smoothly when closed via X unless the app is exiting.
         if (isQuickNote && !arguments.Contains("--secondary-qa"))
         {
@@ -1062,7 +1154,8 @@ internal static class TaskbarIdentity
             var iid = IidPropertyStore;
             if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return;
 
-            var exePath = Path.Combine(AppContext.BaseDirectory, "MANGOnotes.exe");
+            var presentationRoot = SetupLayout.PresentationRoot(AppContext.BaseDirectory);
+            var exePath = Path.Combine(presentationRoot, "MANGOnotes.exe");
             SetStringProp(store, PkeyAppUserModelId, AppUserModelId);
             SetStringProp(store, PkeyRelaunchDisplayName, "MANGOnotes");
             if (File.Exists(exePath))
@@ -1071,7 +1164,7 @@ internal static class TaskbarIdentity
                 // Use the documented direct .ico resource form, independent of
                 // cached EXE icons from older installed or pinned versions.
                 // The fallback preserves older/non-packaged development builds.
-                var iconPath = Path.Combine(AppContext.BaseDirectory, TaskbarIconFileName);
+                var iconPath = Path.Combine(presentationRoot, TaskbarIconFileName);
                 SetStringProp(store, PkeyRelaunchIcon,
                     File.Exists(iconPath) ? $"{iconPath},0" : $"{exePath},0");
             }

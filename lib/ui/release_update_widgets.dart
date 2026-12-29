@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../data/release_update_checker.dart';
+import '../data/automatic_update_controller.dart';
 
 typedef UpdateTranslate = String Function(String, String);
 typedef OpenOfficialRelease = Future<void> Function(OfficialRelease);
@@ -13,17 +14,28 @@ class ReleaseUpdateNotice extends StatelessWidget {
     required this.checker,
     required this.translate,
     required this.openRelease,
+    this.automatic,
   });
   final ReleaseUpdateChecker checker;
+  final AutomaticUpdateController? automatic;
   final UpdateTranslate translate;
   final OpenOfficialRelease openRelease;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: checker,
+    listenable: Listenable.merge([checker, if (automatic != null) automatic!]),
     builder: (context, _) {
       final release = checker.notice;
       if (release == null) return const SizedBox.shrink();
       final cs = Theme.of(context).colorScheme;
+      final updater = automatic;
+      final matching = updater != null && updater.enabled &&
+          updater.release?.version.compareTo(release.version) == 0;
+      final label = matching ? switch (updater.phase) {
+        AutomaticUpdatePhase.downloading => translate('Downloading Mango ${release.version}…', 'Загрузка Mango ${release.version}…'),
+        AutomaticUpdatePhase.verifying => translate('Verifying Mango ${release.version}…', 'Проверка Mango ${release.version}…'),
+        AutomaticUpdatePhase.ready => translate('Mango ${release.version} verified', 'Mango ${release.version} проверен'),
+        _ => null,
+      } : null;
       return Container(
         key: const ValueKey('release-update-notice'),
         width: double.infinity,
@@ -35,12 +47,16 @@ class ReleaseUpdateNotice extends StatelessWidget {
           spacing: 6,
           children: [
             Text(
-              translate(
+              label ?? translate(
                 'Mango ${release.version} is available',
                 'Доступно обновление Mango ${release.version}',
               ),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (matching && updater.androidReady)
+              TextButton(key: const ValueKey('release-auto-install-notice'),
+                onPressed: () => unawaited(updater.requestAndroidInstall()),
+                child: Text(translate('Install', 'Установить'))),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -82,13 +98,15 @@ class ReleaseUpdateSettings extends StatelessWidget {
     required this.checker,
     required this.translate,
     required this.openRelease,
+    this.automatic,
   });
   final ReleaseUpdateChecker checker;
+  final AutomaticUpdateController? automatic;
   final UpdateTranslate translate;
   final OpenOfficialRelease openRelease;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: checker,
+    listenable: Listenable.merge([checker, if (automatic != null) automatic!]),
     builder: (context, _) {
       final result = checker.manualResult;
       final release = result?.release;
@@ -129,6 +147,9 @@ class ReleaseUpdateSettings extends StatelessWidget {
                   : null,
             ),
           ),
+          if (automatic != null)
+            AutomaticUpdateSection(controller: automatic!, translate: translate,
+              openRelease: openRelease),
           OutlinedButton.icon(
             key: const ValueKey('release-update-check'),
             onPressed: checker.initialized && !checker.checking
@@ -164,6 +185,125 @@ class ReleaseUpdateSettings extends StatelessWidget {
                 translate('View official release', 'Открыть официальный релиз'),
               ),
             ),
+        ],
+      );
+    },
+  );
+}
+
+/// Separate opt-in. Failed transfers are only reported here, not as repeated
+/// modal prompts. Manual release checking/navigation always remains available.
+class AutomaticUpdateSection extends StatelessWidget {
+  const AutomaticUpdateSection({super.key, required this.controller,
+    required this.translate, required this.openRelease});
+  final AutomaticUpdateController controller;
+  final UpdateTranslate translate;
+  final OpenOfficialRelease openRelease;
+
+  String? _status() {
+    final c = controller;
+    if (!c.initialized) return translate('Checking installation support…', 'Проверяем способ установки…');
+    if (!c.supported) return translate(
+      'Automatic installation is unavailable for this setup. Use the official release.',
+      'Автоустановка недоступна для этой сборки. Используйте официальный релиз.');
+    if (c.savingPreference && c.revocationUncertain) return translate(
+      'Disabling automatic updates…', 'Отключение автообновления…');
+    final preferenceError = switch (c.preferenceError) {
+      'disableNotConfirmed' => translate(
+        'Could not save the setting or confirm cancellation. Retry disabling. Installation is blocked for this exit.',
+        'Не удалось сохранить настройку или подтвердить отмену. Повторите отключение. Установка при текущем закрытии заблокирована.'),
+      'disableNotSaved' => translate(
+        'Update cancelled, but the setting was not saved. Retry disabling.',
+        'Обновление отменено, но настройка не сохранена. Повторите отключение.'),
+      'cancelNotConfirmed' => translate(
+        'Could not confirm cancellation. Installation is blocked for this exit. Retry disabling.',
+        'Не удалось подтвердить отмену. Установка при текущем закрытии заблокирована. Повторите отключение.'),
+      'enableNotSaved' => translate(
+        'Could not save the setting. Automatic updates remain off.',
+        'Не удалось сохранить настройку. Автообновление выключено.'),
+      _ => null,
+    };
+    if (preferenceError != null) return preferenceError;
+    if (!c.enabled && c.phase != AutomaticUpdatePhase.failed) return null;
+    final version = c.release?.version;
+    return switch (c.phase) {
+      AutomaticUpdatePhase.idle => null,
+      AutomaticUpdatePhase.downloading => c.progress == null
+          ? translate('Downloading update…', 'Загрузка обновления…')
+          : translate('Downloading: ${(c.progress!*100).floor()}%', 'Загрузка: ${(c.progress!*100).floor()}%'),
+      AutomaticUpdatePhase.verifying => translate('Verifying update…', 'Проверка обновления…'),
+      AutomaticUpdatePhase.ready => c.kind == AutomaticUpdateKind.androidArm64
+          ? switch (c.installResult) {
+              AutomaticInstallResult.launched => translate(
+                'Complete or cancel installation in the Android system dialog.',
+                'Подтвердите или отмените установку в системном окне Android.'),
+              AutomaticInstallResult.permissionRequired => translate(
+                'Allow installation from this app in Android settings, then tap Install again.',
+                'Разрешите установку из Mango в настройках Android, затем снова нажмите «Установить».'),
+              AutomaticInstallResult.unavailable || AutomaticInstallResult.rejected => translate(
+                'Could not open the installer. Retry or use the official release.',
+                'Не удалось открыть установщик. Повторите или откройте официальный релиз.'),
+              null => translate('Mango $version verified. Install with Android confirmation.',
+                'Mango $version проверен. Установка с подтверждением Android.'),
+            }
+          : translate('Mango $version verified and ready. Installs after a normal safe exit.',
+              'Mango $version проверен и готов. Установится при обычном безопасном закрытии.'),
+      AutomaticUpdatePhase.failed => translate(
+        'Could not prepare the update. Retry or use the official release.',
+        'Не удалось подготовить обновление. Повторите или откройте официальный релиз.'),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      final c = controller;
+      final text = _status();
+      return Column(
+        key: const ValueKey('release-auto-update-section'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(type: MaterialType.transparency, child: SwitchListTile(
+            key: const ValueKey('release-auto-install-toggle'),
+            dense: true, contentPadding: EdgeInsets.zero,
+            title: Text(c.supported && c.kind != AutomaticUpdateKind.androidArm64
+              ? translate('Automatically download and install updates', 'Автоматически загружать и устанавливать обновления')
+              : translate('Automatically download updates', 'Автоматически загружать обновления')),
+            subtitle: c.supported ? Text(c.kind == AutomaticUpdateKind.androidArm64
+              ? translate('Installation requires your confirmation.', 'Установка требует подтверждения.')
+              : translate('Install on normal app exit.', 'Установка при обычном закрытии.')) : null,
+            value: c.enabled,
+            onChanged: c.initialized && c.supported && !c.savingPreference && !c.requestingInstall && !c.revocationUncertain
+                ? (value) => unawaited(c.setEnabled(value)) : null,
+          )),
+          if (text != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(text,
+              key: const ValueKey('release-auto-status'), style: Theme.of(context).textTheme.bodySmall,
+              textAlign: TextAlign.center)),
+          if (c.revocationUncertain && !c.savingPreference)
+            TextButton(key: const ValueKey('release-auto-retry-disable'),
+              onPressed: () => unawaited(c.retryDisable()),
+              child: Text(translate('Retry disabling', 'Повторить отключение'))),
+          if (c.busy) Padding(padding: const EdgeInsets.symmetric(vertical: 4),
+              child: LinearProgressIndicator(key: const ValueKey('release-auto-progress'), value: c.progress)),
+          if (c.enabled && (c.busy || c.phase == AutomaticUpdatePhase.ready))
+            TextButton(key: const ValueKey('release-auto-cancel'),
+              onPressed: c.requestingInstall ? null : () => unawaited(c.cancel()),
+              child: Text(translate('Cancel prepared update', 'Отменить обновление'))),
+          if (c.canRetry) TextButton(key: const ValueKey('release-auto-retry'),
+            onPressed: () => unawaited(c.retry()), child: Text(translate('Retry download', 'Повторить загрузку'))),
+          if (c.enabled && c.kind == AutomaticUpdateKind.androidArm64 && c.phase == AutomaticUpdatePhase.ready)
+            OutlinedButton(key: const ValueKey('release-auto-install'),
+              onPressed: c.androidReady ? () => unawaited(c.requestAndroidInstall()) : null,
+              child: Text(translate('Install', 'Установить'))),
+          if (c.androidReady && c.installResult == AutomaticInstallResult.permissionRequired)
+            TextButton(key: const ValueKey('release-auto-install-settings'),
+              onPressed: () => unawaited(c.openAndroidInstallSettings()),
+              child: Text(translate('Open Android settings', 'Открыть настройки Android'))),
+          if (c.release != null && c.phase == AutomaticUpdatePhase.failed)
+            TextButton(key: const ValueKey('release-auto-fallback'),
+              onPressed: () => unawaited(openRelease(c.release!)),
+              child: Text(translate('View official release', 'Открыть официальный релиз'))),
         ],
       );
     },
