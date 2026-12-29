@@ -19,6 +19,25 @@ $Fixture = (Resolve-Path -LiteralPath $Fixture).Path
 function Is-Elevated {
   return ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
+# Secondary Logon inherits the controller's environment on hosted runners.
+# Before compiling P/Invoke (which uses TEMP), verify the actual token and the
+# one CI-owned shared fixture folder. Do not write to runneradmin's TEMP.
+if ($Worker) {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $account = ($identity.Name -split '\\')[-1]
+  $expectedShare = Join-Path (Join-Path $env:SystemDrive 'Users\Public\Documents') $account
+  if ((Is-Elevated) -or !$ExpectedWorkerSid -or $identity.User.Value -cne $ExpectedWorkerSid -or
+      $account -notmatch '^MangoQA_[0-9a-f]{10}$' -or
+      ![string]::Equals([IO.Path]::GetFullPath($Fixture),[IO.Path]::GetFullPath($expectedShare),[StringComparison]::OrdinalIgnoreCase) -or
+      ((Get-Item -LiteralPath $Fixture).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Worker temporary path requires the exact disposable account SID and fixture root'
+  }
+  $workerTemp = Join-Path $Fixture ('temp-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $workerTemp | Out-Null
+  $env:TEMP = $workerTemp
+  $env:TMP = $workerTemp
+  Write-Output 'Verified disposable worker identity; isolated P/Invoke compilation temp prepared.'
+}
 # Official Windows user-profile APIs. Only called for the newly created CI
 # account; never redirect or synthesize the application's production paths.
 Add-Type -TypeDefinition @'
@@ -130,6 +149,9 @@ if (!(Same-Path $profileBuffer.ToString() $ExpectedUserProfile) -or !(Test-Path 
   throw 'Native current token profile directory does not match the exact controller profile'
 }
 Log 'Secondary Logon has created/loaded the real expected profile for the exact non-admin SID.'
+# Reflect the proven token profile, not the inherited controller USERPROFILE.
+# No production folder overrides: KnownFolders still have to resolve natively.
+$env:USERPROFILE = $profileBuffer.ToString()
 $expectedRoaming = Join-Path $ExpectedUserProfile 'AppData\Roaming'
 $expectedLocal = Join-Path $ExpectedUserProfile 'AppData\Local'
 $expectedStart = Join-Path $expectedRoaming 'Microsoft\Windows\Start Menu'
@@ -173,10 +195,23 @@ if ($Bootstrap) {
 # environment patch or application override is permitted as a workaround.
 foreach ($item in $folders.GetEnumerator()) {
   $actual = [Environment]::GetFolderPath($item.Value.folder,[Environment+SpecialFolderOption]::Create)
-  if (!(Same-Path $actual $item.Value.path)) { throw ("Native KnownFolder did not resolve exactly: " + $item.Key) }
+  if (!(Same-Path $actual $item.Value.path)) {
+    Log ("Native KnownFolder mismatch: " + $item.Key + "; empty=" + [string]::IsNullOrWhiteSpace($actual))
+    throw ("Native KnownFolder did not resolve exactly: " + $item.Key)
+  }
+  Log ("Native KnownFolder verified: " + $item.Key)
 }
 $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
 $roamingAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+# Use the actual verified standard-user login environment for child Inno and
+# .NET processes. These values come from the native KnownFolders, not overrides.
+$actualTemp = Join-Path $localAppData 'Temp'
+New-Item -ItemType Directory -Force -Path $actualTemp | Out-Null
+if ((Get-Item -LiteralPath $actualTemp).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Synthetic profile Temp unexpectedly reparse point' }
+$env:TEMP = $actualTemp
+$env:TMP = $actualTemp
+$env:APPDATA = $roamingAppData
+$env:LOCALAPPDATA = $localAppData
 if ($Preflight) { Log 'SETUP_PROFILE_PREFLIGHT_PASS'; return }
 $state = Join-Path $localAppData 'MANGOnotes\update\ready'
 $profile = Join-Path $roamingAppData 'Folio'
