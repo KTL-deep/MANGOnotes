@@ -3777,9 +3777,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     expanded: _systemFoldersExpanded,
                     phone: phone,
                     label: lib.t('System folders', 'Системные папки'),
-                    tooltip: _systemFoldersExpanded
-                        ? lib.t('Hide system folders', 'Скрыть системные папки')
-                        : lib.t('Show system folders', 'Показать системные папки'),
                     onTap: _toggleSystemFolders,
                   ),
                   SystemFoldersReveal(

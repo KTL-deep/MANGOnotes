@@ -1,7 +1,10 @@
 param(
-  [Parameter(Mandatory=$true)][string]$Fixture,
+  [string]$Fixture = $PSScriptRoot,
   [switch]$Worker,
-  [string]$ExpectedWorkerSid
+  [switch]$Bootstrap,
+  [switch]$Preflight,
+  [string]$ExpectedWorkerSid,
+  [string]$ExpectedUserProfile
 )
 $ErrorActionPreference = 'Stop'
 # Only disposable CI. Fixture contains PUBLIC manifests/signatures and synthetic
@@ -15,6 +18,22 @@ $required = @($asset,$inventory,$manifest,$signature)
 $Fixture = (Resolve-Path -LiteralPath $Fixture).Path
 function Is-Elevated {
   return ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+# Official Windows user-profile APIs. Only called for the newly created CI
+# account; never redirect or synthesize the application's production paths.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MangoQAProfile {
+ [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+ public static extern int CreateProfile(string sid, string name, StringBuilder path, uint length);
+ [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+ public static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder path, ref uint length);
+}
+'@
+function Same-Path([string]$a,[string]$b) {
+  return ($a -and $b -and [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'),[IO.Path]::GetFullPath($b).TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase))
 }
 if (!$Worker) {
   if (!(Is-Elevated)) { throw 'Runner controller needs disposable local user provisioning permission' }
@@ -35,34 +54,54 @@ if (!$Worker) {
     if (!(Get-LocalGroupMember $usersGroup | Where-Object { $_.SID.Value -eq $sid })) {
       Add-LocalGroupMember -Group $usersGroup -Member $user
     }
+    # Secondary Logon does not reliably initialize KnownFolders of a new
+    # never-interactively-logged-on account on hosted Windows Server runners.
+    $profileBuffer = New-Object Text.StringBuilder 1024
+    $hr = [MangoQAProfile]::CreateProfile($sid,$name,$profileBuffer,[uint32]$profileBuffer.Capacity)
+    if ($hr -ne 0) { throw ('CreateProfile failed HRESULT 0x{0:X8}' -f $hr) }
+    $expectedProfile = Join-Path (Join-Path $env:SystemDrive 'Users') $name
+    $actualProfile = $profileBuffer.ToString()
+    $profileKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\' + $sid
+    $registeredProfile = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $profileKey -Name ProfileImagePath).ProfileImagePath)
+    if (!(Same-Path $actualProfile $expectedProfile) -or !(Same-Path $registeredProfile $actualProfile) -or !(Test-Path -LiteralPath $actualProfile -PathType Container) -or ((Get-Item -LiteralPath $actualProfile).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'New CI account profile identity does not match the exact expected SID/path'
+    }
+    Write-Output 'Disposable standard-user profile created and exact SID registration validated.'
     New-Item -ItemType Directory -Path $share | Out-Null
     # Grant only this synthetic folder to the synthetic user.
     & icacls.exe $share /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant disposable fixture access' }
     Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $share 'worker.ps1')
-    foreach ($edition in @('old','next')) {
+    if (!$Preflight) { foreach ($edition in @('old','next')) {
       $dest = New-Item -ItemType Directory -Path (Join-Path $share $edition)
       foreach ($file in $required) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $Fixture $edition) $file) -Destination $dest.FullName
       }
     }
-    $cred = [Management.Automation.PSCredential]::new(("$env:COMPUTERNAME\" + $name),$password)
-    $stdout = Join-Path $share 'worker-stdout.txt'
-    $stderr = Join-Path $share 'worker-stderr.txt'
-    $runner = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $cred -LoadUserProfile -PassThru -WindowStyle Hidden -WorkingDirectory $share -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + (Join-Path $share 'worker.ps1') + '"'),'-Fixture',('"' + $share + '"'),'-Worker','-ExpectedWorkerSid',$sid)
-    # Never terminate an in-progress Inno instance: fail and let runner disposal
-    # own isolation if the process hangs. The CI job timeout is the outer bound.
-    $runner.WaitForExit()
-    Write-Output ("Worker process returned exit code {0}" -f $runner.ExitCode)
-    foreach ($diagnostic in @($stdout,$stderr)) {
-      if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
-        Write-Output ("Worker diagnostics: {0}" -f (Split-Path -Leaf $diagnostic))
-        Get-Content -LiteralPath $diagnostic | Write-Output
-      }
     }
-    $log = Join-Path $share 'result.txt'
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Output }
-    if ($runner.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch 'SETUP_AUTO_QA_PASS' -Quiet)) { throw 'Non-elevated Setup update worker failed' }
+    $cred = [Management.Automation.PSCredential]::new(("$env:COMPUTERNAME\" + $name),$password)
+    function Invoke-Worker([string]$phase,[string[]]$extra,[string]$expectedResult) {
+      $stdout = Join-Path $share ($phase + '-stdout.txt')
+      $stderr = Join-Path $share ($phase + '-stderr.txt')
+      $args = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + (Join-Path $share 'worker.ps1') + '"'),'-Fixture',('"' + $share + '"'),'-Worker','-ExpectedWorkerSid',$sid,'-ExpectedUserProfile',('"' + $actualProfile + '"')) + $extra
+      $runner = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $cred -LoadUserProfile -PassThru -WindowStyle Hidden -WorkingDirectory $share -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList $args
+      # Never terminate an in-progress Inno installation. Runner disposal owns
+      # the isolation if a process hangs; job timeout is the outer bound.
+      $runner.WaitForExit()
+      Write-Output ("Worker {0} returned exit code {1}" -f $phase,$runner.ExitCode)
+      foreach ($diagnostic in @($stdout,$stderr)) {
+        if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
+          Write-Output ("Worker diagnostics: {0}" -f (Split-Path -Leaf $diagnostic))
+          Get-Content -LiteralPath $diagnostic | Write-Output
+        }
+      }
+      $log = Join-Path $share 'result.txt'
+      if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Output }
+      if ($runner.ExitCode -ne 0 -or !(Test-Path -LiteralPath $log) -or !(Select-String -LiteralPath $log -SimpleMatch $expectedResult -Quiet)) { throw ("Non-elevated Setup worker failed in phase " + $phase) }
+    }
+    Invoke-Worker 'bootstrap' @('-Bootstrap') 'SETUP_PROFILE_BOOTSTRAP_PASS'
+    if ($Preflight) { Invoke-Worker 'preflight' @('-Preflight') 'SETUP_PROFILE_PREFLIGHT_PASS' }
+    else { Invoke-Worker 'native' @() 'SETUP_AUTO_QA_PASS' }
   } finally {
     # Never delete any normal system/user profile. This runner is disposable;
     # remove only the synthetic account it created, and retain its test evidence.
@@ -71,6 +110,7 @@ if (!$Worker) {
   return
 }
 
+& {
 $log = Join-Path $Fixture 'result.txt'
 function Log([string]$text) { Add-Content -LiteralPath $log -Value $text -Encoding UTF8 }
 # Report errors even before the later native helper setup try/catch begins.
@@ -84,9 +124,60 @@ if (Is-Elevated) { throw 'Setup fixture must actually execute unelevated' }
 $who = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!$ExpectedWorkerSid -or $who.User.Value -cne $ExpectedWorkerSid) { throw 'Worker SID does not match the disposable account created by the controller' }
 if ([Security.Principal.WindowsIdentity]::GetCurrent().Name -notmatch '\\MangoQA_[0-9a-f]{10}$') { throw 'Unexpected worker identity' }
-$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData,[Environment+SpecialFolderOption]::Create)
-$roamingAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData,[Environment+SpecialFolderOption]::Create)
-if (!$localAppData -or !$roamingAppData) { throw 'Disposable account AppData KnownFolders were not initialized' }
+$profileBuffer = New-Object Text.StringBuilder 1024
+[uint32]$profileLength = $profileBuffer.Capacity
+if (![MangoQAProfile]::GetUserProfileDirectoryW($who.Token,$profileBuffer,[ref]$profileLength) -or
+    !(Same-Path $profileBuffer.ToString() $ExpectedUserProfile)) {
+  throw 'Native current token profile directory does not match the exact controller profile'
+}
+$expectedRoaming = Join-Path $ExpectedUserProfile 'AppData\Roaming'
+$expectedLocal = Join-Path $ExpectedUserProfile 'AppData\Local'
+$expectedStart = Join-Path $expectedRoaming 'Microsoft\Windows\Start Menu'
+$expectedPrograms = Join-Path $expectedStart 'Programs'
+$expectedDesktop = Join-Path $ExpectedUserProfile 'Desktop'
+$folders = [ordered]@{
+  'AppData' = @{folder=[Environment+SpecialFolder]::ApplicationData;path=$expectedRoaming}
+  'Local AppData' = @{folder=[Environment+SpecialFolder]::LocalApplicationData;path=$expectedLocal}
+  'Start Menu' = @{folder=[Environment+SpecialFolder]::StartMenu;path=$expectedStart}
+  'Programs' = @{folder=[Environment+SpecialFolder]::Programs;path=$expectedPrograms}
+  'Desktop' = @{folder=[Environment+SpecialFolder]::DesktopDirectory;path=$expectedDesktop}
+}
+if ($Bootstrap) {
+  # Initialize only the brand-new exact SID user hive, not a possibly foreign
+  # inherited environment or any machine-wide Shell Folders registration.
+  $hive = [Microsoft.Win32.Registry]::Users.OpenSubKey($ExpectedWorkerSid,$true)
+  if (!$hive) { throw 'Synthetic SID user hive was not loaded by Secondary Logon' }
+  try {
+    $shellPath = 'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+    $key = $hive.CreateSubKey($shellPath)
+    if (!$key) { throw 'Cannot initialize synthetic user Shell Folders' }
+    try {
+      foreach ($item in $folders.GetEnumerator()) {
+        $path = $item.Value.path
+        $actual = [Environment]::GetFolderPath($item.Value.folder,[Environment+SpecialFolderOption]::DoNotVerify)
+        if (!(Same-Path $actual $path)) {
+          # Absolute values only in this throwaway user's own hive avoid
+          # inherited administrator %USERPROFILE% expansion in Secondary Logon.
+          $key.SetValue($item.Key,$path,[Microsoft.Win32.RegistryValueKind]::ExpandString)
+        }
+        New-Item -ItemType Directory -Force -Path $path | Out-Null
+        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Synthetic KnownFolder unexpectedly reparse point' }
+      }
+      $key.Flush()
+    } finally { $key.Dispose() }
+  } finally { $hive.Dispose() }
+  Log 'SETUP_PROFILE_BOOTSTRAP_PASS'
+  return
+}
+# Fresh process: production helper uses the same native KnownFolders. No
+# environment patch or application override is permitted as a workaround.
+foreach ($item in $folders.GetEnumerator()) {
+  $actual = [Environment]::GetFolderPath($item.Value.folder,[Environment+SpecialFolderOption]::Create)
+  if (!(Same-Path $actual $item.Value.path)) { throw ("Native KnownFolder did not resolve exactly: " + $item.Key) }
+}
+$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+$roamingAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+if ($Preflight) { Log 'SETUP_PROFILE_PREFLIGHT_PASS'; return }
 $state = Join-Path $localAppData 'MANGOnotes\update\ready'
 $profile = Join-Path $roamingAppData 'Folio'
 Log 'Unelevated account, SID and AppData paths initialized.'
@@ -193,7 +284,22 @@ function Helper([string]$stage,[string]$nonce,[bool]$success,[switch]$Recover) {
   $args = @(('"' + $dll + '"'),$(if ($Recover) {'--recover-update-plan'} else {'--apply-update-plan'}),('"' + $stage + '"'))
   if (!$Recover) { $args += $nonce }
   $p = Start-Process (Join-Path $stage 'helper\runtime\dotnet.exe') -ArgumentList $args -PassThru -Wait -WindowStyle Hidden
-  if (($p.ExitCode -eq 0) -ne $success) { throw "Unexpected native Setup helper outcome $($p.ExitCode)" }
+  if (($p.ExitCode -eq 0) -ne $success) {
+    Log ("Unexpected helper exit {0}; expected success={1}; recover={2}" -f $p.ExitCode,$success,$Recover)
+    try {
+      $plan = Get-Content -LiteralPath (Join-Path $stage 'setup-update-plan.json') -Raw | ConvertFrom-Json
+      $root = $plan.Root
+      $pointer = Join-Path $root 'active-version.txt'
+      $marker = Join-Path $root 'MANGOnotes-update.pending'
+      Log ("Pointer={0}; pending marker={1}" -f $(if (Test-Path -LiteralPath $pointer -PathType Leaf) { [IO.File]::ReadAllText($pointer) } else { '<missing>' }), (Test-Path -LiteralPath $marker))
+      if (Test-Path -LiteralPath $regKey) { Log ("Registration version=" + (Get-ItemProperty -LiteralPath $regKey -Name DisplayVersion).DisplayVersion) }
+      foreach ($file in (Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Name -match '^(status-[0-9a-f]+\.txt|installer-flight-[0-9a-f]+\.(intent|started|finished)\.json|pointer-flight-[0-9a-f]+\.json|(?:setup|repair)-[0-9a-f]+\.log)$' })) {
+        Log ("Diagnostic " + $file.Name)
+        Get-Content -LiteralPath $file.FullName -Tail 30 | ForEach-Object { Log $_ }
+      }
+    } catch { Log ("Diagnostic read failed: " + $_.Exception.Message) }
+    throw "Unexpected native Setup helper outcome $($p.ExitCode)"
+  }
 }
 function Uninstall([string]$root,[bool]$success=$true) {
   $unins = @(Get-ChildItem -LiteralPath $root -File | Where-Object {$_.Name -match '^unins[0-9]{3}\.exe$'})
@@ -279,4 +385,6 @@ public static class MangoQADb {
 } catch {
   Log ("FAIL: " + $_.Exception.Message)
   throw
+}
+
 }

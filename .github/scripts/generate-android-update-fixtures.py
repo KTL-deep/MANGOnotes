@@ -38,12 +38,31 @@ def reported_debug_key(report):
     return store
 
 
+def parse_signer_digest(output):
+    # --verbose explicitly reports the APK signer count. Accept documented
+    # certificate lines only, never public-key digests or source-stamp signers.
+    counts, digests = [], []
+    for line in output.splitlines():
+        count = re.fullmatch(r'\s*Number\s+of\s+signers\s*:\s*(\d+)\s*', line, re.I)
+        digest = re.fullmatch(r'\s*Signer\s+#([1-9]\d*)\s+certificate\s+SHA-256\s+digest\s*:\s*([0-9a-f]{64}|(?:[0-9a-f]{2}:){31}[0-9a-f]{2})\s*', line, re.I)
+        if count: counts.append(int(count.group(1)))
+        if digest: digests.append((int(digest.group(1)), digest.group(2).replace(':','').lower()))
+    if counts != [1] or len(digests) != 1 or digests[0][0] != 1:
+        raise ValueError('Expected exactly one verified APK signer and its certificate SHA-256 digest.')
+    return digests[0][1]
+
+
 def signer_digest(tool, apk):
-    result = subprocess.run([str(executable(tool,'apksigner')), 'verify', '--print-certs', str(apk)],
+    result = subprocess.run([str(executable(tool,'apksigner')), 'verify', '--verbose', '--print-certs', str(apk)],
                             check=True, capture_output=True, text=True)
-    digests = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$', result.stdout, re.M)
-    if len(digests) != 1: raise SystemExit('Expected exactly one verified APK certificate.')
-    return digests[0].lower()
+    try:
+        return parse_signer_digest(result.stdout)
+    except ValueError as exc:
+        # Public certificate/count diagnostics only, no keys, paths or full logs.
+        for line in result.stdout.splitlines():
+            if re.match(r'^\s*(?:Number\s+of\s+signers\s*:|(?:APK\s+)?Signer\s+#\d+\s+certificate\s+SHA-256\s+digest\s*:|Source\s+Stamp\s+Signer\s+certificate\s+SHA-256\s+digest\s*:)', line, re.I):
+                print(line.strip())
+        raise SystemExit(str(exc)) from exc
 
 
 def main():
@@ -55,7 +74,10 @@ def main():
     p.add_argument('--version-code', default=1000000, type=int)
     args = p.parse_args()
     sdk = args.sdk.resolve()
-    tool = max((x for x in (sdk/'build-tools').iterdir() if re.fullmatch(r'\d+\.\d+\.\d+', x.name) and executable(x,'aapt2').is_file()), key=lambda x: tuple(map(int,x.name.split('.'))))
+    # Keep certificate reporting semantics reproducible across CI SDK images.
+    tool = sdk/'build-tools'/'35.0.0'
+    if not all(executable(tool,name).is_file() for name in ('aapt','aapt2','apksigner')):
+        raise SystemExit('Android build-tools 35.0.0 is required for synthetic QA fixtures.')
     platform = max((x for x in (sdk/'platforms').iterdir() if x.name.removeprefix('android-').isdigit()), key=lambda x: int(x.name[8:]))
     if os.environ.get('MANGO_LOCAL_DEBUG_SIGNING') != 'true' or os.environ.get('MANGO_REQUIRE_RELEASE_SIGNING') == 'true':
         raise SystemExit('This fixture generator requires local-only debug signing.')

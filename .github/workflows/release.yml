@@ -387,6 +387,11 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+      - name: Preflight actual disposable standard-user profile
+        shell: pwsh
+        run: |
+          & .\.github\scripts\test-windows-versioned-setup-auto.ps1 -Preflight
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'

@@ -12,8 +12,13 @@ cp build/app/outputs/flutter-apk/app-speech-debug.apk build/app/outputs/flutter-
 # differ from Java/AGP's Android user home. Never guess or replace this signer.
 mkdir -p build/app/generated
 (cd android && chmod +x gradlew && ./gradlew :app:signingReport --console=plain) > build/app/generated/androidUpdateSigningReport.txt
+sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+if [[ ! -x "$sdk/build-tools/35.0.0/apksigner" || ! -x "$sdk/build-tools/35.0.0/aapt" || ! -x "$sdk/build-tools/35.0.0/aapt2" ]]; then
+  "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" 'build-tools;35.0.0'
+fi
+python3 .github/scripts/test-android-update-signer-parser.py
 python3 .github/scripts/generate-android-update-fixtures.py \
-  --sdk "${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}" --output build/app/generated/androidUpdateFixtures \
+  --sdk "$sdk" --output build/app/generated/androidUpdateFixtures \
   --signing-report build/app/generated/androidUpdateSigningReport.txt \
   --app-apk build/app/outputs/flutter-apk/app-debug.apk
 speech_defines="$(printf 'MANGO_ANDROID_SPEECH_FLAVOR=true' | base64 -w0),$(printf 'MANGO_TINYASR_ENABLED=true' | base64 -w0)"
