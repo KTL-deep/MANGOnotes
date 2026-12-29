@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows10.0.17763.0</TargetFramework><EnableWindowsTargeting>true</EnableWindowsTargeting><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup><Compile Include="../../windows/UpdateTrust.cs" Link="UpdateTrust.cs"/><Compile Include="../../windows/PortableUpdate.cs" Link="PortableUpdate.cs"/><Compile Include="../../windows/UpdateConsent.cs" Link="UpdateConsent.cs"/><Compile Include="../../windows/UpdateCoordinator.cs" Link="UpdateCoordinator.cs"/><Compile Include="../../windows/SetupLayout.cs" Link="SetupLayout.cs"/><Compile Include="../../windows/SetupUpdate.cs" Link="SetupUpdate.cs"/><Compile Include="../../windows/SetupRegistration.cs" Link="SetupRegistration.cs"/></ItemGroup>
+</Project>

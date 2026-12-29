@@ -14,6 +14,7 @@ internal sealed class VoiceAudio : IDisposable
     const int MaxDuration = 20 * 60 * 1000;
     static VoiceAudio? captureOwner;
     static readonly object OwnerLock = new();
+    internal static bool AnyUnfinishedCapture { get { lock (OwnerLock) return captureOwner != null; } }
     readonly SemaphoreSlim gate = new(1, 1);
     readonly Stopwatch clock = new();
     readonly System.Windows.Forms.Timer limitTimer = new() { Interval = 500 };

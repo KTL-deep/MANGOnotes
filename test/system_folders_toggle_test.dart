@@ -78,6 +78,65 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  for (final phone in [false, true]) {
+    testWidgets(
+      'System folder divider has no popup ${phone ? "touch" : "hover"}',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = phone
+            ? TargetPlatform.android
+            : TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(phone ? 390 : 1280, 900);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final lib = _Library();
+        addTearDown(lib.dispose);
+        await tester.pumpWidget(app.Folio(lib: lib));
+        await tester.pumpAndSettle();
+        final toggle = _k('system-folders-toggle');
+        await tester.ensureVisible(toggle);
+        await tester.pumpAndSettle();
+        expect(
+          find.ancestor(of: toggle, matching: find.byType(Tooltip)),
+          findsNothing,
+        );
+        final label = find.ancestor(
+          of: toggle,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Semantics &&
+                w.properties.label == 'System folders' &&
+                w.properties.button == true,
+          ),
+        );
+        expect(label, findsOneWidget);
+        if (phone) {
+          final touch = await tester.startGesture(tester.getCenter(toggle));
+          await tester.pump(const Duration(seconds: 2));
+          expect(find.text('Hide system folders'), findsNothing);
+          expect(find.text('Show system folders'), findsNothing);
+          await touch.cancel();
+        } else {
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: tester.getCenter(toggle));
+          await tester.pump(const Duration(seconds: 2));
+          expect(find.text('Hide system folders'), findsNothing);
+          expect(find.text('Show system folders'), findsNothing);
+          await mouse.removePointer();
+        }
+        await tester.pumpAndSettle();
+        await _tap(tester, toggle);
+        expect(lib.showSystemFolders, isFalse);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
   for (final (width, scale, phone) in [
     (320.0, 2.0, true),
     (390.0, 1.0, true),

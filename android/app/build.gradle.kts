@@ -1,3 +1,7 @@
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.spec.X509EncodedKeySpec
+import java.security.interfaces.RSAPublicKey
 import java.util.Properties
 import java.io.FileInputStream
 import java.util.Base64
@@ -10,6 +14,31 @@ plugins {
 // Explicitly separate local/debug QA from signing the public APK.
 val debugSigningOnly = System.getenv("MANGO_LOCAL_DEBUG_SIGNING") == "true"
 val requireReleaseSigning = System.getenv("MANGO_REQUIRE_RELEASE_SIGNING") == "true"
+// Public update-manifest trust anchor (never a private key). Production is
+// pinned to the reviewed repository PEM, not caller-provided metadata.
+val updateAnchor = rootProject.file("../assets/update/publisher-public.pem")
+val configuredUpdateSpki = System.getenv("MANGO_UPDATE_PUBLIC_KEY_SPKI")?.trim().orEmpty()
+val configuredUpdateKeyId = System.getenv("MANGO_UPDATE_KEY_ID")?.trim().orEmpty()
+val updatePublicSpki = if (updateAnchor.exists()) {
+    val pem = updateAnchor.readText().trim()
+    require(pem.startsWith("-----BEGIN PUBLIC KEY-----") && pem.endsWith("-----END PUBLIC KEY-----"))
+    pem.removePrefix("-----BEGIN PUBLIC KEY-----").removeSuffix("-----END PUBLIC KEY-----")
+        .replace(Regex("\\s+"), "")
+} else if (debugSigningOnly) configuredUpdateSpki else ""
+val updateKeyId = if (updatePublicSpki.isNotEmpty()) {
+    val der = Base64.getDecoder().decode(updatePublicSpki)
+    val key = KeyFactory.getInstance("RSA").generatePublic(
+        X509EncodedKeySpec(der)) as RSAPublicKey
+    require(key.modulus.bitLength() == 3072) { "Update verification key must be RSA3072." }
+    require(Base64.getEncoder().encodeToString(der) == updatePublicSpki)
+    "rsa3072-" + MessageDigest.getInstance("SHA-256").digest(der)
+        .joinToString("") { "%02x".format(it) }.take(16)
+} else ""
+if (configuredUpdateSpki.isNotEmpty() || configuredUpdateKeyId.isNotEmpty()) {
+    require(configuredUpdateSpki == updatePublicSpki && configuredUpdateKeyId == updateKeyId) {
+        "Configured public update key does not match the reviewed anchor."
+    }
+}
 if (debugSigningOnly && requireReleaseSigning) {
     throw GradleException("Release signing and local-only debug signing cannot be combined.")
 }
@@ -62,8 +91,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 54
-        versionName = "1.12.6"
+        versionCode = 55
+        versionName = "1.12.7"
+        resValue("string", "mango_update_key_id", updateKeyId)
+        resValue("string", "mango_update_public_spki", updatePublicSpki)
         ndk { abiFilters.addAll(androidAbis) }
     }
     flavorDimensions += "edition"
@@ -78,6 +109,7 @@ android {
     sourceSets.getByName("speech").assets.srcDir(layout.buildDirectory.dir("generated/mangoVoiceNotices"))
     sourceSets.getByName("speech").jniLibs.srcDir(layout.buildDirectory.dir("generated/mangoAsrJni"))
     sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../test/fixtures"))
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/androidUpdateFixtures"))
     packaging.jniLibs.useLegacyPackaging = true
     signingConfigs {
         if (hasReleaseSigning) {
@@ -102,6 +134,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

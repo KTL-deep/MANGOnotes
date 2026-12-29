@@ -32,6 +32,7 @@ public class MainActivity extends FlutterActivity {
   final GoogleDriveAuthBridge googleDriveAuth = new GoogleDriveAuthBridge(this);
   final VoiceAudio voiceAudio = new VoiceAudio(this);
   final SpeechAudio speechAudio = new SpeechAudio(this);
+  final AndroidUpdateInstaller updates = new AndroidUpdateInstaller(this);
   BasicMessageChannel.Reply<String> pending;
   byte[] exportBytes;
   final java.util.ArrayDeque<JSONObject> pendingHostEvents = new java.util.ArrayDeque<>();
@@ -41,6 +42,10 @@ public class MainActivity extends FlutterActivity {
   private boolean screenProtected = true;
   private boolean foreground = false;
   private int privateAuthentications = 0;
+
+  boolean isUpdateForeground() {
+    return foreground && hasWindowFocus() && !isFinishing() && !isDestroyed() && privateAuthentications == 0;
+  }
 
   private void applyCapturePolicy() {
     // On older Android versions FLAG_SECURE also protects task snapshots.
@@ -93,6 +98,7 @@ public class MainActivity extends FlutterActivity {
     googleDriveAuth.destroy();
     voiceAudio.close();
     speechAudio.close();
+    updates.close();
     widgetReady=false;
     if (widgetHost.get()==this) widgetHost.clear();
     handler.removeCallbacks(refreshWidgets);
@@ -157,6 +163,7 @@ public class MainActivity extends FlutterActivity {
         event.put("event", "androidQuickNote");
       }
       if (event != null) {
+        if (dispatchImmediately) updates.cancelForUserPayload();
         if (dispatchImmediately && nativeChannel != null && widgetReady) {
           final String payload = event.toString();
           handler.post(() -> nativeChannel.send(payload));
@@ -183,6 +190,9 @@ public class MainActivity extends FlutterActivity {
       try {
         JSONObject j = new JSONObject(message), a = j.getJSONObject("args");
         switch (j.getString("method")) {
+          case "androidUpdateCapability": case "androidUpdateInstallerPending": case "androidUpdatePayloadGeneration": case "updateCacheDirectory": case "verifyUpdateManifest": case "canInstallAndroidUpdate":
+          case "openAndroidInstallSettings": case "installAndroidUpdate":
+            updates.handle(j.getString("method"), a, reply); break;
           case "setScreenProtected":
             screenProtected = a.getBoolean("protected");
             applyCapturePolicy();
@@ -336,6 +346,7 @@ public class MainActivity extends FlutterActivity {
   public void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
     if (googleDriveAuth.onActivityResult(request, result, data)) return;
+    if (updates.onActivityResult(request)) return;
     if (request != 10 && request != 11) return;
     BasicMessageChannel.Reply<String> reply = pending;
     pending = null;

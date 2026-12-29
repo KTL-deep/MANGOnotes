@@ -3,7 +3,11 @@ param(
   [Parameter(Mandatory=$true)][string]$CandidateSetup,
   [Parameter(Mandatory=$true)][string]$PortableZip,
   [switch]$ArchiveGoogleDrive,
-  [string]$PreviousPortableZip
+  [string]$PreviousPortableZip,
+  [switch]$VersionedSetup,
+  [string]$CandidateSetupInventory,
+  [string]$PreviousVersion = '1.12.6',
+  [string]$CandidateVersion = '1.12.7'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
@@ -16,34 +20,118 @@ $portableRoot = Join-Path $root 'portable-zip'
 $fixture = Join-Path $PSScriptRoot 'upgrade_fixture.py'
 $archiveFixture = Join-Path $PSScriptRoot 'windows_archive_upgrade_fixture.py'
 New-Item -ItemType Directory -Force $root, $profile | Out-Null
+if ($VersionedSetup) {
+  if (!$ArchiveGoogleDrive) { throw 'Versioned Setup migration requires the six-scenario archive fixture suite' }
+  if (!$CandidateSetupInventory -or !(Test-Path -LiteralPath $CandidateSetupInventory -PathType Leaf)) {
+    throw 'Versioned Setup smoke requires the external generated Setup inventory'
+  }
+  if ($CandidateVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {
+    throw 'Invalid expected Setup version'
+  }
+}
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6C1B5D-4A2E-4E8B-9D31-6F0E4F9C2B10}_is1'
+$startShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'MANGOnotes.lnk'
+$legacySentinel = Join-Path $install 'unknown-existing-file-for-qa.txt'
+$legacyAotHash = $null
+$legacyDllHash = $null
+$legacySentinelHash = $null
+$activePayload = $null
+# Only on this disposable runner, exercise the actual installed default
+# profile too, not just explicit --data-dir overrides. Never reuse a profile.
+$installedDefaultProfile = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Folio'
+if ($VersionedSetup -and (Test-Path -LiteralPath $installedDefaultProfile)) {
+  throw 'Default installed profile must not already exist on the disposable runner'
+}
+
+function Require-InstallRegistration([string]$ExpectedVersion) {
+  if (!(Test-Path -LiteralPath $uninstallKey)) { throw 'Expected same current-user Setup AppId registration' }
+  $registration = Get-ItemProperty -LiteralPath $uninstallKey
+  if ($registration.DisplayVersion -cne $ExpectedVersion -or
+      ![string]::Equals([IO.Path]::GetFullPath($registration.InstallLocation.TrimEnd('\')),
+                        [IO.Path]::GetFullPath($install),[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Setup DisplayVersion or install directory did not match the same per-user AppId'
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  try {
+    $link = $shell.CreateShortcut((Resolve-Path -LiteralPath $startShortcut).Path)
+    try {
+      if (![string]::Equals([IO.Path]::GetFullPath($link.TargetPath),
+                            [IO.Path]::GetFullPath((Join-Path $install 'MANGOnotes.exe')),
+                            [StringComparison]::OrdinalIgnoreCase)) { throw 'Start shortcut did not point to stable root' }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+  } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+}
+
+function Save-LegacySetupEvidence {
+  if (!$VersionedSetup) { return }
+  Require-InstallRegistration $PreviousVersion
+  if (Test-Path -LiteralPath (Join-Path $install 'active-version.txt')) { throw 'Previous Setup must be the legacy flat layout' }
+  $script:legacyAotHash = (Get-FileHash -LiteralPath (Join-Path $install 'data\app.so') -Algorithm SHA256).Hash
+  $script:legacyDllHash = (Get-FileHash -LiteralPath (Join-Path $install 'MANGOnotes.dll') -Algorithm SHA256).Hash
+  [IO.File]::WriteAllText($legacySentinel,'Synthetic unknown file intentionally preserved')
+  $script:legacySentinelHash = (Get-FileHash -LiteralPath $legacySentinel -Algorithm SHA256).Hash
+}
+
+function Verify-VersionedSetup {
+  if (!$VersionedSetup) { return $install }
+  Require-InstallRegistration $CandidateVersion
+  if (!(Test-Path -LiteralPath (Join-Path $install '.mango-update-root.lock') -PathType Leaf)) { throw 'Versioned Setup missing root update lease' }
+  $tag = 'v' + $CandidateVersion
+  $pointer = Join-Path $install 'active-version.txt'
+  if (![string]::Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($pointer)),[Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($tag)),[StringComparison]::Ordinal)) {
+    throw 'Setup selector pointer is not the exact candidate tag (no newline)'
+  }
+  $payload = Join-Path $install "versions\$tag"
+  foreach ($required in @('MANGOnotes.exe','MANGOnotes.dll','runtime\dotnet.exe','data\app.so','MANGOnotes-setup-package-manifest-v1.json')) {
+    if (!(Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing active payload file: $required" }
+  }
+  if (Test-Path -LiteralPath (Join-Path $payload 'portable.mode')) { throw 'Setup payload must not be Portable' }
+  if (Test-Path -LiteralPath (Join-Path $payload 'portable-data')) { throw 'Setup payload contains profile data' }
+  if (!$legacySentinelHash -or $legacySentinelHash -ne (Get-FileHash -LiteralPath $legacySentinel -Algorithm SHA256).Hash -or
+      $legacyAotHash -ne (Get-FileHash -LiteralPath (Join-Path $install 'data\app.so') -Algorithm SHA256).Hash -or
+      $legacyDllHash -ne (Get-FileHash -LiteralPath (Join-Path $install 'MANGOnotes.dll') -Algorithm SHA256).Hash) {
+    throw 'Manual migration modified an unowned/legacy flat payload file'
+  }
+  $embedded = Join-Path $payload 'MANGOnotes-setup-package-manifest-v1.json'
+  if ((Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash -ne
+      (Get-FileHash -LiteralPath $CandidateSetupInventory -Algorithm SHA256).Hash) {
+    throw 'Installed embedded Setup inventory differs from the external candidate inventory'
+  }
+  & python (Join-Path $PSScriptRoot 'verify-setup-upgrade-inventory.py') $payload $CandidateSetupInventory $tag | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw 'Versioned Setup payload hash/inventory verification failed' }
+  Write-Host "Versioned Setup registration, stable shortcut, exact pointer $tag and legacy preservation verified."
+  return $payload
+}
 
 # Only the disposable CI runner installs Setup. Verify its upgraded Start
 # shortcut and the actual packaged native taskbar properties after install.
-function Test-CandidateTaskbar([string]$AppHome, [switch]$Installed) {
+function Test-CandidateTaskbar([string]$AppHome, [switch]$Installed, [string]$PayloadHome = '') {
   $probe = Join-Path $PSScriptRoot 'test-windows-taskbar-icon.ps1'
   $sourceIcon = Join-Path $PSScriptRoot '..\..\windows\app.ico'
   $probeArgs = @{AppHome=$AppHome; SourceIcon=$sourceIcon}
   if ($Installed) {
-    $probeArgs.ShortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MANGOnotes.lnk'
+    $probeArgs.ShortcutPath = $startShortcut
   }
+  if ($PayloadHome) { $probeArgs.PayloadHome = $PayloadHome }
   & $probe @probeArgs
 }
 
 function Install-Mango([string]$Setup) {
   $setupFile = (Resolve-Path -LiteralPath $Setup).Path
-  $task = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList @(
+  $task = Start-Process -FilePath $setupFile -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
     '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
     ('/DIR="' + $install + '"')
   )
   if ($task.ExitCode -ne 0) { throw "Setup exited with $($task.ExitCode)" }
 }
 
-function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePortableDefault, [string]$ExpectedScenario = "") {
+function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePortableDefault, [string]$ExpectedScenario = "", [string]$ExpectedPayload = '') {
   $start = @{
     FilePath = $Exe; WorkingDirectory = (Split-Path -Parent $Exe); PassThru = $true; WindowStyle = "Hidden"
+    ArgumentList = @('--qa') # synthetic CI, no network release checks or updater
   }
   if (!$UsePortableDefault) {
-    $start.ArgumentList = @('--data-dir', ('"' + $DataDirectory + '"'))
+    $start.ArgumentList += @('--data-dir', ('"' + $DataDirectory + '"'))
   }
   $app = Start-Process @start
   try {
@@ -58,6 +146,13 @@ function Invoke-MangoSmoke([string]$Exe, [string]$DataDirectory, [bool]$UsePorta
         if ($LASTEXITCODE -eq 0) {
           Start-Sleep -Seconds 2
           if ($app.HasExited) { throw "Packaged MANGOnotes stopped during startup ($($app.ExitCode))" }
+          if ($ExpectedPayload) {
+            $expectedRuntime = Join-Path $ExpectedPayload 'runtime\dotnet.exe'
+            $expectedDll = Join-Path $ExpectedPayload 'MANGOnotes.dll'
+            $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)" |
+              Where-Object { $_.ExecutablePath -eq $expectedRuntime -and $_.CommandLine.Contains($expectedDll) } | Select-Object -First 1
+            if (!$child) { throw 'Stable root selector did not launch the verified candidate versioned runtime/AOT host' }
+          }
           return
         }
       }
@@ -98,7 +193,12 @@ if ($ArchiveGoogleDrive) {
   # The previous real Setup initializes six independent profiles; do not
   # launch the previous app after seeding active Google credentials.
   Install-Mango $PreviousSetup
+  Save-LegacySetupEvidence
   $exe = Join-Path $install 'MANGOnotes.exe'
+  if ($VersionedSetup) {
+    Invoke-MangoSmoke $exe $installedDefaultProfile $true
+    Invoke-ArchiveFixture 'seed' (Join-Path $installedDefaultProfile 'folio.sqlite') 'webdav-only'
+  }
   foreach ($scenario in $cases) {
     $caseProfile = Join-Path $root "setup-$scenario"
     New-Item -ItemType Directory -Force $caseProfile | Out-Null
@@ -106,17 +206,27 @@ if ($ArchiveGoogleDrive) {
     Invoke-ArchiveFixture 'seed' (Join-Path $caseProfile 'folio.sqlite') $scenario
   }
   Install-Mango $CandidateSetup
-  Test-CandidateTaskbar $install -Installed
-  & python $archiveFixture binary $install
+  $activePayload = Verify-VersionedSetup
+  Test-CandidateTaskbar $install -Installed -PayloadHome $(if ($VersionedSetup) { $activePayload } else { '' })
+  & python $archiveFixture binary $activePayload
   if ($LASTEXITCODE -ne 0) { throw 'Candidate Setup binary archive verification failed' }
   foreach ($scenario in $cases) {
     $caseProfile = Join-Path $root "setup-$scenario"
     $caseDb = Join-Path $caseProfile 'folio.sqlite'
-    Invoke-MangoSmoke $exe $caseProfile $false $scenario
+    Invoke-MangoSmoke $exe $caseProfile $false $scenario $(if ($VersionedSetup) { $activePayload } else { '' })
     Invoke-ArchiveFixture 'check' $caseDb $scenario
     # A second launch cannot resume an archived Google provider silently.
-    Invoke-MangoSmoke $exe $caseProfile $false $scenario
+    Invoke-MangoSmoke $exe $caseProfile $false $scenario $(if ($VersionedSetup) { $activePayload } else { '' })
     Invoke-ArchiveFixture 'check' $caseDb $scenario
+  }
+
+  if ($VersionedSetup) {
+    $defaultDb = Join-Path $installedDefaultProfile 'folio.sqlite'
+    Invoke-MangoSmoke $exe $installedDefaultProfile $true 'webdav-only' $activePayload
+    Invoke-ArchiveFixture 'check' $defaultDb 'webdav-only'
+    Invoke-MangoSmoke $exe $installedDefaultProfile $true 'webdav-only' $activePayload
+    Invoke-ArchiveFixture 'check' $defaultDb 'webdav-only'
+    Write-Output 'Actual default installed profile remained %APPDATA%\Folio; synthetic credentials, notes, attachments, tags and WebDAV baseline preserved.'
   }
 
   # Update the actual previous portable package in the SAME directory,
@@ -155,7 +265,21 @@ if ($ArchiveGoogleDrive) {
   Invoke-MangoSmoke $oldExe $oldData $true 'google-with-webdav'
   Invoke-ArchiveFixture 'check' $oldDb 'google-with-webdav'
   Invoke-MangoSmoke $portableExe $portableData $true
-  Write-Output 'Windows v1.12.5 Setup (six profiles), real in-place Portable update/reopen, fresh Portable startup and archive binary checks passed.'
+  if ($VersionedSetup) {
+    if (Test-Path -LiteralPath (Join-Path $install 'MANGOnotes-update.pending')) { throw 'Unexpected pending update before disposable uninstall' }
+    $uninstallers = @(Get-ChildItem -LiteralPath $install -File | Where-Object { $_.Name -match '^unins[0-9]{3}\.exe$' })
+    if ($uninstallers.Count -ne 1) { throw 'Expected one known Inno uninstaller for same AppId' }
+    $uninstaller = $uninstallers[0].FullName
+    $task = Start-Process -FilePath $uninstaller -WindowStyle Hidden -Wait -PassThru -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCLOSEAPPLICATIONS')
+    if ($task.ExitCode -ne 0) { throw "Disposable uninstall exited with $($task.ExitCode)" }
+    foreach ($path in @($uninstallKey,$startShortcut,(Join-Path $install 'active-version.txt'),(Join-Path $install '.mango-update-root.lock'))) {
+      if (Test-Path -LiteralPath $path) { throw "Uninstall retained app-owned registration or metadata: $path" }
+    }
+    if ((Get-FileHash -LiteralPath $legacySentinel -Algorithm SHA256).Hash -ne $legacySentinelHash) { throw 'Uninstall changed unknown legacy root file' }
+    Invoke-ArchiveFixture 'check' $defaultDb 'webdav-only'
+    Write-Output 'Disposable versioned Setup uninstall removed only known registration/metadata; unknown root file and default installed profile remained.'
+  }
+  Write-Output "Windows Setup $PreviousVersion (six profiles), real in-place Portable update/reopen, fresh Portable startup and archive binary checks passed."
   return
 }
 

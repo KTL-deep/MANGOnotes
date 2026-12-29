@@ -3042,6 +3042,21 @@ class Library extends ChangeNotifier {
       note.id.startsWith('conflict-') &&
       !note.purged && !note.locked && note.deleted == null).length;
 
+  // In-memory gate for the final update handoff; no preferences are changed.
+  bool _updateHandoff = false;
+  bool get updateHandoffActive => _updateHandoff;
+  bool beginUpdateHandoff() {
+    if (_updateHandoff || syncing || changingSyncProvider || syncPending ||
+        hasUnsyncedSyncChanges || saveFailed) return false;
+    _updateHandoff = true;
+    return true;
+  }
+  void endUpdateHandoff() {
+    if (!_updateHandoff) return;
+    _updateHandoff = false;
+    _resumePendingWebDavSync();
+  }
+
   bool syncing = false;
   bool _connectingWebDav = false;
   bool _webDavAuthPaused = false;
@@ -3138,7 +3153,7 @@ class Library extends ChangeNotifier {
 
   Future<void> sync(String endpoint, String user, String password) async {
     if(mangoDriveQaMode)throw StateError('WebDAV is disabled in the isolated test build.');
-    if (syncing) return;
+    if (_updateHandoff || syncing) return;
     if ((syncProviderChoicePending && !_connectingWebDav) ||
         (syncProvider!='webdav' && !_connectingWebDav) ||
         _connectingGoogleDrive || _switchingSyncProvider) {
@@ -3264,7 +3279,7 @@ class Library extends ChangeNotifier {
   }
 
   void _resumePendingWebDavSync() {
-    if (_pendingEditSync && activeSyncOnEdit && hasActiveSyncConfig &&
+    if (!_updateHandoff && _pendingEditSync && activeSyncOnEdit && hasActiveSyncConfig &&
         !changingSyncProvider) {
       _pendingEditSync = false;
       _editSyncTimer?.cancel();
@@ -3278,7 +3293,7 @@ class Library extends ChangeNotifier {
 
   /// Runs a non-intrusive background WebDAV sync using saved credentials.
   Future<void> syncSilent() async {
-    if (!hasActiveSyncConfig ||
+    if (_updateHandoff || !hasActiveSyncConfig ||
         (syncProvider=='webdav' && (_webDavAuthPaused || _webDavCoolingDown)) ||
         (syncProvider=='googleDrive' && (_driveAuthPaused ||
             (_driveRetryAt?.isAfter(DateTime.now())??false)))) return;
@@ -3298,6 +3313,7 @@ class Library extends ChangeNotifier {
     if (_applyingRemoteMerge || !hasActiveSyncConfig) return;
     _localWebDavRevision++;
     if (!activeSyncOnEdit) return;
+    if (_updateHandoff) { _pendingEditSync = true; return; }
     final wasPending = _editSyncTimer?.isActive ?? false;
     _editSyncTimer?.cancel();
     _editSyncTimer = Timer(const Duration(milliseconds: 2500), syncSilent);
@@ -3307,7 +3323,7 @@ class Library extends ChangeNotifier {
   void autoSync(String endpoint, String user, String password) {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 2), (_) async {
-      if (syncProviderChoicePending || syncProvider!='webdav' || changingSyncProvider ||
+      if (_updateHandoff || syncProviderChoicePending || syncProvider!='webdav' || changingSyncProvider ||
           _webDavAuthPaused || _webDavCoolingDown) return;
       try {
         await sync(endpoint, user, password);
