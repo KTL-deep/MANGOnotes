@@ -212,12 +212,29 @@ $env:TEMP = $actualTemp
 $env:TMP = $actualTemp
 $env:APPDATA = $roamingAppData
 $env:LOCALAPPDATA = $localAppData
-if ($Preflight) { Log 'SETUP_PROFILE_PREFLIGHT_PASS'; return }
+# Windows PowerShell may inherit a module path without Get-FileHash through
+# Secondary Logon. Use the same SHA-256 over exact file bytes directly in .NET.
+function Sha([string]$file) {
+  $algorithm = [Security.Cryptography.SHA256]::Create()
+  $stream = [IO.File]::OpenRead($file)
+  try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+  finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+if ($Preflight) {
+  $testPath = Join-Path $env:TEMP ('sha-test-' + [Guid]::NewGuid().ToString('N'))
+  [IO.File]::WriteAllBytes($testPath,[Text.Encoding]::ASCII.GetBytes('abc'))
+  if ((Sha $testPath) -cne 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') { throw 'Worker SHA-256 fixed-vector verification failed' }
+  foreach ($command in @('Add-Type','Get-Content','ConvertFrom-Json','ConvertTo-Json','Get-ItemProperty','Get-ChildItem','Start-Process','Copy-Item','New-Item','Test-Path','Split-Path','Select-String','New-Object')) {
+    if (!(Get-Command $command -ErrorAction SilentlyContinue)) { throw ('Worker required PowerShell command unavailable: ' + $command) }
+  }
+  Log 'Native worker SHA-256 fixed vector and required PowerShell commands verified.'
+  Log 'SETUP_PROFILE_PREFLIGHT_PASS'
+  return
+}
 $state = Join-Path $localAppData 'MANGOnotes\update\ready'
 $profile = Join-Path $roamingAppData 'Folio'
 Log 'Unelevated account, SID and AppData paths initialized.'
 if (Test-Path -LiteralPath $profile) { throw 'Synthetic user profile already contains a library' }
-function Sha([string]$file) { return (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Exact([string]$file,[string]$value) {
   if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))) { throw "Exact file identity mismatch: $(Split-Path -Leaf $file)" }
 }
