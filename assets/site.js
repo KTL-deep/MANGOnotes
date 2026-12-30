@@ -63,7 +63,7 @@
     for (const [node, attribute, en, ru] of attrs) node.setAttribute(attribute, translate(en, ru));
     document.title = translate('MANGOnotes — Make room for your ideas', 'MANGOnotes — Заметки в твоём ритме');
     all('[data-lang]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.lang === language)));
-    $('#copy-status').textContent = '';
+    if ($('#copy-status')) $('#copy-status').textContent = '';
     updateThemeButton();
     updatePreview();
     if (persist) write('language', next);
