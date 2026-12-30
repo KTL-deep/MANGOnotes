@@ -31,7 +31,7 @@ internal sealed class WindowManager : ApplicationContext
     public string DataDirectory => dataDirectory;
     public bool IsPortable => isPortable;
     public int OpenWindowCount => windows.Count;
-    public bool QuickNoteVisible => quickNoteWindow != null && !quickNoteWindow.IsDisposed && quickNoteWindow.Visible;
+    public bool QuickNoteVisible => quickNoteWindow?.QuickNotePresented == true;
     public bool QuickNoteTopMost => quickNoteAlwaysOnTop;
     public IReadOnlyCollection<string> OpenNoteIds => noteWindows.Keys;
 
@@ -159,17 +159,32 @@ internal sealed class WindowManager : ApplicationContext
         return false;
     }
 
-    public void ToggleQuickNoteWindow()
+    public async void ToggleQuickNoteWindow() => await ToggleQuickNoteWindowAsync();
+
+    public async Task<bool> ToggleQuickNoteWindowAsync()
     {
-        if (updateExitInProgress) return;
-        if (quickNoteWindow != null && !quickNoteWindow.IsDisposed && quickNoteWindow.Visible)
+        if (updateExitInProgress) return false;
+        var current = quickNoteWindow;
+        if (current != null && !current.IsDisposed)
         {
-            HideQuickNoteWindow();
+            if (current.QuickNoteHidePending) return false;
+            if (current.QuickNotePresented)
+                return await current.RequestQuickNoteHideAsync();
+            // Reuse the live editor and its selection, including minimized
+            // windows that may still have unsaved edits.
+            current.AnimateQuickNoteShow();
+            return true;
         }
-        else
-        {
-            OpenQuickNoteWindow();
-        }
+        OpenQuickNoteWindow();
+        return true;
+    }
+
+    public bool MinimizeQuickNoteForQa()
+    {
+        if (!isQa || quickNoteWindow == null || quickNoteWindow.IsDisposed ||
+            quickNoteWindow.QuickNoteHidePending) return false;
+        quickNoteWindow.WindowState = FormWindowState.Minimized;
+        return true;
     }
 
     public bool SetQuickNoteTopMost(bool topMost)

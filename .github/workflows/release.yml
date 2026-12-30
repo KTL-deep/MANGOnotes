@@ -302,6 +302,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $candidateVersion = ((Select-String '^version:' pubspec.yaml).Line -replace '^version:\s*', '').Split('+')[0]
+          if ($candidateVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') { throw 'Invalid candidate stable version' }
           $tag = 'v1.12.6' # Previous stable unified Mango, synthetic archived-provider data.
           $previous = Join-Path $env:RUNNER_TEMP 'mango-previous-setup.exe'
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern MANGOnotes-Windows-x64-Setup.exe --output $previous
@@ -312,7 +314,7 @@ jobs:
           & .\.github\scripts\test-windows-upgrade.ps1 -PreviousSetup $previous `
             -CandidateSetup dist\MANGOnotes-Windows-x64-Setup.exe `
             -PortableZip dist\MANGOnotes-Windows-x64-portable.zip -PreviousPortableZip $oldZip -ArchiveGoogleDrive `
-            -VersionedSetup -CandidateSetupInventory dist\MANGOnotes-Windows-x64-Setup-inventory.json
+            -VersionedSetup -CandidateSetupInventory dist\MANGOnotes-Windows-x64-Setup-inventory.json -CandidateVersion $candidateVersion
       - uses: actions/upload-artifact@v4
         with:
           name: MANGOnotes-Windows-Artifacts
@@ -381,6 +383,46 @@ jobs:
           disable-animations: true
           script: python3 .github/scripts/test-android-production-upgrade.py old/latest.apk old/standard-1.11.0.apk old/voice-1.11.0.apk candidate/MANGOnotes-Android-arm64-v8a.apk
 
+  windows-previous-signed-upgrade:
+    name: Upgrade actual previous signed Windows Setup and Portable
+    if: (github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')))) || (github.event_name == 'workflow_dispatch' && inputs.test_upgrades)
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: MANGOnotes-Windows-Artifacts
+          path: candidate
+      - name: Fetch and verify exact previously published Windows assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+          if ($LASTEXITCODE -ne 0 -or $tag -cnotmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') { throw 'Invalid previous published version' }
+          $previousVersion = $tag.Substring(1)
+          $candidateVersion = ((Select-String '^version:' pubspec.yaml).Line -replace '^version:\s*', '').Split('+')[0]
+          if ($candidateVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') { throw 'Invalid candidate stable version' }
+          if ([version]$candidateVersion -le [version]$previousVersion) {
+            if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') { throw 'Release candidate is not newer' }
+            Write-Output 'No newer candidate than the published release; actual previous upgrade not applicable to this nonpublishing run.'
+            exit 0
+          }
+          New-Item -ItemType Directory previous | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir previous --pattern MANGOnotes-Windows-x64-Setup.exe --pattern MANGOnotes-Windows-x64-portable.zip --pattern MANGOnotes-Windows-x64-Setup-inventory.json --pattern MANGOnotes-update-manifest-v1.json --pattern MANGOnotes-update-manifest-v1.sig
+          if ($LASTEXITCODE -ne 0) { throw 'Previous Windows signed artifacts could not be downloaded' }
+          python .github/scripts/verify-previous-windows-release.py previous $tag
+          if ($LASTEXITCODE -ne 0) { throw 'Previous publisher/artifact verification failed' }
+          & .\.github\scripts\test-windows-upgrade.ps1 -PreviousSetup previous\MANGOnotes-Windows-x64-Setup.exe `
+            -CandidateSetup candidate\MANGOnotes-Windows-x64-Setup.exe `
+            -PreviousPortableZip previous\MANGOnotes-Windows-x64-portable.zip -PortableZip candidate\MANGOnotes-Windows-x64-portable.zip `
+            -PreviousSetupInventory previous\MANGOnotes-Windows-x64-Setup-inventory.json -CandidateSetupInventory candidate\MANGOnotes-Windows-x64-Setup-inventory.json `
+            -FromVersionedSetup -PreviousVersion $previousVersion -CandidateVersion $candidateVersion
   windows-setup-auto-qa:
     name: Signed current-user Setup auto-update and recovery (disposable Windows)
     if: github.event_name != 'push' || github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
@@ -431,7 +473,7 @@ jobs:
     # key to pull-request, workflow-dispatch or arbitrary tag jobs.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
     environment: mango-update-signing
-    needs: [analyze, build-android, build-windows, android-native-qa, android-edition-qa, android-signed-upgrade, windows-setup-auto-qa]
+    needs: [analyze, build-android, build-windows, android-native-qa, android-edition-qa, android-signed-upgrade, windows-setup-auto-qa, windows-previous-signed-upgrade]
     concurrency:
       group: mangonotes-production-publish
       cancel-in-progress: false
@@ -530,15 +572,14 @@ jobs:
             printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
           done >> release/SHA256SUMS.txt
           cat > release/release-notes.md <<'NOTES'
-          - Вставляйте таблицы из Excel, веб-страниц и Markdown: каждую ячейку можно сразу редактировать.
-          - У таблиц стали уже полосы выбора строк и столбцов. Толщина сетки не изменилась.
-          - Настройки обновлений занимают меньше места. В экспорте «Отправить копию» копирует заметку без второго меню.
-          - При увеличении фотография остаётся внутри скруглённой рамки.
-          - Nextcloud/WebDAV, локальные заметки и офлайн-транскрипция TinyASR сохранены; Google Drive остаётся в архиве без удаления данных.
-          - Android: один APK — MANGOnotes-Android-arm64-v8a.apk. Если раньше использовали Mango Voice, выберите этот файл и смените фильтр автообновления. Пакет приложения и подпись совместимы; перед обновлением сделайте резервную копию, не удаляйте приложение.
-          - Windows: MANGOnotes-Windows-x64-Setup.exe или MANGOnotes-Windows-x64-portable.zip.
+          - Обновлён редактор: Inter во всём интерфейсе, удобный выбор нескольких пунктов списка на Android, ссылки в стиле Markdown без видимой завершённой разметки.
+          - Таблицы без внешних полос: автоматическая ширина и высота, компактные действия, перетаскивание вертикальных границ и выравнивание по вертикали. Вставка после разделителя больше не оставляет лишнюю строку.
+          - PDF с Inter и векторными чекбоксами, вложенные списки и интерактивные чекбоксы в HTML; скруглённые углы изображений при увеличении.
+          - Горячая клавиша мини-заметки Windows открывает и закрывает окно с безопасным сохранением.
+          - Через 5 секунд после запуска Mango проверяет наличие стабильной версии. Обновление предлагается в центральном окне; скачивание только по кнопке «Обновить», с проверкой подписи. Windows устанавливает подготовленное обновление при обычном выходе; Android требует системного подтверждения. Для неподдерживаемых вариантов открывается официальный релиз.
+          - Nextcloud/WebDAV, защищённые заметки и локальная TinyASR сохранены. Один Android APK; Windows Setup и Portable.
 
-          Совмещённые сборки с TinyASR: GPL-3.0-or-later. Исходный код и лицензии: MANGOnotes-corresponding-source.zip. Контрольные суммы: SHA256SUMS.txt.
+          Исходный код и лицензии: MANGOnotes-corresponding-source.zip (GPL-3.0-or-later для сборки с TinyASR). Контрольные суммы: SHA256SUMS.txt.
           NOTES
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

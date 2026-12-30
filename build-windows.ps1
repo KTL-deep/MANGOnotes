@@ -60,6 +60,8 @@ New-Item -ItemType Directory -Force "$assets\assets\pdf_fonts" | Out-Null
 Copy-Item "$PSScriptRoot\assets\pdf_fonts\*" "$assets\assets\pdf_fonts" -Recurse -Force
 New-Item -ItemType Directory -Force "$assets\android\app\src\main\res\mipmap-xxxhdpi" | Out-Null
 Copy-Item "$PSScriptRoot\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$assets\android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" -Force
-[IO.File]::WriteAllText("$assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]}]')
+New-Item -ItemType Directory -Force "$assets\assets\editor_fonts" | Out-Null
+Copy-Item "$PSScriptRoot\assets\editor_fonts\*" "$assets\assets\editor_fonts" -Force
+[IO.File]::WriteAllText("$assets\FontManifest.json", '[{"family":"MaterialIcons","fonts":[{"asset":"fonts/MaterialIcons-Regular.otf"}]},{"family":"MangoInter","fonts":[{"asset":"assets/editor_fonts/Inter.ttf"},{"asset":"assets/editor_fonts/Inter.ttf","weight":600},{"asset":"assets/editor_fonts/Inter.ttf","weight":700},{"asset":"assets/editor_fonts/Inter-Italic.ttf","style":"italic"},{"asset":"assets/editor_fonts/Inter-Italic.ttf","style":"italic","weight":700}]}]')
 [IO.File]::WriteAllBytes("$assets\AssetManifest.bin", [byte[]](13,0))
 Write-Output "Built native Flutter application: $out\MANGOnotes.exe"

@@ -2,11 +2,11 @@ using System.Runtime.InteropServices;
 
 namespace Folio;
 
-/// The external helper independently reads the one device-local opt-in bit.
+/// The external helper independently reads the one device-local manual version + nonce grant.
 /// No notes, credentials, or other records are read; DB is opened read-only.
 internal static class UpdateConsent
 {
-    const string Key = "automaticUpdateEnabled";
+    const string Key = "manualUpdateConsentV1";
     const int SQLITE_OPEN_READONLY = 1, SQLITE_ROW = 100;
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)]
     static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)] string file, out IntPtr db, int flags, IntPtr vfs);
@@ -16,9 +16,12 @@ internal static class UpdateConsent
     static extern int sqlite3_prepare_v2(IntPtr db, [MarshalAs(UnmanagedType.LPUTF8Str)] string sql, int length, out IntPtr statement, IntPtr tail);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_step(IntPtr statement);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_text(IntPtr statement, int column);
+    [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_column_bytes(IntPtr statement, int column);
     [DllImport("winsqlite3.dll", CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_finalize(IntPtr statement);
-    public static bool Enabled(string profile, int? expectedSchema = null)
+    public static bool Authorized(string profile, Version version, string? nonce, int? expectedSchema = null)
     {
+        if(version.Build < 0 || version.Revision >= 0 || nonce == null || nonce.Length != 64 || !System.Text.RegularExpressions.Regex.IsMatch(nonce, "^[0-9a-f]{64}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)) return false;
+        string expected = version.ToString(3) + "|" + nonce;
         IntPtr db=IntPtr.Zero, statement=IntPtr.Zero;
         try
         {
@@ -27,7 +30,9 @@ internal static class UpdateConsent
             if(sqlite3_busy_timeout(db,1000)!=0) return false;
             if(sqlite3_prepare_v2(db,"SELECT value FROM settings WHERE id='"+Key+"'",-1,out statement,IntPtr.Zero)!=0) return false;
             if(sqlite3_step(statement)!=SQLITE_ROW) return false;
-            if (!string.Equals(Marshal.PtrToStringUTF8(sqlite3_column_text(statement,0)),"true",StringComparison.Ordinal)) return false;
+            IntPtr stored = sqlite3_column_text(statement,0);
+            int storedBytes = sqlite3_column_bytes(statement,0);
+            if (stored == IntPtr.Zero || storedBytes != expected.Length || !string.Equals(Marshal.PtrToStringUTF8(stored,storedBytes),expected,StringComparison.Ordinal)) return false;
             if (expectedSchema == null) return true;
             sqlite3_finalize(statement); statement = IntPtr.Zero;
             if(sqlite3_prepare_v2(db,"PRAGMA user_version",-1,out statement,IntPtr.Zero)!=0 || sqlite3_step(statement)!=SQLITE_ROW) return false;

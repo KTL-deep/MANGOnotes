@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:folio/editor.dart';
-import 'package:folio/editor/table_block.dart';
 import 'package:folio/library.dart';
 import 'package:folio/models.dart';
 import 'package:folio/ui/theme.dart';
@@ -395,23 +394,25 @@ void main() {
       editor.add('table');
       await tester.pumpAndSettle();
 
-      final existing = find.byWidgetPredicate(
-        (w) => w is TableBlockWidget && w.block['id'] == 'existing-table',
-      );
-      final row = find.descendant(of: existing, matching: find.text('Строка'));
-      final column = find.descendant(
-        of: existing,
-        matching: find.text('Столбец'),
-      );
-      expect(row.hitTestable(), findsNothing);
-      await tester.ensureVisible(row);
+      final cell = find.byKey(const ValueKey('existing-table-0-0'));
+      final menu = find.byKey(const ValueKey('tbl-menu-existing-table'));
+      expect(menu.hitTestable(), findsNothing);
+      await tester.ensureVisible(cell);
       await tester.pumpAndSettle();
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('tbl-add-row-existing-table'));
+      await tester.ensureVisible(row);
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(originalTable['cells'], hasLength(3));
 
-      await tester.ensureVisible(column);
+      await tester.ensureVisible(cell);
       await tester.pumpAndSettle();
+      await tester.tap(cell);
+      await tester.pumpAndSettle();
+      final column = find.byKey(const ValueKey('tbl-add-col-existing-table'));
+      await tester.ensureVisible(column);
       await tester.tap(column);
       await tester.pumpAndSettle();
       expect(originalTable['cells'], everyElement(hasLength(3)));

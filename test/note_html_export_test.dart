@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart' as dom;
 import 'package:folio/io/note_exporter.dart';
 import 'package:folio/models.dart';
 
@@ -59,10 +61,10 @@ void main() {
       'План &amp; идеи',
       '<strong>Заметка</strong>',
       '<br/>Вторая строка',
-      'aria-checked="true"',
-      'class="list-item"',
+      'type="checkbox" id="mango-task-1" checked',
+      '<ol class="note-list number">',
       '<thead>',
-      '<td>Ячейка</td>',
+      '<td style="vertical-align:top;">Ячейка</td>',
       'x2="320.0" y2="55.0"',
       'data:image/png;base64,',
       '<figcaption>picture.png</figcaption>',
@@ -77,6 +79,82 @@ void main() {
     expect(fragment, isNot(contains('<style>')));
     expect(fragment, isNot(contains('<!DOCTYPE html>')));
   });
+
+  test(
+    'HTML nests native tasks, mixed lists, and plain descendants safely',
+    () {
+      final note = Note(
+        id: 'nested',
+        title: 'Nested',
+        blocks: [
+          {'type': 'check', 'id': 'a', 'text': 'Top <task>', 'done': true},
+          {
+            'type': 'text',
+            'id': 'b',
+            'text': 'Number one',
+            'list': 'number',
+            'indent': 1,
+          },
+          {
+            'type': 'check',
+            'id': 'c',
+            'text': 'Child',
+            'done': false,
+            'indent': 2,
+          },
+          {'type': 'text', 'id': 'd', 'text': 'Detail', 'indent': 3},
+          {
+            'type': 'text',
+            'id': 'e',
+            'text': 'Sibling',
+            'list': 'number',
+            'indent': 1,
+          },
+          {'type': 'divider', 'id': 'hr'},
+          {'type': 'check', 'id': 'f', 'text': 'Outside', 'done': false},
+        ],
+      );
+      final source = NoteExporter.toHtml(note);
+      if (Platform.environment['MANGO_HTML_QA'] == '1') {
+        File('build/mango-html-qa.html').writeAsStringSync(source);
+      }
+
+      final doc = dom.parse(source);
+      final inputs = doc.querySelectorAll('input[type=checkbox]');
+      expect(inputs.length, 3);
+      expect(inputs[0].attributes.containsKey('checked'), isTrue);
+      expect(inputs[1].attributes.containsKey('checked'), isFalse);
+      expect(inputs[2].attributes.containsKey('checked'), isFalse);
+      expect(
+        inputs.every((i) => !i.attributes.containsKey('disabled')),
+        isTrue,
+      );
+      expect(inputs.first.attributes['aria-label'], 'Top <task>');
+      expect(
+        doc
+            .querySelectorAll('li > ol > li > ul > li > .check-line input')
+            .length,
+        1,
+      );
+      expect(
+        doc.querySelectorAll('li > ol > li > ul > li > p').single.text,
+        'Detail',
+      );
+      expect(doc.querySelectorAll('input + label').length, 3);
+      expect(doc.querySelectorAll('hr').length, 1);
+      expect(
+        doc.querySelector('hr')!.nextElementSibling!.querySelector('input'),
+        inputs.last,
+      );
+      expect(source, contains('input:checked) .item-text'));
+      expect(source, isNot(contains('<script')));
+      expect(note.blocks[0]['done'], isTrue);
+      expect(note.blocks[2]['done'], isFalse);
+      final fragment = NoteExporter.toHtml(note, fragmentOnly: true);
+      expect(fragment, isNot(contains('<input')));
+      expect(NoteExporter.toHtml(note), source);
+    },
+  );
 
   test(
     'unsafe HTML, link schemes and image payloads are not made executable',

@@ -1,8 +1,12 @@
 import 'dart:convert';
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:folio/ui/compact_settings_switch.dart';
 import 'package:folio/data/release_update_checker.dart';
 import 'package:folio/library.dart';
 import 'package:folio/main.dart' as app;
@@ -33,6 +37,168 @@ Future<void> tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets(
+    'Closing before delayed startup never requests network; failure is silent',
+    (tester) async {
+      final lib = _Library('en');
+      addTearDown(lib.dispose);
+      final f = Fixture();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: app.Home(lib: lib, updateChecker: f.checker(everyLaunch: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(f.requests, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+      expect(f.requests, isEmpty);
+      final g = Fixture();
+      g.response = () async => throw StateError('offline');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: app.Home(lib: lib, updateChecker: g.checker(everyLaunch: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(g.requests, hasLength(1));
+      expect(key('release-update-notice'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      g.assertClosed();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  for (final phone in [false, true]) {
+    testWidgets(
+      'Dark approved centered notice actual render phone=$phone',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = phone
+            ? const Size(390, 844)
+            : const Size(1200, 820);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        if (Platform.environment['MANGO_UPDATE_QA'] == '1') {
+          final inter = FontLoader('MangoInter')
+            ..addFont(rootBundle.load('assets/editor_fonts/Inter.ttf'));
+          await inter.load();
+          final icons = FontLoader('MaterialIcons')
+            ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+          await icons.load();
+        }
+        final lib = _Library('ru');
+        addTearDown(lib.dispose);
+        final f = Fixture();
+        f.response = () async => jsonResponse({
+          ...release('v1.13.0'),
+          'body':
+              '- Улучшено форматирование заметок\n- Удобное редактирование таблиц\n- Исправлены вложенные списки\n- Улучшена стабильность приложения',
+        });
+        final boundary = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: boundary,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: FolioTheme.build(dark: true, accentId: 'amber'),
+              home: app.Home(
+                lib: lib,
+                updateChecker: f.checker(everyLaunch: true),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(f.requests, isEmpty);
+        await tester.pump(const Duration(seconds: 4));
+        expect(f.requests, isEmpty);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(f.requests, hasLength(1));
+        expect(key('release-update-notice'), findsOneWidget);
+        expect(find.text('Что нового'), findsOneWidget);
+        expect(find.text('Улучшена стабильность приложения'), findsNothing);
+        final rect = tester.getRect(key('release-update-notice'));
+        expect(rect.center.dx, closeTo(tester.view.physicalSize.width / 2, 1));
+        if (Platform.environment['MANGO_UPDATE_QA'] == '1') {
+          await tester.runAsync(() async {
+            final render =
+                boundary.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            final image = await render.toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File(
+              'build/mango-update-${phone ? 'android' : 'windows'}.png',
+            ).writeAsBytesSync(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await tap(tester, find.text('Что нового'));
+        expect(find.text('Улучшена стабильность приложения'), findsOneWidget);
+        await tap(tester, key('release-update-dismiss'));
+        expect(key('release-update-notice'), findsNothing);
+        expect(f.settings[ReleaseUpdateChecker.dismissedKey], isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        f.assertClosed();
+      },
+      variant: TargetPlatformVariant.only(
+        phone ? TargetPlatform.android : TargetPlatform.windows,
+      ),
+    );
+  }
+
+  testWidgets(
+    'New release waits until existing modal closes',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final lib = _Library('en');
+      addTearDown(lib.dispose);
+      final f = Fixture();
+      final pending = Completer<ReleaseHttpResponse>();
+      f.response = () => pending.future;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: FolioTheme.build(dark: false, accentId: lib.accent),
+          home: app.Home(lib: lib, updateChecker: f.checker(everyLaunch: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final ctx = tester.element(key('workspace-more-menu'));
+      unawaited(
+        showDialog<void>(
+          context: ctx,
+          builder: (_) => const AlertDialog(content: Text('Existing modal')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      pending.complete(jsonResponse(release('v1.13.0')));
+      await tester.pumpAndSettle();
+      expect(find.text('Existing modal'), findsOneWidget);
+      expect(key('release-update-notice'), findsNothing);
+      Navigator.of(tester.element(find.text('Existing modal'))).pop();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(key('release-update-notice'), findsOneWidget);
+      await tap(tester, key('release-update-dismiss'));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      f.assertClosed();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   for (final (platform, phone, locale) in [
     (TargetPlatform.windows, false, 'en'),
     (TargetPlatform.android, true, 'ru'),
@@ -51,7 +217,7 @@ void main() {
         final lib = _Library(locale);
         addTearDown(lib.dispose);
         final f = Fixture();
-        final checker = f.checker();
+        final checker = f.checker(everyLaunch: true);
         final urls = <String>[];
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -73,23 +239,31 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
         expect(f.requests, hasLength(1));
         expect(key('release-update-notice'), findsOneWidget);
         expect(
           find.text(
-            locale == 'ru'
-                ? 'Доступно обновление Mango 1.13.0'
-                : 'Mango 1.13.0 is available',
+            locale == 'ru' ? 'Доступно обновление' : 'Update available',
           ),
           findsOneWidget,
         );
-        await tap(tester, key('release-update-open'));
-        expect(urls, [
-          'https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.13.0',
-        ]);
-        await tap(tester, key('release-update-dismiss'));
+        expect(find.text('v1.13.0'), findsOneWidget);
+        if (phone) {
+          await tap(tester, key('release-update-dismiss'));
+          expect(urls, isEmpty);
+        } else {
+          await tap(tester, key('release-update-open'));
+          expect(urls, [
+            'https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.13.0',
+          ]);
+        }
         expect(key('release-update-notice'), findsNothing);
-        expect(f.settings[ReleaseUpdateChecker.dismissedKey], '1.13.0');
+        expect(f.settings[ReleaseUpdateChecker.dismissedKey], isNull);
+        // Same release is not shown again in this session, including new checks.
+        await tester.pump(const Duration(seconds: 3));
+        expect(key('release-update-notice'), findsNothing);
         await tap(
           tester,
           key(phone ? 'folders-more-menu' : 'workspace-more-menu'),
@@ -99,35 +273,11 @@ void main() {
           find.text(locale == 'ru' ? 'Настройки' : 'Settings').first,
         );
         expect(key('settings-dialog'), findsOneWidget);
-        final toggle = key('release-update-automatic');
-        await tester.ensureVisible(toggle);
-        await tester.pumpAndSettle();
-        expect(tester.widget<CompactSettingsSwitch>(toggle).value, true);
-        await tap(tester, toggle);
-        expect(tester.widget<CompactSettingsSwitch>(toggle).value, false);
-        expect(f.settings[ReleaseUpdateChecker.enabledKey], 'false');
-        final manual = key('release-update-check');
-        await tap(tester, manual);
-        expect(f.requests, hasLength(2));
-        expect(key('release-update-manual-result'), findsOneWidget);
-        expect(key('release-update-manual-open'), findsOneWidget);
-        await tap(tester, key('release-update-manual-open'));
-        expect(urls, hasLength(2));
-        expect(
-          urls.last,
-          'https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.13.0',
-        );
-        f.response = () async => jsonResponse(release('v1.12.6'));
-        await tap(tester, manual);
-        expect(
-          find.text(
-            locale == 'ru'
-                ? 'У вас актуальная версия'
-                : 'You have the latest version',
-          ),
-          findsOneWidget,
-        );
-        expect(key('release-update-manual-open'), findsNothing);
+        expect(key('release-update-settings'), findsNothing);
+        expect(key('release-update-automatic'), findsNothing);
+        expect(key('release-auto-install-toggle'), findsNothing);
+        expect(key('release-update-check'), findsNothing);
+        expect(f.requests, hasLength(1));
         expect(lib.notes.single.title, 'Keep this note');
         expect(tester.takeException(), isNull);
         Navigator.of(tester.element(key('settings-dialog'))).pop();

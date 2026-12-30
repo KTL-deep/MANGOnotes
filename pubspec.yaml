@@ -1,7 +1,7 @@
 name: folio
 description: MANGOnotes — private, fast, offline-first native notes for Windows and Android.
 publish_to: none
-version: 1.12.8+56
+version: 1.13.0+57
 environment:
   sdk: '>=3.12.0 <4.0.0'
 dependencies:
@@ -18,6 +18,20 @@ dev_dependencies:
     sdk: flutter
 flutter:
   uses-material-design: true
+  fonts:
+    - family: MangoInter
+      fonts:
+        - asset: assets/editor_fonts/Inter.ttf
+        - asset: assets/editor_fonts/Inter.ttf
+          weight: 600
+        - asset: assets/editor_fonts/Inter.ttf
+          weight: 700
+        - asset: assets/editor_fonts/Inter-Italic.ttf
+          style: italic
+        - asset: assets/editor_fonts/Inter-Italic.ttf
+          style: italic
+          weight: 700
   assets:
+    - assets/editor_fonts/OFL.txt
     - assets/pdf_fonts/
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png

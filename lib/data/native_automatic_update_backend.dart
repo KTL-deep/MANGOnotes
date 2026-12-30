@@ -19,6 +19,7 @@ class NativeAutomaticUpdateBackend implements AutomaticUpdateBackend {
     required this.currentVersion,
     required this.databaseSchema,
     required this.readOptIn,
+    this.manualConsentNonce,
     required this.isForeground,
     required this.beginAndroidHandoff,
     required this.endAndroidHandoff,
@@ -45,6 +46,7 @@ class NativeAutomaticUpdateBackend implements AutomaticUpdateBackend {
   final String currentVersion;
   final int Function() databaseSchema;
   final Future<bool> Function() readOptIn;
+  final String? Function()? manualConsentNonce;
   final bool Function() isForeground;
   final Future<bool> Function() beginAndroidHandoff;
   final Future<void> Function(bool launched) endAndroidHandoff;
@@ -178,7 +180,12 @@ class NativeAutomaticUpdateBackend implements AutomaticUpdateBackend {
       }
       if (stopped() || !await _consented()) return false;
       if (_windows) {
+        final nonce = manualConsentNonce?.call();
+        if (manualConsentNonce != null &&
+            (nonce == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(nonce)))
+          return false;
         final result = await _call('stageWindowsUpdate', {
+          if (nonce != null) 'manualConsentNonce': nonce,
           ...verified.nativeArguments,
           if (recovery != null) 'recovery': recovery.nativeArguments,
         });

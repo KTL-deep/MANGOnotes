@@ -1178,18 +1178,37 @@ void main(List<String> args) async {
       n.blocks.where((b) => b['type'] == 'table').length == 2,
       'Table toolbar adds an editable table',
     );
-    await uiController.ensureVisible(find.text('Row').first);
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(find.text('Row').first);
-    await uiController.pump(const Duration(milliseconds: 150));
+    Future<void> tableMenu(Map<String, dynamic> table, String value) async {
+      final group = value.startsWith('select_') ? 'select'
+          : ['bold','italic','align'].contains(value) ? 'format' : 'menu';
+      final menu = find.byKey(ValueKey('tbl-$group-${table['id']}'));
+      await uiController.ensureVisible(menu);
+      await uiController.pump(const Duration(milliseconds: 100));
+      await uiController.tap(menu);
+      await uiController.pump(const Duration(milliseconds: 200));
+      final item = find.byWidgetPredicate(
+        (w) => w is PopupMenuItem<String> && w.value == value,
+      );
+      await uiController.ensureVisible(item);
+      await uiController.tap(item);
+      await uiController.pump(const Duration(milliseconds: 250));
+    }
+    Future<void> addTableAxis(Map<String, dynamic> table, String axis) async {
+      final cell = find.byKey(ValueKey('${table['id']}-0-0'));
+      await uiController.ensureVisible(cell);
+      await uiController.tap(cell);
+      await uiController.pump(const Duration(milliseconds: 120));
+      final button = find.byKey(ValueKey('tbl-add-$axis-${table['id']}'));
+      await uiController.ensureVisible(button);
+      await uiController.tap(button);
+      await uiController.pump(const Duration(milliseconds: 150));
+    }
+    await addTableAxis(n.blocks[2], 'row');
     check(
       (n.blocks[2]['cells'] as List).length == 3,
       'Table row control changes the document',
     );
-    await uiController.ensureVisible(find.text('Column').first);
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(find.text('Column').first);
-    await uiController.pump(const Duration(milliseconds: 150));
+    await addTableAxis(n.blocks[2], 'col');
     check(
       (n.blocks[2]['cells'] as List).every((r) => (r as List).length == 3),
       'Table column control changes every row',
@@ -2319,29 +2338,22 @@ void main(List<String> args) async {
           s4TblBlock['cells'][1][0] == 'Notebook',
       'Delimited text converts into a structured table block',
     );
-    await uiController.ensureVisible(
-      find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')),
-    );
-    await uiController.pump(const Duration(milliseconds: 100));
-    await uiController.tap(
-      find.byKey(ValueKey('tbl-row-${s4TblBlock['id']}-0')),
-    );
+    final s4FirstCell = find.byKey(ValueKey('${s4TblBlock['id']}-0-0'));
+    await uiController.ensureVisible(s4FirstCell);
+    await uiController.tap(s4FirstCell);
     await uiController.pump(const Duration(milliseconds: 120));
-    await uiController.ensureVisible(find.byTooltip('Bold cell').first);
-    await uiController.pump(const Duration(milliseconds: 80));
-    await uiController.tap(find.byTooltip('Bold cell').first);
-    await uiController.pump(const Duration(milliseconds: 120));
+    await tableMenu(s4TblBlock, 'select_row');
+    await tableMenu(s4TblBlock, 'bold');
     check(
       s4TblState.selectedCoords().length == 3 &&
           TableUtils.cellStyle(s4TblBlock, 0, 0)['bold'] == true &&
           TableUtils.cellStyle(s4TblBlock, 0, 2)['bold'] == true,
-      'Row handle selects the entire row and formats all selected cells',
+      'Table menu selects the entire row and formats all selected cells',
     );
-    await uiController.tap(find.byKey(ValueKey('tbl-all-${s4TblBlock['id']}')));
-    await uiController.pump(const Duration(milliseconds: 120));
+    await tableMenu(s4TblBlock, 'select_all');
     check(
       s4TblState.selectedCoords().length == 9,
-      'Corner handle selects the entire table',
+      'Table menu selects the entire table',
     );
     // Tab from the very last cell appends a new row automatically
     s4TblState.tabStep(fromRow: 2, fromCol: 2);
@@ -2361,10 +2373,12 @@ void main(List<String> args) async {
           s4TblBlock['cells'][3][2] == '210',
       'Excel TSV clipboard data pastes across table cells',
     );
-    await uiController.tap(
-      find.byKey(ValueKey('tbl-col-${s4TblBlock['id']}-1')),
-    );
-    await uiController.pump(const Duration(milliseconds: 120));
+    final selectCol = find.byKey(ValueKey('${s4TblBlock['id']}-3-1'));
+    await uiController.ensureVisible(selectCol);
+    await uiController.pump(const Duration(milliseconds: 100));
+    await uiController.tap(selectCol);
+    await uiController.pump(const Duration(milliseconds: 100));
+    await tableMenu(s4TblBlock, 'select_col');
     await screenshot('$path/../stage4-lists-tables.png');
     s4Editor.convertTableToText(s4TblBlock);
     await uiController.pump(const Duration(milliseconds: 150));
@@ -3830,6 +3844,34 @@ tags: [работа, #план]
     final qnCount = await Native.openQuickNote();
     await uiController.pump(const Duration(milliseconds: 600));
     final qnInfoOpen = await Native.getQuickNoteInfo();
+    final qnToggleHidden = await Native.tryCall('qaToggleQuickNote');
+    final qnAfterToggleHidden = await Native.getQuickNoteInfo();
+    final qnToggleShown = await Native.tryCall('qaToggleQuickNote');
+    final qnAfterToggleShown = await Native.getQuickNoteInfo();
+    final qnMinimized = await Native.tryCall('qaMinimizeQuickNote');
+    final qnAfterMinimized = await Native.getQuickNoteInfo();
+    final qnRestoreMinimized = await Native.tryCall('qaToggleQuickNote');
+    final qnAfterRestoreMinimized = await Native.getQuickNoteInfo();
+    final qnToggleCount = await Native.getWindowInfo();
+    check(
+      qnToggleHidden == true && qnAfterToggleHidden?['visible'] == false &&
+      qnToggleShown == true && qnAfterToggleShown?['visible'] == true &&
+      qnMinimized == true && qnAfterMinimized?['visible'] == false &&
+      qnRestoreMinimized == true && qnAfterRestoreMinimized?['visible'] == true &&
+      qnToggleCount?['windowCount'] == 2,
+      'Quick Note native hotkey path waits for save and toggles the same window, including restore from minimized',
+    );
+    final qnRapid = await Future.wait([
+      Native.tryCall('qaToggleQuickNote'),
+      Native.tryCall('qaToggleQuickNote'),
+    ]);
+    final qnRapidInfo = await Native.getQuickNoteInfo();
+    final qnRapidCount = await Native.getWindowInfo();
+    check(qnRapid.first == true && qnRapidCount?['windowCount'] == 2,
+      'Rapid Quick Note hotkey toggles never duplicate the editor');
+    if (qnRapidInfo?['visible'] != true) {
+      await Native.tryCall('qaToggleQuickNote');
+    }
     final topMostOff = await Native.setQuickNoteTopMost(false);
     final topMostOn = await Native.setQuickNoteTopMost(true);
     final hiddenOk = await Native.hideQuickNote();

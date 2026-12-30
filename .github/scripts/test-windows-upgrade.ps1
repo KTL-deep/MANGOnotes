@@ -5,6 +5,8 @@ param(
   [switch]$ArchiveGoogleDrive,
   [string]$PreviousPortableZip,
   [switch]$VersionedSetup,
+  [switch]$FromVersionedSetup,
+  [string]$PreviousSetupInventory,
   [string]$CandidateSetupInventory,
   [string]$PreviousVersion = '1.12.6',
   [string]$CandidateVersion = '1.12.8'
@@ -183,6 +185,72 @@ function Invoke-ArchiveFixture([string]$Action, [string]$Db, [string]$Scenario) 
   if ($LASTEXITCODE -ne 0) { throw "Windows fixture $Action failed for $Scenario" }
 }
 
+if ($FromVersionedSetup) {
+  # Separate job, fresh disposable runner. The previous version is already a
+  # versioned Setup, so never run the legacy-flat migration assertions here.
+  if ($VersionedSetup -or $ArchiveGoogleDrive -or !$PreviousPortableZip -or
+      !$PreviousSetupInventory -or !$CandidateSetupInventory) { throw 'Incomplete versioned-to-versioned fixture' }
+  foreach ($version in @($PreviousVersion,$CandidateVersion)) {
+    if ($version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') { throw 'Invalid fixture version' }
+  }
+  if ([version]$CandidateVersion -le [version]$PreviousVersion) { throw 'Candidate not newer' }
+  if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $installedDefaultProfile)) { throw 'Versioned upgrade fixture must use a clean disposable Windows runner' }
+  function Verify-Payload([string]$version,[string]$inventory) {
+    Require-InstallRegistration $version
+    $tag = 'v' + $version
+    if ((Get-Content -LiteralPath (Join-Path $install 'active-version.txt') -Raw).Trim() -cne $tag) { throw 'Wrong active Setup version' }
+    $payload = Join-Path $install ('versions\' + $tag)
+    & python (Join-Path $PSScriptRoot 'verify-setup-upgrade-inventory.py') $payload $inventory $tag | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Versioned Setup inventory verification failed' }
+    return $payload
+  }
+  $davCipher = Seal-ArchiveFixture 'synthetic-webdav-upgrade-only'
+  Install-Mango $PreviousSetup
+  $oldPayload = Verify-Payload $PreviousVersion $PreviousSetupInventory
+  $exe = Join-Path $install 'MANGOnotes.exe'
+  Invoke-MangoSmoke $exe $profile $false '' $oldPayload
+  $db = Join-Path $profile 'folio.sqlite'
+  & python $fixture seed $db --webdav-cipher $davCipher
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot seed previous Setup profile' }
+  Install-Mango $CandidateSetup
+  $newPayload = Verify-Payload $CandidateVersion $CandidateSetupInventory
+  # Previous version payload remains intact; stable root files may legitimately
+  # be replaced. Verify every previous version-scoped managed file.
+  $oldTag = 'v' + $PreviousVersion
+  $previousRecords = (Get-Content -LiteralPath $PreviousSetupInventory -Raw | ConvertFrom-Json).files
+  foreach ($record in $previousRecords) {
+    if (!$record.path.StartsWith(('versions/'+$oldTag+'/'),[StringComparison]::Ordinal)) { continue }
+    $oldFile = Join-Path $install $record.path.Replace('/','\')
+    if (!(Test-Path -LiteralPath $oldFile -PathType Leaf) -or (Get-Item -LiteralPath $oldFile).Length -ne $record.size -or (Get-FileHash -LiteralPath $oldFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) { throw 'Previous Setup payload changed' }
+  }
+  Invoke-MangoSmoke $exe $profile $false '' $newPayload
+  & python $fixture check $db --webdav-cipher $davCipher
+  if ($LASTEXITCODE -ne 0) { throw 'Versioned Setup did not preserve synthetic profile' }
+  $previousPortableRoot = Join-Path $root 'old-portable-zip'
+  Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PreviousPortableZip).Path -DestinationPath $previousPortableRoot
+  $oldMarker = Get-ChildItem -LiteralPath $previousPortableRoot -Recurse -Filter portable.mode -File | Select-Object -First 1
+  if (!$oldMarker) { throw 'Previous Portable marker missing' }
+  $oldHome = Split-Path -Parent $oldMarker.FullName
+  $oldData = Join-Path $oldHome 'portable-data'
+  $oldExe = Join-Path $oldHome 'MANGOnotes.exe'
+  if (Test-Path -LiteralPath $oldData) { throw 'Previous Portable included profile' }
+  Invoke-MangoSmoke $oldExe $oldData $true
+  $portableDb = Join-Path $oldData 'folio.sqlite'
+  & python $fixture seed $portableDb --webdav-cipher $davCipher
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot seed previous Portable profile' }
+  Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PortableZip).Path -DestinationPath $portableRoot
+  $newMarker = Get-ChildItem -LiteralPath $portableRoot -Recurse -Filter portable.mode -File | Select-Object -First 1
+  if (!$newMarker) { throw 'Candidate Portable marker missing' }
+  $newHome = Split-Path -Parent $newMarker.FullName
+  if (Test-Path -LiteralPath (Join-Path $newHome 'portable-data')) { throw 'Candidate Portable included profile' }
+  Copy-Item -Path (Join-Path $newHome '*') -Destination $oldHome -Recurse -Force
+  if ((Get-FileHash -LiteralPath (Join-Path $oldHome 'data/app.so')).Hash -cne (Get-FileHash -LiteralPath (Join-Path $newHome 'data/app.so')).Hash) { throw 'Candidate Portable AOT not installed' }
+  Invoke-MangoSmoke $oldExe $oldData $true
+  & python $fixture check $portableDb --webdav-cipher $davCipher
+  if ($LASTEXITCODE -ne 0) { throw 'Portable overlay did not preserve synthetic profile' }
+  Write-Output "Previous signed $PreviousVersion -> $CandidateVersion versioned Setup and Portable with synthetic note, attachment and WebDAV preservation passed."
+  return
+}
 if ($ArchiveGoogleDrive) {
   if (!$PreviousPortableZip) { throw 'Archived-provider upgrade checks require the verified v1.12.5 Portable ZIP' }
   $davCipher = Seal-ArchiveFixture 'synthetic-webdav-upgrade-only'

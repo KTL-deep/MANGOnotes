@@ -321,7 +321,7 @@ function Make-Stage([string]$root) {
   $plan = [ordered]@{Root=$root;Profile=$profile;CurrentTag=$old.tag;TargetTag=$next.tag;UninstallerName=$uninstallerName;
     ManifestBase64=$next.manifest;SignatureBase64=$next.signature;KeyId=$next.key;
     RecoveryManifestBase64=$old.manifest;RecoverySignatureBase64=$old.signature;RecoveryKeyId=$old.key;
-    ParentPid=$parent.Id;ParentStartedTicks=$ticks}
+    ParentPid=$parent.Id;ParentStartedTicks=$ticks;ManualConsentNonce=$manualNonce}
   [IO.File]::WriteAllText((Join-Path $stage 'setup-update-plan.json'),($plan | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
   return $stage
 }
@@ -374,7 +374,9 @@ public static class MangoQADb {
 }
 '@
   $db = Join-Path $profile 'folio.sqlite'
-  [MangoQADb]::Exec($db,("PRAGMA user_version=" + $old.schema + "; CREATE TABLE settings(id TEXT PRIMARY KEY,value TEXT); INSERT INTO settings VALUES('automaticUpdateEnabled','true'); CREATE TABLE synthetic_notes(data TEXT); INSERT INTO synthetic_notes VALUES('Mango QA immutable fixture');"))
+  $manualNonce = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+  $manualVersion = $next.tag.Substring(1)
+  [MangoQADb]::Exec($db,("PRAGMA user_version=" + $old.schema + "; CREATE TABLE settings(id TEXT PRIMARY KEY,value TEXT); INSERT INTO settings VALUES('automaticUpdateEnabled','true'); INSERT INTO settings VALUES('manualUpdateConsentV1','$manualVersion|$manualNonce'); CREATE TABLE synthetic_notes(data TEXT); INSERT INTO synthetic_notes VALUES('Mango QA immutable fixture');"))
   $dbHash = Sha $db
   $local = [Environment]::GetFolderPath('LocalApplicationData')
   $root = Join-Path $local 'MangoSetupQaSuccess'

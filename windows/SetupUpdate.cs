@@ -9,7 +9,7 @@ namespace Folio;
 
 internal sealed record SetupUpdatePlan(string Root,string Profile,string CurrentTag,string TargetTag,string UninstallerName,
     string ManifestBase64,string SignatureBase64,string KeyId,string RecoveryManifestBase64,string RecoverySignatureBase64,string RecoveryKeyId,
-    int ParentPid,long ParentStartedTicks);
+    int ParentPid,long ParentStartedTicks,string? ManualConsentNonce);
 
 /// The Inno installer creates an immutable new version; only the external
 /// verified helper may switch the stable launch pointer. Old payloads and
@@ -118,14 +118,14 @@ internal static class SetupUpdate
         var targetBytes=UpdateTrust.SetupInventoryBytes(Required(args,"setupInventoryBase64"));var previousBytes=UpdateTrust.SetupInventoryBytes(Required(recoveryArgs,"setupInventoryBase64"));
         var old=trust.ParseSetupInventory(previousBytes,previous);var next=trust.ParseSetupInventory(targetBytes,target);
         Compatible(old,next,target);VerifyInstalled(layout.Root,old,previousBytes);RequireFreshVersion(layout.Root,next.Tag);
-        if(!UpdateConsent.Enabled(profile,old.DatabaseSchema))throw new InvalidDataException("Opt-in/schema mismatch");
+        if(!UpdateConsent.Authorized(profile,target.Version,Required(args,"manualConsentNonce"),old.DatabaseSchema))throw new InvalidDataException("Manual authorization/schema mismatch");
         PortableUpdate.VerifyFile(asset,AssetFile(target));PortableUpdate.VerifyFile(oldAsset,AssetFile(previous));
         long needed=checked(HelperFiles(old).Sum(x=>x.File.Size)+previous.Asset.Size+128L*1024*1024);
         if(new DriveInfo(Path.GetPathRoot(stage)!).AvailableFreeSpace<needed||new DriveInfo(Path.GetPathRoot(layout.Root)!).AvailableFreeSpace<next.Files.Values.Sum(f=>f.Size)+128L*1024*1024)throw new IOException("Insufficient space for Setup and recovery");
         string helper=Path.Combine(stage,"helper");if(Directory.Exists(helper))throw new InvalidDataException("Helper staging exists");Directory.CreateDirectory(helper);
         foreach(var (file,rel) in HelperFiles(old))CopyVerified(UpdatePaths.Under(layout.Root,file.Path),UpdatePaths.Under(helper,rel),file);
         CopyVerified(oldAsset,RecoveryPath(stage),AssetFile(previous));WriteNew(Path.Combine(stage,TargetInventory),targetBytes);WriteNew(Path.Combine(stage,RecoveryInventory),previousBytes);
-        using var self=Process.GetCurrentProcess();var plan=new SetupUpdatePlan(layout.Root,profile,old.Tag,next.Tag,uninstaller,Required(args,"manifestBase64"),Required(args,"signatureBase64"),Required(args,"keyId"),Required(recoveryArgs,"manifestBase64"),Required(recoveryArgs,"signatureBase64"),Required(recoveryArgs,"keyId"),self.Id,self.StartTime.ToUniversalTime().Ticks);
+        using var self=Process.GetCurrentProcess();var plan=new SetupUpdatePlan(layout.Root,profile,old.Tag,next.Tag,uninstaller,Required(args,"manifestBase64"),Required(args,"signatureBase64"),Required(args,"keyId"),Required(recoveryArgs,"manifestBase64"),Required(recoveryArgs,"signatureBase64"),Required(recoveryArgs,"keyId"),self.Id,self.StartTime.ToUniversalTime().Ticks,Required(args,"manualConsentNonce"));
         WriteNew(Path.Combine(stage,PlanFile),JsonSerializer.SerializeToUtf8Bytes(plan));
         WriteNew(Path.Combine(stage,"RECOVERY.txt"),Encoding.UTF8.GetBytes("If a Setup update was interrupted, close all Mango windows. Recovery repairs only the exact previously signed Setup registration and keeps all previous version payloads and notes. If Setup is still running, wait; never force-close the installer. An unknown launch journal requires manual assistance. Never remove this stage while the pending marker exists. After a verified successful update and normal launch of the updated app, with no pending marker, this completed stage may be removed manually. Run:\r\n\r\n\""+Path.Combine(helper,"runtime","dotnet.exe")+"\" \""+Path.Combine(helper,"MANGOnotes.dll")+"\" --recover-update-plan \""+stage+"\"\r\n"));
         return stage;
@@ -141,10 +141,10 @@ internal static class SetupUpdate
         PortableUpdate.VerifyFile(AssetPath(stage),AssetFile(target));PortableUpdate.VerifyFile(RecoveryPath(stage),AssetFile(previous));
         return new(p,target,previous,old,next,oldBytes,newBytes);
     }
-    public static bool VerifyBeforeLaunch(SetupLayout layout,string profile,string stage,UpdateTrust trust)
+    public static bool VerifyBeforeLaunch(SetupLayout layout,string profile,string stage,UpdateTrust trust,Version authorizedVersion,string? consentNonce)
     {
         var v=VerifyPlan(stage,PortableUpdate.ReadSmallFile(Path.Combine(stage,PlanFile),256*1024),trust);
-        if(!SetupLayout.SamePath(layout.Root,v.Plan.Root)||!SetupLayout.SamePath(profile,v.Plan.Profile)||layout.Tag!=v.Old.Tag||!UpdateConsent.Enabled(profile,v.Old.DatabaseSchema))return false;
+        if(!SetupLayout.SamePath(layout.Root,v.Plan.Root)||!SetupLayout.SamePath(profile,v.Plan.Profile)||layout.Tag!=v.Old.Tag||v.Target.Version!=authorizedVersion||v.Plan.ManualConsentNonce!=consentNonce||!UpdateConsent.Authorized(profile,v.Target.Version,v.Plan.ManualConsentNonce,v.Old.DatabaseSchema))return false;
         ValidateRoot(layout.Root,profile,true);RequireUninstaller(layout.Root,layout.Tag,v.Plan.UninstallerName);VerifyInstalled(layout.Root,v.Old,v.OldBytes);RequireFreshVersion(layout.Root,v.Next.Tag);
         foreach(var(file,rel)in HelperFiles(v.Old))PortableUpdate.VerifyFile(UpdatePaths.Under(Path.Combine(stage,"helper"),rel),file);
         return true;
@@ -268,12 +268,12 @@ internal static class SetupUpdate
             ValidateRoot(p.Root,p.Profile,!recover);UpdateCoordinator.WaitForParent(p.Root,p.ParentPid,p.ParentStartedTicks);
             using var lease=UpdateRootLease.Acquire(p.Root,exclusive:true);
             if(recover){Repair(stage,v);UpdateCoordinator.WriteStatus(stage,"recovered");return 0;}
-            if(!UpdateConsent.Enabled(p.Profile,v.Old.DatabaseSchema)||SetupLayout.ReadPointer(p.Root)!=v.Old.Tag)throw new InvalidDataException("Setup opt-in/version changed");
+            if(!UpdateConsent.Authorized(p.Profile,v.Target.Version,p.ManualConsentNonce,v.Old.DatabaseSchema)||SetupLayout.ReadPointer(p.Root)!=v.Old.Tag)throw new InvalidDataException("Setup manual authorization/version changed");
             RequireUninstaller(p.Root,v.Old.Tag,p.UninstallerName);VerifyInstalled(p.Root,v.Old,v.OldBytes);RequireFreshVersion(p.Root,v.Next.Tag);
             WriteMarker(p.Root,stage);
             try
             {
-                if(UpdateCoordinator.RootBusy(p.Root)||!UpdateConsent.Enabled(p.Profile,v.Old.DatabaseSchema))throw new InvalidDataException("Setup busy or no consent");
+                if(UpdateCoordinator.RootBusy(p.Root)||!UpdateConsent.Authorized(p.Profile,v.Target.Version,p.ManualConsentNonce,v.Old.DatabaseSchema))throw new InvalidDataException("Setup busy or no consent");
                 if(new DriveInfo(Path.GetPathRoot(p.Root)!).AvailableFreeSpace<v.Next.Files.Values.Sum(f=>f.Size)+128L*1024*1024)throw new IOException("Insufficient space for Setup immediately before install");
                 if(RunInstaller(stage,p.Root,AssetPath(stage),v.Target,false,v.Old.Tag)!=0)throw new IOException("Setup installer did not complete");
                 VerifyInstalled(p.Root,v.Next,v.NewBytes);VerifyInstalled(p.Root,v.Old,v.OldBytes);RequireUninstaller(p.Root,v.Next.Tag,p.UninstallerName);

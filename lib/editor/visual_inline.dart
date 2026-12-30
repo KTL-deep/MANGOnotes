@@ -58,7 +58,9 @@ class VisualInline {
     List<Map<String, dynamic>> marks,
     Set<String> continuationStyles,
   })?
-  tryComplete(TextEditingValue value, List<Map<String, dynamic>> marks) {
+  tryComplete(TextEditingValue value, List<Map<String, dynamic>> marks, {
+    String? Function(String target, bool alias)? noteStyle,
+  }) {
     final text = value.text;
     final selection = value.selection;
     if ((value.composing.isValid && !value.composing.isCollapsed) ||
@@ -70,6 +72,49 @@ class VisualInline {
     }
     final caret = selection.end;
     final char = text[caret - 1];
+    if (char == ')' || char == ']') {
+      final line = text.lastIndexOf('\n', caret - 1) + 1;
+      final prefix = text.substring(line, caret);
+      final wiki = char == ']';
+      final hit = (wiki
+          ? RegExp(r'\[\[([^\[\]|#^]+)(?:\|([^\[\]|]+))?\]\]$')
+          : RegExp(r'\[([^\[\]]+)\]\((https?://(?:[^\s()<>]|\([^\s()<>]*\))+)\)$',
+              caseSensitive: false)).firstMatch(prefix);
+      if (hit == null) return null;
+      final start = line + hit.start;
+      if (_escaped(text, start) ||
+          (start > line && (text[start - 1] == '!' || text[start - 1] == '[')) ||
+          _insideUnclosedCode(text, line, start) ||
+          marks.any((m) => (m['a'] as int) < caret && (m['b'] as int) > start &&
+              (m['s'] == 'mono' || (m['s'] as String).startsWith('url:') ||
+               (m['s'] as String).startsWith('note:')))) return null;
+      final alias = wiki && hit.group(2) != null;
+      final label = hit.group(alias ? 2 : 1)!;
+      if (label.trim().isEmpty) return null;
+      final target = hit.group(wiki ? 1 : 2)!;
+      final uri = wiki ? null : Uri.tryParse(target);
+      final style = wiki ? noteStyle?.call(target.trim(), alias)
+          : (uri != null && uri.host.isNotEmpty ? 'url:$target' : null);
+      if (style == null) return null;
+      final body = start + (wiki ? 2 : 1) + (alias ? target.length + 1 : 0);
+      final end = start + label.length;
+      int translate(int i) => i <= start ? i : i <= body ? start
+          : i <= body + label.length ? start + i - body
+          : i <= caret ? end : end + i - caret;
+      final adjusted = <Map<String,dynamic>>[];
+      final continuation = <String>{};
+      for (final m in marks) {
+        final a = m['a'] as int, b = m['b'] as int;
+        if (a < caret && b >= caret) continuation.add(m['s'] as String);
+        if (translate(a) < translate(b)) {
+          adjusted.add({...m, 'a': translate(a), 'b': translate(b)});
+        }
+      }
+      adjusted.add({'a':start, 'b':end, 's':style});
+      return (value: TextEditingValue(text:text.replaceRange(start,caret,label),
+          selection:TextSelection.collapsed(offset:end)),
+          marks:adjusted, continuationStyles:continuation);
+    }
     if (!'*_~=\x60'.contains(char)) return null;
     if (caret < text.length && text[caret] == char) return null;
     final close = _runStart(text, caret, char);

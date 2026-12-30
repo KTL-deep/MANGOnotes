@@ -23,10 +23,16 @@ void main() {
       addTearDown(lib.dispose);
       final b = fixture.FakeAutomatic()
         ..capability = AutomaticUpdateKind.windowsPortable;
-      final auto = fixture.controller(b, {
-        AutomaticUpdateController.enabledKey: 'true',
-      });
-      final check = Fixture().checker();
+      final prefs = {AutomaticUpdateController.enabledKey: 'true'};
+      final auto = AutomaticUpdateController(
+        backend: b,
+        manualOnly: true,
+        readSetting: (k) async => prefs[k],
+        writeSetting: (k, v) async {
+          prefs[k] = v;
+        },
+      );
+      final check = Fixture().checker(everyLaunch: true);
       final replies = <Map<String, dynamic>>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -58,6 +64,15 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(auto.allowAutomaticInstallOnExit, false);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('release-update-open')));
+      await tester.pumpAndSettle();
+      expect(auto.allowAutomaticInstallOnExit, true);
+      // Close Ready notice without revoking this exact verified stage.
+      await tester.tap(find.byKey(const ValueKey('release-update-open')));
       await tester.pumpAndSettle();
       expect(auto.allowAutomaticInstallOnExit, true);
       lib.syncing = true;

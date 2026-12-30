@@ -38,7 +38,44 @@ void main() {
           'title': 'Запрещённая ссылка',
           'url': 'file:///dangerous.txt',
         },
+        {
+          'type': 'text',
+          'text': 'Section heading',
+          'marks': [
+            {'a': 0, 'b': 15, 's': 'heading'},
+          ],
+        },
+        {
+          'type': 'text',
+          'text': 'Bold italic underlined highlight',
+          'marks': [
+            {'a': 0, 'b': 33, 's': 'bold'},
+            {'a': 0, 'b': 33, 's': 'italic'},
+            {'a': 0, 'b': 33, 's': 'underline'},
+            {'a': 0, 'b': 33, 's': 'hl:green'},
+          ],
+        },
+        {
+          'type': 'text',
+          'text': 'A long quotation with visual formatting and preserved text',
+          'quote': true,
+        },
+        {'type': 'check', 'text': 'Unchecked task', 'done': false},
+        {
+          'type': 'text',
+          'text': 'Bullet level one',
+          'list': 'bullet',
+          'indent': 1,
+        },
+        {'type': 'divider'},
         {'type': 'check', 'text': 'Задача выполнена', 'done': true},
+        {
+          'type': 'text',
+          'text': 'Completed nested child',
+          'list': 'number',
+          'indent': 1,
+        },
+        {'type': 'text', 'text': 'Sibling not completed', 'list': 'bullet'},
         {
           'type': 'table',
           'cells': [
@@ -71,6 +108,8 @@ void main() {
     final raw = String.fromCharCodes(bytes);
     expect(raw, startsWith('%PDF-1.'));
     expect(raw, contains('/ToUnicode'));
+    expect(raw, contains('Inter'));
+    expect(raw, contains('InterItalic-BoldItalic'));
     expect(raw, matches(RegExp(r'/Subtype\s*/Link\b')));
     expect(raw, contains('https://example.org/inline'));
     expect(raw, contains('https://example.org/card'));
@@ -78,6 +117,31 @@ void main() {
     expect(raw, isNot(matches(RegExp(r'/URI\s*\(file:'))));
     expect(RegExp(r'/Type\s*/Page\b').allMatches(raw).length, greaterThan(1));
     final sample = Platform.environment['MANGO_SAMPLE_PDF'];
+    if (sample != null) File(sample).writeAsBytesSync(bytes);
+  });
+  test('Long tables with cell styles remain selectable across pages', () async {
+    final note = Note(
+      id: 'long-table',
+      title: 'Long table',
+      blocks: [
+        {
+          'type': 'table',
+          'cells': [
+            ['Index', 'Description'],
+            ...List.generate(180, (i) => ['${i + 1}', 'Source row ${i + 1}']),
+          ],
+          'cellStyles': {
+            '1:1': {'bold': true, 'italic': true, 'align': 'right'},
+          },
+        },
+      ],
+    );
+    final bytes = await NoteExporter.toPdfBytes(note);
+    final raw = String.fromCharCodes(bytes);
+    expect(raw, contains('/ToUnicode'));
+    expect(raw, contains('InterItalic-BoldItalic'));
+    expect(RegExp(r'/Type\s*/Page\b').allMatches(raw).length, greaterThan(1));
+    final sample = Platform.environment['MANGO_SAMPLE_TABLE_PDF'];
     if (sample != null) File(sample).writeAsBytesSync(bytes);
   });
 }

@@ -5,17 +5,18 @@
 
   [![Windows](https://img.shields.io/badge/Windows-x64-64748b?style=flat-square)](#скачать)
   [![Android](https://img.shields.io/badge/Android-9%2B-64748b?style=flat-square)](#скачать)
-  [![Stable release](https://img.shields.io/badge/stable-1.12.8-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.8)
+  [![Stable release](https://img.shields.io/badge/stable-1.13.0-f59e0b?style=flat-square)](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.13.0)
 
   **[Скачать](#скачать) · [Что умеет Mango](#возможности) · [English](#english)**
 </div>
 
-## Что нового в 1.12.8
+## Что нового в 1.13.0
 
-- Вставляйте таблицы из Excel, веб-страниц и Markdown: каждую ячейку можно сразу редактировать.
-- У таблиц стали уже полосы выбора строк и столбцов. Толщина сетки не изменилась.
-- Настройки обновлений занимают меньше места. В экспорте «Отправить копию» копирует заметку без второго меню.
-- При увеличении фотография остаётся внутри скруглённой рамки.
+- Редактор распознаёт привычные сокращения Markdown и внутренние ссылки `[[Заметка]]` и `[[Заметка|подпись]]`: после завершения видны только текст и оформление. Добавлен Inter, улучшено выделение нескольких пунктов списка на Android.
+- Таблицы без внешних полос: автоматически распределяют ширину, растут по содержимому ячеек; столбцы можно перетаскивать за вертикальную линию. Компактные действия доступны для активной таблицы, ячейки поддерживают вертикальное выравнивание.
+- При увеличении картинки все углы остаются внутри скруглённого контура. HTML-экспорт сохраняет вложенность списков и интерактивные чекбоксы; PDF лучше передаёт структуру заметки и оформление.
+- Повторное нажатие Ctrl+Alt+Q на Windows закрывает окно Quick Note после сохранения, а свёрнутое окно возвращает на экран.
+- Через 5 секунд после запуска Mango проверяет наличие новой стабильной версии. Уведомление с версией и изменениями появляется по центру; скачивание только по нажатию «Обновить», никаких фоновых установок. Отдельный раздел настроек обновлений убран.
 
 ### Уже в Mango
 
@@ -45,20 +46,30 @@
 - **Ваши данные.** Локальное хранение, защищённые заметки, резервные копии, экспорт в PDF, HTML, Markdown и TXT. Облако необязательно.
 
 <p align="center"><img src="docs/screenshots/windows-dark.png" width="720" alt="Реальный интерфейс редактора MANGOnotes в тёмной теме"></p>
-<p align="center"><sub>Интерфейс Windows — демонстрационная заметка из тестовой сборки.</sub></p>
+<p align="center"><sub>Интерфейс Windows — демонстрационная заметка из предыдущей стабильной сборки.</sub></p>
 
 ## Скачать
 
-Актуальная версия — **[1.12.8](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.12.8)**.
+Актуальная версия — **[1.13.0](https://github.com/KTL-deep/MANGOnotes/releases/tag/v1.13.0)**.
 
 | Платформа | Скачать |
 |---|---|
-| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Windows-x64-portable.zip) |
-| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Android-arm64-v8a.apk) |
+| Windows x64 | [Установщик EXE](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Windows-x64-portable.zip) |
+| Android 9+ (ARM64) · Mango | [APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Android-arm64-v8a.apk) |
 
 ## Обновление Android и Windows
 
-Mango 1.12.8 устанавливается поверх совместимых официальных сборок 1.11.0, 1.12.0, 1.12.1, 1.12.2, 1.12.3, 1.12.4, 1.12.5, 1.12.6 и 1.12.7. Перед обновлением сделайте резервную копию; не удаляйте приложение. Версию 1.12.7 необходимо установить вручную один раз: она добавляет доверенный ключ издателя и версионную структуру Windows Setup. Следующие подписанные обновления можно получать автоматически после отдельного включения этой функции. Начиная с 1.12.2 в релизе остаётся **один APK** — MANGOnotes-Android-arm64-v8a.apk. Если раньше был Mango Voice, установите этот файл поверх существующего приложения и смените фильтр автообновления. Пакет приложения и подпись сохраняются.
+Перед обновлением сделайте резервную копию и не удаляйте установленное приложение. Mango 1.13.0 можно установить поверх совместимой официальной версии; при отсутствии уведомления скачайте установщик, архив или APK по ссылкам выше. Начиная с 1.12.2 в релизе остаётся **один APK** — MANGOnotes-Android-arm64-v8a.apk. Пакет приложения и подпись сохраняются.
+
+В Mango 1.13.0 проверка новой стабильной версии выполняется один раз при каждом запуске, примерно через 5 секунд. Если найдено обновление, появляется окно «Доступно обновление» с номером версии и изменениями. «Позже» откладывает предложение до следующего запуска; только «Обновить» разрешает загрузку конкретной версии с проверкой подписи. Никаких фоновых скачиваний и постоянного разрешения на установку нет.
+
+- **Windows Portable и Setup для текущего пользователя:** проверенная версия устанавливается после обычного выхода и успешного сохранения заметок; неподдерживаемые установки и Setup для всех пользователей обновляются вручную.
+- **Android:** после скачивания и проверки нажмите «Установить» и подтвердите действие в системном окне Android. Разрешение на установку из источника, если требуется, включается только пользователем.
+
+[Подробнее о проверке и восстановлении](docs/UPDATE_SECURITY.md).
+
+<p align="center"><img src="docs/screenshots/update-android-dark.png" width="220" alt="Уведомление о новой версии Mango в тёмной теме"></p>
+<p align="center"><sub>Пример нового уведомления на тестовых данных.</sub></p>
 
 Вход через Google и обмен с Google Диском недоступны на обеих платформах. Если у вас уже настроен Nextcloud / WebDAV, он сохраняется. Если ранее был выбран Google Диск, приложение приостанавливает обмен; выберите локальную работу или Nextcloud явно. Данные не переносятся между облаками автоматически.
 
@@ -68,21 +79,21 @@ Mango 1.12.8 устанавливается поверх совместимых 
 
 ## Конфиденциальность
 
-Mango не требует облачного аккаунта для локальной работы. Запись и распознавание выполняются на устройстве. Синхронизация подключается только по вашему выбору. Текущие защищённые заметки не синхронизируются; ранее отправленные копии могут остаться в истории облака. Отключение обмена не удаляет облачные файлы. Проверка обновлений по умолчанию отправляет анонимный HTTPS-запрос к официальному GitHub Release API; GitHub получает обычные сетевые метаданные. Заметки, учётные данные и телеметрия не отправляются. Проверку можно отключить в настройках. Автоматическая загрузка отдельно выключена по умолчанию; она обращается только к официальным GitHub-файлам обновления. [Политика конфиденциальности](https://ktl-deep.github.io/MANGOnotes/privacy.html).
+Mango не требует облачного аккаунта для локальной работы. Запись и распознавание выполняются на устройстве. Синхронизация подключается только по вашему выбору. Текущие защищённые заметки не синхронизируются; ранее отправленные копии могут остаться в истории облака. Отключение обмена не удаляет облачные файлы. Один раз через 5 секунд после запуска отправляется анонимный HTTPS-запрос к официальному GitHub Release API. GitHub получает обычные сетевые метаданные, но не заметки, учётные данные и телеметрию. Пакеты обновления скачиваются только после нажатия «Обновить» и только с официальных GitHub-адресов. [Политика конфиденциальности](https://ktl-deep.github.io/MANGOnotes/privacy.html).
 
 ## Сборка из исходников
 
 Разработчикам: [сборка, подпись и устройство проекта](docs/BUILD.md) · [подробный справочник возможностей](docs/PRODUCT_REFERENCE.md) · [архитектура](ARCHITECTURE.md) · [Nextcloud](WEBDAV_V2.md) · [архив Google Drive](archive/google-drive/README.md) · [TinyASR и лицензии](docs/tinyasr.md) · [тестирование](TEST_PLAN.md) · [изменения версий](CHANGELOG.md).
 
-Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/SHA256SUMS.txt).
+Исходное приложение: [MIT](LICENSE). Совмещённые сборки с TinyASR: [GPLv3 или более поздняя версия](native/tinyasr/LICENSE), с сохранением исходных уведомлений MIT и лицензий сторонних компонентов. [Соответствующий исходный код релиза](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-corresponding-source.zip) · [Контрольные суммы](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/SHA256SUMS.txt).
 
 ## English
 
 **MANGOnotes** is a compact, offline-first note-taking app for Windows and Android: rich-text editing, folders and tags, backlinks, search, checklists, tables, attachments, voice recordings, local backups and optional cloud sync.
 
-Download **v1.12.8**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.12.8/MANGOnotes-Android-arm64-v8a.apk).
+Download **v1.13.0**: [Windows installer](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Windows-x64-Setup.exe) · [portable ZIP](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Windows-x64-portable.zip) · [Mango APK](https://github.com/KTL-deep/MANGOnotes/releases/download/v1.13.0/MANGOnotes-Android-arm64-v8a.apk).
 
-Hold to record, release to save, swipe up to lock, or swipe left to cancel. A compact live signal and Android voice widget simplify capture; audio remains available even if local transcription cannot run. The recording scrim is 75%. Windows and Android check for newer stable releases at startup no more than once per day; automatic checking can be disabled or run manually in settings. Automatic download is separately opt-in. Supported Windows Portable and current-user Setup install verified updates only on normal exit; all-users Setup remains manual. Android ARM64 requires the system installation confirmation. The anonymous GitHub API request exposes normal network metadata to GitHub, not notes, credentials or telemetry. System folders animate smoothly, one plus creates either folder type, grouping opens directly on both platforms, and editor Undo/Redo uses a shared history (Ctrl+Z / Ctrl+Alt+Z).
+Hold to record, release to save, swipe up to lock, or swipe left to cancel. A compact live signal and Android voice widget simplify capture; audio remains available even if local transcription cannot run. The recording scrim is 75%. Windows and Android check once per cold launch, about five seconds after startup. If a newer stable release is available, a centered notice explains what's new. No packages are downloaded until you tap Update, which authorizes only that release; Later dismisses the notice for this session. Supported Windows Portable and current-user Setup install verified updates only on normal exit; all-users Setup and unsupported installations remain manual. Android ARM64 requires tapping Install and confirming in the system installer. The anonymous GitHub API request exposes normal network metadata to GitHub, not notes, credentials or telemetry. System folders animate smoothly, one plus creates either folder type, grouping opens directly on both platforms, and editor Undo/Redo uses a shared history (Ctrl+Z / Ctrl+Alt+Z).
 
 One Android edition: **Mango**, with Nextcloud/WebDAV and local TinyASR transcription, like Windows. Starting with v1.12.2, only the canonical MANGOnotes-Android-arm64-v8a.apk is offered. Former Mango Voice users should switch their updater filter to this filename; the package identity and signing certificate are unchanged. Google Drive is paused on both platforms without deleting local or remote data; formerly active Drive profiles require an explicit choice of local mode or Nextcloud. Back up before updating over the installed version.
 

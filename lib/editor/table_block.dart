@@ -43,6 +43,15 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
   int endRow = 0;
   int endCol = 0;
   int _structureVersion = 0;
+  GlobalKey _gridLayoutKey=GlobalKey();
+  // intrinsicHeight first measures cells naturally then lays each out at full
+  // row height. Its second pass does not depend on child size; explicit
+  // invalidation is required when editable content changes.
+  void _invalidateGridLayout() {
+    _gridLayoutKey.currentContext?.findRenderObject()?.markNeedsLayout();
+  }
+  bool _controlsVisible=false;
+  (int,int)? _rangeOrigin;
 
   final Map<String, SearchHighlightController> _controllers = {};
   final Map<String, FocusNode> _focuses = {};
@@ -88,6 +97,12 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       return existing;
     }
     final ctrl = SearchHighlightController(text: text);
+    var previousText=text;
+    ctrl.addListener(() {
+      if(ctrl.text==previousText) return;
+      previousText=ctrl.text;
+      _invalidateGridLayout();
+    });
     _controllers[k] = ctrl;
     return ctrl;
   }
@@ -101,6 +116,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       );
       node.addListener(() {
         if (node.hasFocus && mounted) {
+          if (!_controlsVisible) setState(()=>_controlsVisible=true);
+          if (_rangeOrigin != null || isCellSelected(r,c)) return;
           if (anchorRow != r || anchorCol != c) {
             setState(() {
               anchorRow = r;
@@ -124,6 +141,11 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       f.dispose();
     }
     _focuses.clear();
+    _rangeOrigin=null;
+    _resizePreview=null;
+    _resizeStart=null;
+    _resizeBlock=null;
+    _gridLayoutKey=GlobalKey();
     _structureVersion++;
     _clampSelection();
   }
@@ -238,16 +260,66 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     }
   }
 
-  // Compact rails are real layout dimensions, not just thinner glyphs.
-  static const double _rowSelectionRailWidth = 14;
-  static const double _columnSelectionRailHeight = 12;
-  static const double _tableWidthResizeZone = 12;
   static const double _defaultColWidth = 165.0;
   static const double _minColWidth = 72.0;
-  static const double _maxColWidth = 540.0;
+  static const double _maxColWidth = 4096.0;
   double? _lastAvailableWidth;
+  Map<String,dynamic>? _resizeBlock;
+  List<double>? _resizePreview;
+  List<double>? _resizeStart;
+  void _startColumnDrag() {
+    _resizeBlock=widget.block;
+    _resizeStart=_colWidths();
+    _resizePreview=List.of(_resizeStart!);
+  }
+  void _endColumnDrag({bool cancel=false}) {
+    if (!identical(_resizeBlock,widget.block)) return;
+    final widths=_resizePreview;
+    final start=_resizeStart;
+    final changed=!cancel && widths!=null && start!=null &&
+        List.generate(widths.length,(i)=>(widths[i]-start[i]).abs()).any((d)=>d>.25);
+    setState(() {
+      if(changed) _saveColWidths(widths);
+      _resizePreview=null;
+      _resizeStart=null;
+      _resizeBlock=null;
+    });
+    if(changed) widget.onChanged();
+  }
+  Widget _resizeBoundary(int c, double right) => Positioned(
+    top:0,bottom:0,right:right,
+    width:8,
+    child:MouseRegion(cursor:SystemMouseCursors.resizeColumn,
+      child:Listener(
+        behavior:HitTestBehavior.opaque,
+        onPointerCancel:(_)=>_endColumnDrag(cancel:true),
+        onPointerUp:(_)=>_endColumnDrag(),
+        child:GestureDetector(
+        key:ValueKey('tbl-grid-resize-$blockId-$c'),
+        behavior:HitTestBehavior.translucent,
+        onHorizontalDragStart:(_)=>_startColumnDrag(),
+        onHorizontalDragUpdate:(d) {
+          if(!identical(_resizeBlock,widget.block)) return;
+          final widths=_resizePreview!;
+          final delta=d.delta.dx;
+          final next=(widths[c]+delta).clamp(_minColWidth,_maxColWidth);
+          var actual=next-widths[c];
+          if (c+1<widths.length) {
+            actual=actual.clamp(widths[c+1]-_maxColWidth,widths[c+1]-_minColWidth);
+          }
+          setState(() {
+            widths[c]+=actual;
+            if(c+1<widths.length) widths[c+1]-=actual;
+          });
+        },
+        onHorizontalDragEnd:(_)=>scheduleMicrotask(()=>_endColumnDrag(cancel:true)),
+        onHorizontalDragCancel:()=>_endColumnDrag(cancel:true),
+      )),
+    ),
+  );
 
   List<double> _colWidths([double? availableWidth]) {
+    if (_resizePreview != null && identical(_resizeBlock,widget.block)) return List.of(_resizePreview!);
     final effWidth = availableWidth ?? _lastAvailableWidth;
     final raw = widget.block['colWidths'];
     final widths = <double>[];
@@ -259,8 +331,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       }
     } else if (effWidth != null && effWidth.isFinite && colCount > 0) {
       // By default, fit the table cleanly to the available screen/editor width.
-      const handlesReserve = _rowSelectionRailWidth + _tableWidthResizeZone + 4;
-      final targetCol = ((effWidth - handlesReserve) / colCount)
+      final targetCol = (effWidth / colCount)
           .clamp(_minColWidth, _maxColWidth);
       return List<double>.filled(colCount, targetCol);
     }
@@ -506,7 +577,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     widget.onChanged();
   }
 
-  void _applyFormatting({bool? bold, bool? italic, String? align}) {
+  void _applyFormatting({bool? bold, bool? italic, String? align, String? verticalAlign}) {
+    _invalidateGridLayout();
     setState(() {
       TableUtils.applyStyleToSelection(
         widget.block,
@@ -514,6 +586,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
         toggleBold: bold,
         toggleItalic: italic,
         align: align,
+        verticalAlign: verticalAlign,
       );
     });
     widget.onChanged();
@@ -540,434 +613,218 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     super.dispose();
   }
 
+  List<PopupMenuEntry<String>> _tableActions({int? row,int? col}) {
+    final r=row ?? anchorRow;
+    final c=col ?? anchorCol;
+    PopupMenuItem<String> item(String value, String en, String ru) =>
+        PopupMenuItem(value: value, child: Text(lib.t(en, ru)));
+    return [
+      item('select_row', 'Select row', 'Выделить строку'),
+      item('select_col', 'Select column', 'Выделить столбец'),
+      item('select_all', 'Select table', 'Выделить таблицу'),
+      item('range_end', 'Select range (tap end cell)', 'Выделить диапазон (нажать конечную ячейку)'),
+      const PopupMenuDivider(),
+      item('row_above', 'Insert row above', 'Строка сверху'),
+      item('row_below', 'Insert row below', 'Строка снизу'),
+      item('col_left', 'Insert column left', 'Столбец слева'),
+      item('col_right', 'Insert column right', 'Столбец справа'),
+      if (rowCount > 1) item('remove_row', 'Remove row', 'Удалить строку'),
+      if (colCount > 1) item('remove_col', 'Remove column', 'Удалить столбец'),
+      if (r > 0) item('row_up', 'Move row up', 'Переместить строку вверх'),
+      if (r < rowCount - 1) item('row_down', 'Move row down', 'Переместить строку вниз'),
+      if (c > 0) item('col_move_left', 'Move column left', 'Переместить столбец влево'),
+      if (c < colCount - 1) item('col_move_right', 'Move column right', 'Переместить столбец вправо'),
+      const PopupMenuDivider(),
+      item('bold', 'Bold cell', 'Жирный'),
+      item('italic', 'Italic cell', 'Курсив'),
+      item('align', 'Align center / left', 'По центру / по левому краю'),
+      for (final (value, icon, en, ru) in [
+        ('top', Icons.vertical_align_top, 'Align top', 'По верхнему краю'),
+        ('middle', Icons.vertical_align_center, 'Align middle', 'По середине'),
+        ('bottom', Icons.vertical_align_bottom, 'Align bottom', 'По нижнему краю'),
+      ])
+        PopupMenuItem<String>(
+          value:'vertical_$value',
+          child:Row(children:[Icon(icon,size:18),const SizedBox(width:8),
+            Expanded(child:Text(lib.t(en,ru)))]),
+        ),
+      item('copy_sel', 'Copy selected cells', 'Копировать выделенное'),
+      item('copy_all', 'Copy table', 'Копировать таблицу'),
+      item('paste_tsv', 'Paste from Excel (TSV)', 'Вставить из Excel (TSV)'),
+      item('resize_col', 'Column width', 'Ширина столбца'),
+      item('resize_table', 'Table width', 'Ширина таблицы'),
+      item('reset_width', 'Reset table width', 'Сбросить ширину таблицы'),
+      item('to_text', 'Convert table to text', 'Преобразовать таблицу в текст'),
+    ];
+  }
+
+  Future<void> _resizeDialog({required bool table}) async {
+    final block=widget.block;
+    final restore=widget.restoreVersion;
+    final structure=_structureVersion;
+    final column=anchorCol;
+    final current = _colWidths();
+    final count = colCount;
+    final start = table ? current.reduce((a,b) => a+b) : current[column];
+    final min = table ? _minColWidth * count : _minColWidth;
+    final max = math.max(start*1.5, math.max(540.0,_lastAvailableWidth ?? 0)*(table?count:1)).clamp(min,_maxColWidth*(table?count:1));
+    var value = start;
+    final width = await showDialog<double>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
+        title: Text(table ? lib.t('Table width','Ширина таблицы') :
+          lib.t('Column width','Ширина столбца')),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('${value.round()}'),
+          Slider(value: value.clamp(min,max), min:min, max:max,
+            onChanged:(v)=>update(()=>value=v)),
+        ]),
+        actions: [
+          TextButton(onPressed:()=>Navigator.pop(context), child:Text(lib.t('Cancel','Отмена'))),
+          TextButton(onPressed:()=>Navigator.pop(context,value), child:Text(lib.t('Apply','Применить'))),
+        ],
+      )),
+    );
+    if (!mounted || !identical(widget.block,block) ||
+        widget.restoreVersion!=restore || _structureVersion!=structure ||
+        width == null || (width-start).abs() < .25) return;
+    if (table) {
+      final widths=_colWidths();
+      var remaining=width-start;
+      for (var pass=0; pass<count && remaining.abs()>.05;pass++) {
+        final adjustable=[for(var i=0;i<count;i++)
+          if(remaining>0 ? widths[i]<_maxColWidth : widths[i]>_minColWidth) i];
+        if(adjustable.isEmpty) break;
+        final delta=remaining/adjustable.length;
+        for(final i in adjustable) {
+          final next=(widths[i]+delta).clamp(_minColWidth,_maxColWidth);
+          remaining-=next-widths[i];
+          widths[i]=next;
+        }
+      }
+      setState(()=>_saveColWidths(widths));
+    } else {
+      resizeColumn(column,width-start);
+    }
+    widget.onChanged();
+  }
+
+  Future<void> _runTableAction(String action, {int? row, int? col}) async {
+    // When invoked from a cell, use that cell for structural actions. Selection
+    // and clipboard actions retain the currently selected range.
+    if (action == 'range_end') {
+      _rangeOrigin = (row ?? anchorRow,col ?? anchorCol);
+      return;
+    }
+    _rangeOrigin=null;
+    const rangeActions = {'bold','italic','align','vertical_top','vertical_middle','vertical_bottom','copy_sel','copy_all'};
+    if (row != null && col != null && (!rangeActions.contains(action) || !isCellSelected(row,col))) {
+      setState(() { anchorRow=endRow=row; anchorCol=endCol=col; });
+    }
+    switch (action) {
+      case 'select_row': selectRow(row ?? anchorRow);
+      case 'select_col': selectColumn(col ?? anchorCol);
+      case 'select_all': selectAll();
+      case 'row_above': insertRowAt(row ?? anchorRow);
+      case 'row_below': insertRowAt((row ?? anchorRow)+1);
+      case 'col_left': insertColumnAt(col ?? anchorCol);
+      case 'col_right': insertColumnAt((col ?? anchorCol)+1);
+      case 'remove_row': removeActiveRow();
+      case 'remove_col': removeActiveColumn();
+      case 'row_up': moveActiveRow(-1);
+      case 'row_down': moveActiveRow(1);
+      case 'col_move_left': moveActiveColumn(-1);
+      case 'col_move_right': moveActiveColumn(1);
+      case 'bold': _applyFormatting(bold:true);
+      case 'italic': _applyFormatting(italic:true);
+      case 'align':
+        final style=TableUtils.cellStyle(widget.block,anchorRow,anchorCol);
+        _applyFormatting(align:style['align']=='center'?'left':'center');
+      case 'vertical_top': _applyFormatting(verticalAlign:'top');
+      case 'vertical_middle': _applyFormatting(verticalAlign:'middle');
+      case 'vertical_bottom': _applyFormatting(verticalAlign:'bottom');
+      case 'copy_sel': await copySelection();
+      case 'copy_all': await copySelection(entireTable:true);
+      case 'paste_tsv': await pasteFromExcel();
+      case 'resize_col': await _resizeDialog(table:false);
+      case 'resize_table': await _resizeDialog(table:true);
+      case 'reset_width': resetTableWidths();
+      case 'to_text': widget.onConvertToText();
+    }
+  }
+
+  Future<void> _openTableActions(Offset point, int row, int col) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final local = overlay.globalToLocal(point);
+    final action=await showMenu<String>(context:context,
+      position:RelativeRect.fromRect(Rect.fromLTWH(local.dx,local.dy,1,1),
+        Offset.zero & overlay.size),
+      items:_tableActions(row:row,col:col));
+    if (mounted && action != null) {
+      await _runTableAction(action,row:row,col:col);
+    }
+  }
+
+  Widget _toolbarButton(String id,IconData icon,String hint,VoidCallback action) =>
+      IconButton(key:ValueKey('tbl-$id-$blockId'),tooltip:hint,
+        icon:Icon(icon,size:17), onPressed:action,
+        constraints:const BoxConstraints.tightFor(width:40,height:36),
+        padding:EdgeInsets.zero);
+  Widget _toolbarMenu(String id,IconData icon,String hint,Set<String>? choices) =>
+      PopupMenuButton<String>(
+          key:ValueKey('tbl-$id-$blockId'),tooltip:hint,
+          padding:EdgeInsets.zero,icon:Icon(icon,size:17),
+          iconSize:17,
+          onSelected:_runTableAction,
+          itemBuilder:(_)=>choices==null ? _tableActions() :
+            _tableActions().where((entry)=>entry is PopupMenuItem<String> &&
+              choices.contains(entry.value)).toList(),
+      );
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     _clampSelection();
-    final activeStyle = TableUtils.cellStyle(widget.block, anchorRow, anchorCol);
-    final multiSelection = maxRow > minRow || maxCol > minCol;
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        _lastAvailableWidth = constraints.maxWidth;
-        final widths = _colWidths(constraints.maxWidth);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: IntrinsicHeight(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Table(
-                      key: ValueKey(
-                        '$blockId-${widget.restoreVersion}-$_structureVersion',
-                      ),
-                      columnWidths: {
-                        0: const FixedColumnWidth(_rowSelectionRailWidth),
-                        for (int c = 0; c < colCount; c++)
-                          c + 1: FixedColumnWidth(widths[c]),
-                      },
-                  border: TableBorder.all(
-                    color: cs.outlineVariant.withValues(alpha: .75),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  children: [
-                    // Column selection handle header row + per-column width drag handle
-                    TableRow(
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainerLow.withValues(alpha: .85),
-                      ),
-                      children: [
-                        Tooltip(
-                          message: lib.t(
-                            'Select entire table',
-                            'Выделить всю таблицу',
-                          ),
-                          child: InkWell(
-                            key: ValueKey('tbl-all-$blockId'),
-                            onTap: selectAll,
-                            child: SizedBox(
-                              height: _columnSelectionRailHeight,
-                              child: Icon(
-                                Icons.select_all,
-                                size: 11,
-                                color: (minRow == 0 &&
-                                        maxRow == rowCount - 1 &&
-                                        minCol == 0 &&
-                                        maxCol == colCount - 1)
-                                    ? cs.primary
-                                    : cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ),
-                        for (int c = 0; c < colCount; c++)
-                          SizedBox(
-                            height: _columnSelectionRailHeight,
-                            child: Stack(
-                              children: [
-                                Positioned.fill(
-                                  child: Tooltip(
-                                    message: lib.t(
-                                      'Select column ${c + 1}',
-                                      'Выделить столбец ${c + 1}',
-                                    ),
-                                    child: InkWell(
-                                      key: ValueKey('tbl-col-$blockId-$c'),
-                                      onTap: () => selectColumn(c),
-                                      child: Container(
-                                        alignment: Alignment.center,
-                                        color: (minRow == 0 &&
-                                                maxRow == rowCount - 1 &&
-                                                c >= minCol &&
-                                                c <= maxCol)
-                                            ? cs.primary.withValues(alpha: .16)
-                                            : null,
-                                        child: Container(
-                                          width: 24,
-                                          height: 3,
-                                          decoration: BoxDecoration(
-                                            color: c >= minCol && c <= maxCol
-                                                ? cs.primary
-                                                : cs.outlineVariant,
-                                            borderRadius: BorderRadius.circular(
-                                              2,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  right: 0,
-                                  top: 0,
-                                  bottom: 0,
-                                  width: 10,
-                                  child: Tooltip(
-                                    message: lib.t(
-                                      'Drag to resize column',
-                                      'Потяните для изменения ширины столбца',
-                                    ),
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.resizeColumn,
-                                      child: GestureDetector(
-                                        key: ValueKey(
-                                          'tbl-col-resize-$blockId-$c',
-                                        ),
-                                        behavior: HitTestBehavior.opaque,
-                                        onHorizontalDragUpdate: (d) =>
-                                            resizeColumn(c, d.delta.dx),
-                                        onHorizontalDragEnd: (_) =>
-                                            widget.onChanged(),
-                                        child: Align(
-                                          alignment: Alignment.centerRight,
-                                          child: Container(
-                                            width: 2,
-                                            height: 12,
-                                            margin: const EdgeInsets.only(
-                                              right: 1,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: cs.outlineVariant
-                                                  .withValues(alpha: .8),
-                                              borderRadius:
-                                                  BorderRadius.circular(2),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                    // Data rows
-                    for (int r = 0; r < rowCount; r++)
-                      TableRow(
-                        decoration: BoxDecoration(
-                          color: r == 0 ? cs.surfaceContainerLow : null,
-                        ),
-                        children: [
-                          Tooltip(
-                            message: lib.t(
-                              'Select row ${r + 1}',
-                              'Выделить строку ${r + 1}',
-                            ),
-                            child: InkWell(
-                              key: ValueKey('tbl-row-$blockId-$r'),
-                              onTap: () => selectRow(r),
-                              child: Container(
-                                height: 40,
-                                alignment: Alignment.center,
-                                color: (minCol == 0 &&
-                                        maxCol == colCount - 1 &&
-                                        r >= minRow &&
-                                        r <= maxRow)
-                                    ? cs.primary.withValues(alpha: .16)
-                                    : null,
-                                child: Container(
-                                  width: 3,
-                                  height: 18,
-                                  decoration: BoxDecoration(
-                                    color: r >= minRow && r <= maxRow
-                                        ? cs.primary
-                                        : cs.outlineVariant,
-                                    borderRadius: BorderRadius.circular(2),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          for (int c = 0; c < colCount; c++)
-                            _buildCell(r, c, cs),
-                        ],
-                      ),
-                  ],
-                ),
-                Tooltip(
-                  message: lib.t(
-                    'Drag to resize table width (double-click to reset)',
-                    'Потяните для изменения ширины таблицы (двойной клик — сброс)',
-                  ),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.resizeLeftRight,
-                    child: GestureDetector(
-                      key: ValueKey('tbl-width-resize-$blockId'),
-                      behavior: HitTestBehavior.opaque,
-                      onHorizontalDragUpdate: (d) =>
-                          resizeTableWidth(d.delta.dx),
-                      onHorizontalDragEnd: (_) => widget.onChanged(),
-                      onDoubleTap: resetTableWidths,
-                      child: Container(
-                        width: _tableWidthResizeZone,
-                        alignment: Alignment.center,
-                        child: Container(
-                          width: 3,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: cs.outlineVariant.withValues(alpha: .8),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+    return LayoutBuilder(builder: (context, constraints) {
+      _lastAvailableWidth=constraints.maxWidth;
+      final widths=_colWidths(constraints.maxWidth);
+      return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        SingleChildScrollView(scrollDirection:Axis.horizontal,
+          child:Stack(children:[Table(
+            key: _gridLayoutKey,
+            columnWidths:{for(int c=0;c<colCount;c++) c:FixedColumnWidth(widths[c])},
+            border:TableBorder.all(color:cs.outlineVariant.withValues(alpha:.75),
+                borderRadius:BorderRadius.circular(12)),
+            children:[
+              for(int r=0;r<rowCount;r++) TableRow(
+                decoration:BoxDecoration(color:r==0?cs.surfaceContainerLow:null),
+                children:[for(int c=0;c<colCount;c++) _buildCell(r,c,cs)],
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 2,
-          runSpacing: 2,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            TextButton.icon(
-              onPressed: () => insertRowAt(rowCount),
-              icon: const Icon(Icons.add, size: 13),
-              label: Text(
-                lib.t('Row', 'Строка'),
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () => insertColumnAt(colCount),
-              icon: const Icon(Icons.add, size: 13),
-              label: Text(
-                lib.t('Column', 'Столбец'),
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-            if (rowCount > 1)
-              IconButton(
-                tooltip: lib.t('Remove row', 'Удалить строку'),
-                onPressed: removeActiveRow,
-                icon: const Icon(Icons.remove, size: 14),
-              ),
-            if (colCount > 1)
-              IconButton(
-                tooltip: lib.t('Remove column', 'Удалить столбец'),
-                onPressed: removeActiveColumn,
-                icon: const Icon(Icons.view_column_outlined, size: 14),
-              ),
-            const SizedBox(width: 4),
-            IconButton(
-              tooltip: lib.t('Bold cell', 'Жирный в ячейке'),
-              onPressed: () => _applyFormatting(bold: true),
-              icon: const Icon(Icons.format_bold, size: 15),
-              style: IconButton.styleFrom(
-                foregroundColor: activeStyle['bold'] == true
-                    ? cs.primary
-                    : cs.onSurfaceVariant,
-              ),
-            ),
-            IconButton(
-              tooltip: lib.t('Italic cell', 'Курсив в ячейке'),
-              onPressed: () => _applyFormatting(italic: true),
-              icon: const Icon(Icons.format_italic, size: 15),
-              style: IconButton.styleFrom(
-                foregroundColor: activeStyle['italic'] == true
-                    ? cs.primary
-                    : cs.onSurfaceVariant,
-              ),
-            ),
-            IconButton(
-              tooltip: lib.t('Align center', 'По центру'),
-              onPressed: () => _applyFormatting(
-                align: activeStyle['align'] == 'center' ? 'left' : 'center',
-              ),
-              icon: const Icon(Icons.format_align_center, size: 15),
-              style: IconButton.styleFrom(
-                foregroundColor: activeStyle['align'] == 'center'
-                    ? cs.primary
-                    : cs.onSurfaceVariant,
-              ),
-            ),
-            PopupMenuButton<String>(
-              key: ValueKey('tbl-menu-$blockId'),
-              tooltip: lib.t('Table actions', 'Действия с таблицей'),
-              icon: const Icon(Icons.more_horiz, size: 16),
-              onSelected: (v) async {
-                switch (v) {
-                  case 'row_above':
-                    insertRowAt(anchorRow);
-                  case 'row_below':
-                    insertRowAt(anchorRow + 1);
-                  case 'col_left':
-                    insertColumnAt(anchorCol);
-                  case 'col_right':
-                    insertColumnAt(anchorCol + 1);
-                  case 'row_up':
-                    moveActiveRow(-1);
-                  case 'row_down':
-                    moveActiveRow(1);
-                  case 'col_move_left':
-                    moveActiveColumn(-1);
-                  case 'col_move_right':
-                    moveActiveColumn(1);
-                  case 'copy_sel':
-                    await copySelection(entireTable: !multiSelection);
-                  case 'paste_tsv':
-                    await pasteFromExcel();
-                  case 'reset_width':
-                    resetTableWidths();
-                  case 'to_text':
-                    widget.onConvertToText();
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'row_above',
-                  child: Text(
-                    lib.t(
-                      'Insert row above',
-                      'Строка сверху',
-                    ),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'row_below',
-                  child: Text(
-                    lib.t(
-                      'Insert row below',
-                      'Строка снизу',
-                    ),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'col_left',
-                  child: Text(
-                    lib.t(
-                      'Insert column left',
-                      'Столбец слева',
-                    ),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'col_right',
-                  child: Text(
-                    lib.t(
-                      'Insert column right',
-                      'Столбец справа',
-                    ),
-                  ),
-                ),
-                const PopupMenuDivider(),
-                if (anchorRow > 0)
-                  PopupMenuItem(
-                    value: 'row_up',
-                    child: Text(lib.t('Move row up', 'Переместить строку вверх')),
-                  ),
-                if (anchorRow < rowCount - 1)
-                  PopupMenuItem(
-                    value: 'row_down',
-                    child: Text(
-                      lib.t('Move row down', 'Переместить строку вниз'),
-                    ),
-                  ),
-                if (anchorCol > 0)
-                  PopupMenuItem(
-                    value: 'col_move_left',
-                    child: Text(
-                      lib.t('Move column left', 'Переместить столбец влево'),
-                    ),
-                  ),
-                if (anchorCol < colCount - 1)
-                  PopupMenuItem(
-                    value: 'col_move_right',
-                    child: Text(
-                      lib.t('Move column right', 'Переместить столбец вправо'),
-                    ),
-                  ),
-                const PopupMenuDivider(),
-                PopupMenuItem(
-                  value: 'copy_sel',
-                  child: Text(
-                    lib.t(
-                      multiSelection ? 'Copy selected cells' : 'Copy table',
-                      multiSelection
-                          ? 'Копировать выделенные ячейки'
-                          : 'Копировать таблицу',
-                    ),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'paste_tsv',
-                  child: Text(
-                    lib.t(
-                      'Paste from Excel (TSV)',
-                      'Вставить из Excel (TSV)',
-                    ),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'reset_width',
-                  child: Text(
-                    lib.t('Reset table width', 'Сбросить ширину таблицы'),
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'to_text',
-                  child: Text(
-                    lib.t('Convert table to text', 'Преобразовать таблицу в текст'),
-                  ),
-                ),
-              ],
-            ),
+          for(int c=0;c<colCount;c++) _resizeBoundary(c,
+            c==colCount-1?0:math.max(0,widths.skip(c+1).fold<double>(0,(a,b)=>a+b)-4)),
+          ])),
+        Wrap(spacing:2,runSpacing:0,children:[
+          if (_controlsVisible) ...[
+            _toolbarButton('add-row',Icons.playlist_add,lib.t('Add row','Добавить строку'),
+              ()=>insertRowAt(anchorRow+1)),
+            _toolbarButton('add-col',Icons.view_column_outlined,lib.t('Add column','Добавить столбец'),
+              ()=>insertColumnAt(anchorCol+1)),
+            _toolbarMenu('delete',Icons.delete_outline,lib.t('Delete row / column','Удалить строку / столбец'),
+              const {'remove_row','remove_col'}),
+            _toolbarMenu('select',Icons.select_all,lib.t('Select table area','Выделить область таблицы'),
+              const {'select_row','select_col','select_all','range_end'}),
+            _toolbarMenu('format',Icons.format_bold,lib.t('Format cells','Форматировать ячейки'),
+              const {'bold','italic','align','vertical_top','vertical_middle','vertical_bottom'}),
           ],
-        ),
-      ],
-    );
-      },
-    );
+          _toolbarMenu('menu',Icons.more_horiz,lib.t('Table actions','Действия с таблицей'),
+            _controlsVisible ? const {'row_above','col_left','row_up','row_down',
+              'col_move_left','col_move_right','copy_sel','copy_all','paste_tsv',
+              'resize_col','resize_table','reset_width','to_text'} : null),
+        ]),
+      ]);
+    });
   }
 
   final _findCellKeys = <(int, int), GlobalKey>{};
@@ -989,15 +846,17 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       _ => TextAlign.start,
     };
     final ctrl = _ctrlFor(r, c)..searchQuery = widget.globalSearch;
-    return GestureDetector(
-      key: widget.findCells.contains((r, c))
-          ? _findCellKeys.putIfAbsent((r, c), () => GlobalKey())
-          : null,
-      behavior: HitTestBehavior.translucent,
-      onTapDown: (_) {
+    void activateCell() {
+      _controlsVisible=true;
         final shift = HardwareKeyboard.instance.isShiftPressed;
         setState(() {
-          if (shift) {
+          if (_rangeOrigin != null) {
+            anchorRow=_rangeOrigin!.$1;
+            anchorCol=_rangeOrigin!.$2;
+            endRow=r;
+            endCol=c;
+            _rangeOrigin=null;
+          } else if (shift) {
             endRow = r;
             endCol = c;
           } else {
@@ -1007,6 +866,24 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
             endCol = c;
           }
         });
+    }
+    final vertical = switch (style['verticalAlign']) {
+      'middle' => Alignment.centerLeft,
+      'bottom' => Alignment.bottomLeft,
+      _ => Alignment.topLeft,
+    };
+    return TableCell(
+      verticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+      child: GestureDetector(
+      key: widget.findCells.contains((r, c))
+          ? _findCellKeys.putIfAbsent((r, c), () => GlobalKey())
+          : null,
+      behavior: HitTestBehavior.translucent,
+      onLongPressStart: (d) => _openTableActions(d.globalPosition,r,c),
+      onSecondaryTapDown: (d) => _openTableActions(d.globalPosition,r,c),
+      onTap: () {
+        activateCell();
+        _focusFor(r,c).requestFocus();
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1016,23 +893,34 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
               : selected
               ? cs.primary.withValues(alpha: isAnchor ? .12 : .18)
               : null,
-          border: isAnchor
-              ? Border.all(color: cs.primary.withValues(alpha: .6), width: 1.2)
-              : null,
         ),
-        child: TextFormField(
+        foregroundDecoration: isAnchor ? BoxDecoration(
+          border: Border.all(color: cs.primary.withValues(alpha: .6), width: 1.2),
+        ) : null,
+        child: Align(
+          alignment: vertical,
+          child: TextFormField(
           key: ValueKey('$blockId-$r-$c'),
+          onTap: activateCell,
           contextMenuBuilder: (context,state) =>
               AdaptiveTextSelectionToolbar.buttonItems(
                 anchors:state.contextMenuAnchors,
-                buttonItems:documentSelectionItems(context,state.contextMenuButtonItems)
+                buttonItems:[
+                  ContextMenuButtonItem(label:lib.t('Table actions','Действия с таблицей'),
+                    onPressed:() {
+                      final point=state.contextMenuAnchors.primaryAnchor;
+                      state.hideToolbar();
+                      unawaited(_openTableActions(point,r,c));
+                    }),
+                  ...documentSelectionItems(context,state.contextMenuButtonItems)
                     .map((item) => item.type == ContextMenuButtonType.paste
                       ? ContextMenuButtonItem(type:item.type,label:item.label,
                           onPressed:() {
                             state.hideToolbar();
                             unawaited(_pasteClipboardAt(r,c));
                           })
-                      : item).toList(),
+                      : item),
+                ],
               ),
           controller: ctrl,
           focusNode: _focusFor(r, c),
@@ -1067,8 +955,8 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
             (rawCells[r] as List)[c] = v;
             widget.onChanged();
           },
-        ),
+        )),
       ),
-    );
+    ));
   }
 }

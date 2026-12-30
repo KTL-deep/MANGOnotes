@@ -16,22 +16,37 @@ abstract final class NotePdfExport {
   static Future<Uint8List> toPdfBytes(Note note) async {
     final fonts = <pw.Font>[
       for (final name in ['Regular', 'Bold', 'Italic', 'BoldItalic'])
-        pw.Font.ttf(await rootBundle.load('$_fontDir/NotoSans-$name.ttf')),
+        pw.Font.ttf(await rootBundle.load('$_fontDir/Inter-$name.ttf')),
     ];
+    final fallback = pw.Font.ttf(
+      await rootBundle.load('$_fontDir/NotoSans-Regular.ttf'),
+    );
     final doc = pw.Document(title: note.title, creator: 'MANGOnotes');
     final content = <pw.Widget>[
       if (note.title.trim().isNotEmpty)
         pw.Text(
           note.title.trim(),
-          style: pw.TextStyle(font: fonts[1], fontSize: 22),
+          style: pw.TextStyle(font: fonts[1], fontSize: 24),
         ),
     ];
+    final completedDepth = <int>[];
     for (var index = 0; index < note.blocks.length; index++) {
       final block = note.blocks[index];
-      content.add(pw.SizedBox(height: 7));
+      final depth = ((block['indent'] as num?)?.toInt() ?? 0).clamp(0, 16);
+      while (completedDepth.isNotEmpty && completedDepth.last >= depth) {
+        completedDepth.removeLast();
+      }
+      final done = block['type'] == 'check' && block['done'] == true;
+      final inheritedDone = completedDepth.isNotEmpty || done;
+      if (done) completedDepth.add(depth);
+      content.add(
+        pw.SizedBox(
+          height: block['list'] != null || block['type'] == 'check' ? 2 : 5,
+        ),
+      );
       switch (block['type']) {
         case 'divider':
-          content.add(pw.Divider(color: PdfColors.grey400));
+          content.add(pw.Divider(color: PdfColors.grey400, thickness: .7));
         case 'table':
           final rows = (block['cells'] as List? ?? const [])
               .whereType<List>()
@@ -48,6 +63,7 @@ abstract final class NotePdfExport {
                 for (var ri = 0; ri < rows.length; ri++)
                   pw.TableRow(
                     repeat: ri == 0 && rows.length > 1,
+                    verticalAlignment: pw.TableCellVerticalAlignment.full,
                     decoration: ri == 0
                         ? const pw.BoxDecoration(color: PdfColors.grey200)
                         : null,
@@ -55,13 +71,50 @@ abstract final class NotePdfExport {
                       for (var ci = 0; ci < cols; ci++)
                         pw.Padding(
                           padding: const pw.EdgeInsets.all(4),
-                          child: pw.Text(
-                            ci < rows[ri].length ? rows[ri][ci].toString() : '',
+                          child: pw.Align(
+                            alignment: pw.Alignment(
+                              switch (TableUtils.cellStyle(block,ri,ci)['align']) {
+                                'center' => 0, 'right' => 1, _ => -1,
+                              },
+                              switch (TableUtils.cellStyle(block,ri,ci)['verticalAlign']) {
+                                'middle' => 0, 'bottom' => -1, _ => 1,
+                              },
+                            ),
+                            child: pw.Text(
+                            ci < rows[ri].length
+                                ? (rows[ri][ci] ?? '').toString()
+                                : '',
+                            textAlign: switch (TableUtils.cellStyle(
+                              block,
+                              ri,
+                              ci,
+                            )['align']) {
+                              'center' => pw.TextAlign.center,
+                              'right' => pw.TextAlign.right,
+                              _ => pw.TextAlign.left,
+                            },
                             style: pw.TextStyle(
-                              font: fonts[ri == 0 ? 1 : 0],
+                              font:
+                                  fonts[(ri == 0 ||
+                                              TableUtils.cellStyle(
+                                                    block,
+                                                    ri,
+                                                    ci,
+                                                  )['bold'] ==
+                                                  true
+                                          ? 1
+                                          : 0) +
+                                      (TableUtils.cellStyle(
+                                                block,
+                                                ri,
+                                                ci,
+                                              )['italic'] ==
+                                              true
+                                          ? 2
+                                          : 0)],
                               fontSize: cols > 6 ? 8 : 10,
                             ),
-                          ),
+                          )),
                         ),
                     ],
                   ),
@@ -194,17 +247,14 @@ abstract final class NotePdfExport {
           );
         default:
           final isCheck = block['type'] == 'check';
-          final done = isCheck && block['done'] == true;
-          final level = ((block['indent'] as num?)?.toInt() ?? 0).clamp(0, 16);
+          final level = depth;
           final quote = block['quote'] == true;
-          final prefix = isCheck
-              ? (done ? '[x] ' : '[ ] ')
-              : switch (block['list']) {
-                  'number' => '${ListUtils.numberFor(note.blocks, index)}. ',
-                  'dash' => '— ',
-                  'bullet' => '• ',
-                  _ => '',
-                };
+          final prefix = switch (block['list']) {
+            'number' => '${ListUtils.numberFor(note.blocks, index)}. ',
+            'dash' => '- ',
+            'bullet' => '${ListUtils.bulletGlyph(level)} ',
+            _ => '',
+          };
           final align = switch (block['align']) {
             'center' => pw.TextAlign.center,
             'right' => pw.TextAlign.right,
@@ -218,10 +268,25 @@ abstract final class NotePdfExport {
               textAlign: align,
               text: pw.TextSpan(
                 children: [
-                  if (level > 0) pw.TextSpan(text: '\u00a0' * (level * 3)),
-                  if (quote) const pw.TextSpan(text: '│ '),
-                  if (prefix.isNotEmpty) pw.TextSpan(text: prefix),
-                  ..._inline(block, fonts, done: done, quote: quote),
+                  if (level > 0)
+                    pw.WidgetSpan(
+                      child: pw.SizedBox(width: level.clamp(0, 8) * 14.0),
+                    ),
+                  if (quote)
+                    pw.WidgetSpan(
+                      child: pw.Container(
+                        width: 3,
+                        height: 13,
+                        margin: const pw.EdgeInsets.only(right: 8),
+                        decoration: pw.BoxDecoration(
+                          color: _accent,
+                          borderRadius: pw.BorderRadius.circular(1.5),
+                        ),
+                      ),
+                    ),
+                  if (isCheck) pw.WidgetSpan(child: _checkbox(done)),
+                  if (prefix.isNotEmpty && !isCheck) pw.TextSpan(text: prefix),
+                  ..._inline(block, fonts, done: inheritedDone, quote: quote),
                 ],
               ),
             ),
@@ -251,12 +316,42 @@ abstract final class NotePdfExport {
           bold: fonts[1],
           italic: fonts[2],
           boldItalic: fonts[3],
+          fontFallback: [fallback],
         ),
         build: (_) => content.isEmpty ? [pw.SizedBox()] : content,
       ),
     );
     return doc.save();
   }
+
+  static const _accent = PdfColor.fromInt(0xff7d6036);
+
+  static pw.Widget _checkbox(bool checked) => pw.Padding(
+    padding: const pw.EdgeInsets.only(right: 6),
+    child: pw.CustomPaint(
+      size: const PdfPoint(12, 12),
+      painter: (canvas, size) {
+        canvas
+          ..setLineWidth(.9)
+          ..setStrokeColor(checked ? _accent : PdfColors.grey700)
+          ..drawRRect(.5, .5, 11, 11, 2.7, 2.7);
+        if (checked) {
+          canvas
+            ..setFillColor(_accent)
+            ..fillPath()
+            ..setStrokeColor(PdfColors.white)
+            ..setLineCap(PdfLineCap.round)
+            ..setLineWidth(1.3)
+            ..moveTo(3, 6)
+            ..lineTo(5.1, 3.8)
+            ..lineTo(9, 8.5)
+            ..strokePath();
+        } else {
+          canvas.strokePath();
+        }
+      },
+    ),
+  );
 
   static String? _safeUri(String raw) {
     final value = raw.trim();
@@ -334,6 +429,13 @@ abstract final class NotePdfExport {
           : styles.contains('subheading')
           ? 13.5
           : 11.0;
+      final customSize = styles
+          .where((s) => s.startsWith('size:'))
+          .map((s) => double.tryParse(s.substring(5)))
+          .whereType<double>()
+          .where((s) => s.isFinite && s > 0)
+          .map((s) => (s * .65).clamp(7.0, 48.0))
+          .firstOrNull;
       final bold = size > 11 || styles.contains('bold');
       final italic = quote || styles.contains('italic');
       PdfColor? color, highlight;
@@ -347,8 +449,15 @@ abstract final class NotePdfExport {
         text: text.substring(a, b),
         annotation: link == null ? null : pw.AnnotationUrl(link),
         style: pw.TextStyle(
-          font: fonts[(bold ? 1 : 0) + (italic ? 2 : 0)],
-          fontSize: size,
+          font: styles.contains('mono') || styles.contains('font:Consolas')
+              ? (bold
+                    ? (italic
+                          ? pw.Font.courierBoldOblique()
+                          : pw.Font.courierBold())
+                    : (italic ? pw.Font.courierOblique() : pw.Font.courier()))
+              : fonts[(bold ? 1 : 0) + (italic ? 2 : 0)],
+          fontSize: customSize ?? size,
+          lineSpacing: 1.7,
           color: link != null
               ? PdfColors.blue800
               : color ?? (done ? PdfColors.grey700 : PdfColors.grey900),

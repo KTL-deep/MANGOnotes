@@ -43,10 +43,12 @@ class Host {
   NativeAutomaticUpdateBackend backend(
     fixture.Fixture f, {
     UpdateDownloadService? service,
+    String? Function()? nonce,
   }) => NativeAutomaticUpdateBackend(
     currentVersion: '1.12.7',
     databaseSchema: () => schema,
     readOptIn: () async => consent,
+    manualConsentNonce: nonce,
     isForeground: () => foreground,
     beginAndroidHandoff: () async {
       handoffs++;
@@ -261,11 +263,12 @@ void main() {
       final dir = await fixture.cache();
       final f = fixture.Fixture();
       final h = Host(dir.path, windows: true);
-      final b = h.backend(f);
+      final b = h.backend(f, nonce: () => List.filled(64, 'a').join());
       expect(await b.detectCapability(), AutomaticUpdateKind.windowsPortable);
       expect(await prepare(b), true);
       expect(f.verifications, 2);
       final args = h.arguments['stageWindowsUpdate']!;
+      expect(args['manualConsentNonce'], List.filled(64, 'a').join());
       expect(args['platform'], 'windows-portable');
       expect(args['packageManifestSha256'], isNotNull);
       expect(await File(args['stagedPath']).exists(), true);

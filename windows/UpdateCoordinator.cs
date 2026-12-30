@@ -8,7 +8,7 @@ namespace Folio;
 
 internal sealed record UpdateArm(string Nonce, string PlanSha256, long ExpiresTicks);
 internal sealed record PortableUpdatePlan(string Root, string Profile, string Asset, string ManifestBase64,
-    string SignatureBase64, string KeyId, string CurrentTag, int ParentPid, long ParentStartedTicks);
+    string SignatureBase64, string KeyId, string CurrentTag, int ParentPid, long ParentStartedTicks, string? ManualConsentNonce);
 
 /// The Flutter caller may request validation/staging, but never chooses an
 /// install root or verification key. Application is armed only by successful
@@ -22,7 +22,8 @@ internal sealed class UpdateCoordinator
     readonly bool portable, disabled;
     readonly SetupLayout? setup;
     readonly object gate = new();
-    string? pendingStage;
+    string? pendingStage, pendingConsentNonce;
+    Version? pendingVersion;
     bool staging;
     int generation;
 
@@ -103,7 +104,14 @@ internal sealed class UpdateCoordinator
     }
     public async Task<object> StageAsync(JsonElement args)
     {
-        if (disabled || (!portable && setup==null) || !UpdateConsent.Enabled(profile)) return new { ready = false, reason = "manualRequired" };
+        if (disabled || (!portable && setup==null)) return new { ready = false, reason = "manualRequired" };
+        Version authorizedVersion;
+        string consentNonce;
+        try {
+            authorizedVersion = UpdateTrust.ParseVersion(Required(args, "versionName"));
+            consentNonce = Required(args, "manualConsentNonce");
+            if (!UpdateConsent.Authorized(profile, authorizedVersion, consentNonce)) return new { ready = false, reason = "manualRequired" };
+        } catch { return new { ready = false, reason = "manualRequired" }; }
         int token;
         lock (gate)
         {
@@ -118,8 +126,8 @@ internal sealed class UpdateCoordinator
             string stage = await Task.Run(() => Prepare(request));
             lock (gate)
             {
-                if (token != generation || !UpdateConsent.Enabled(profile)) return new { ready = false, reason = "cancelled" };
-                pendingStage = stage;
+                if (token != generation || !UpdateConsent.Authorized(profile, authorizedVersion, consentNonce)) return new { ready = false, reason = "cancelled" };
+                pendingStage = stage; pendingVersion = authorizedVersion; pendingConsentNonce = consentNonce;
             }
             return new { ready = true, reason = "" };
         }
@@ -128,7 +136,7 @@ internal sealed class UpdateCoordinator
     }
     public bool Cancel()
     {
-        lock (gate) { ++generation; pendingStage = null; return true; }
+        lock (gate) { ++generation; pendingStage = null; pendingVersion = null; pendingConsentNonce = null; return true; }
     }
     string Prepare(JsonElement args)
     {
@@ -146,7 +154,7 @@ internal sealed class UpdateCoordinator
         var current = PortableUpdate.Current(trust, root);
         var next = PortableUpdate.ReadArchive(trust, release, asset);
         PortableUpdate.Compatible(current, next, release);
-        if (!UpdateConsent.Enabled(profile, current.Inventory.DatabaseSchema)) throw new InvalidDataException("Opt-in/schema mismatch");
+        if (!UpdateConsent.Authorized(profile, release.Version, Required(args, "manualConsentNonce"), current.Inventory.DatabaseSchema)) throw new InvalidDataException("Manual authorization/schema mismatch");
         PortableUpdate.VerifyPreflight(root, current, next);
         long needed = checked(current.AllFiles.Values.Sum(f => f.Size) + next.AllFiles.Values.Sum(f => f.Size) + current.AllFiles.Values.Where(f => f.Path.StartsWith("runtime/", StringComparison.Ordinal)).Sum(f=>f.Size) + 128L*1024*1024);
         if (new DriveInfo(Path.GetPathRoot(stage)!).AvailableFreeSpace < needed || new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < next.AllFiles.Values.Max(f=>f.Size) + 64L*1024*1024)
@@ -160,7 +168,7 @@ internal sealed class UpdateCoordinator
         PortableUpdate.CopyInventorySubset(root, helper, current, path => path.StartsWith("runtime/", StringComparison.Ordinal) ||
             (!path.Contains('/') && (path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || path is "MANGOnotes.deps.json" or "MANGOnotes.runtimeconfig.json")));
         using var self = Process.GetCurrentProcess();
-        var plan = new PortableUpdatePlan(root, profile, asset, manifest64, signature64, keyId, current.Inventory.Tag, self.Id, self.StartTime.ToUniversalTime().Ticks);
+        var plan = new PortableUpdatePlan(root, profile, asset, manifest64, signature64, keyId, current.Inventory.Tag, self.Id, self.StartTime.ToUniversalTime().Ticks, Required(args, "manualConsentNonce"));
         WriteDurable(Path.Combine(stage, PlanFile), JsonSerializer.SerializeToUtf8Bytes(plan));
         WriteDurable(Path.Combine(stage, "RECOVERY.txt"), Encoding.UTF8.GetBytes("If an interrupted update leaves MANGOnotes-update.pending in the portable folder, close all Mango windows. Run the recovery command below from this private cache. It restores only previously signed managed application files; portable-data is never modified. Never remove this stage while the pending marker exists. After a successful verified update and normal launch of the updated application, with no pending marker, this completed stage may be removed manually.\r\n\r\n\"" + Path.Combine(helper, "runtime", "dotnet.exe") + "\" \"" + Path.Combine(helper, "MANGOnotes.dll") + "\" --recover-update-plan \"" + stage + "\"\r\n"));
         return stage;
@@ -171,19 +179,22 @@ internal sealed class UpdateCoordinator
     /// while the app is running and no process is terminated by this code.
     public bool LaunchAfterFlushedExit()
     {
-        string? stage;
-        lock (gate) { stage = pendingStage; pendingStage = null; ++generation; }
-        if (stage == null || disabled || !UpdateConsent.Enabled(profile)) return false;
+        string? stage, consentNonce;
+        Version? authorizedVersion;
+        lock (gate) { stage = pendingStage; consentNonce = pendingConsentNonce; authorizedVersion = pendingVersion; pendingStage = null; pendingConsentNonce = null; pendingVersion = null; ++generation; }
+        if (stage == null || disabled || authorizedVersion == null || !UpdateConsent.Authorized(profile, authorizedVersion, consentNonce)) return false;
         try
         {
             UpdatePaths.NoReparse(stage);
             string helper = Path.Combine(stage, "helper");
             using var trust = UpdateTrust.Embedded() ?? throw new CryptographicException("Publisher unavailable");
-            if(setup!=null){if(!SetupUpdate.VerifyBeforeLaunch(setup,profile,stage,trust))return false;}
+            if(setup!=null){if(!SetupUpdate.VerifyBeforeLaunch(setup,profile,stage,trust,authorizedVersion,consentNonce))return false;}
             else
             {
                 var current = PortableUpdate.Current(trust, root);
-                if (!UpdateConsent.Enabled(profile, current.Inventory.DatabaseSchema)) return false;
+                var plan = JsonSerializer.Deserialize<PortableUpdatePlan>(PortableUpdate.ReadSmallFile(Path.Combine(stage, PlanFile),128*1024)) ?? throw new InvalidDataException("Missing update plan");
+                var release = trust.ParseRelease(UpdateTrust.ManifestBytes(plan.ManifestBase64), UpdateTrust.SignatureBytes(plan.SignatureBase64), plan.KeyId, "windows-portable");
+                if (!SamePath(plan.Root,root) || !SamePath(plan.Profile,profile) || !SamePath(plan.Asset,Path.Combine(stage,UpdateTrust.PortableAsset)) || plan.CurrentTag != current.Inventory.Tag || release.Version != authorizedVersion || plan.ManualConsentNonce != consentNonce || !UpdateConsent.Authorized(profile, release.Version, plan.ManualConsentNonce, current.Inventory.DatabaseSchema)) return false;
                 foreach (var file in current.AllFiles.Values.Where(f => f.Path.StartsWith("runtime/", StringComparison.Ordinal) || (!f.Path.Contains('/') && (f.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || f.Path is "MANGOnotes.deps.json" or "MANGOnotes.runtimeconfig.json"))))
                     PortableUpdate.VerifyFile(Path.Combine(helper, file.Path.Replace('/', Path.DirectorySeparatorChar)), file);
             }
@@ -283,13 +294,13 @@ internal sealed class UpdateCoordinator
             }
             else
             {
-                if (!UpdateConsent.Enabled(plan.Profile)) throw new InvalidDataException("Automatic update not enabled");
+                if (!UpdateConsent.Authorized(plan.Profile, release.Version, plan.ManualConsentNonce)) throw new InvalidDataException("Manual update not authorized");
                 var old = PortableUpdate.Current(trust, plan.Root);
                 if (old.Inventory.Tag != plan.CurrentTag) throw new InvalidDataException("Current version changed");
                 string incoming = Path.Combine(stage, "incoming-" + Guid.NewGuid().ToString("N"));
                 var next = PortableUpdate.ReadArchive(trust, release, plan.Asset, incoming);
                 PortableUpdate.Compatible(old, next, release);
-                if (!UpdateConsent.Enabled(plan.Profile, old.Inventory.DatabaseSchema)) throw new InvalidDataException("Automatic update not enabled or schema mismatch");
+                if (!UpdateConsent.Authorized(plan.Profile, release.Version, plan.ManualConsentNonce, old.Inventory.DatabaseSchema)) throw new InvalidDataException("Manual update not authorized or schema mismatch");
                 PortableUpdate.Apply(plan.Root, stage, incoming, old, next, ensureIdle: ensureIdle);
                 WriteStatus(stage, "installed");
             }

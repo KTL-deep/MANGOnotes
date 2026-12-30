@@ -41,9 +41,50 @@ class StableReleaseVersion implements Comparable<StableReleaseVersion> {
 }
 
 class OfficialRelease {
-  const OfficialRelease._(this.version, this.url);
+  const OfficialRelease._(this.version, this.url, this.notes);
   final StableReleaseVersion version;
   final Uri url;
+  final List<String> notes;
+
+  static List<String> _plainNotes(Object? raw) {
+    if (raw is! String || raw.length > 64 * 1024) return const [];
+    final lines = <String>[];
+    var fenced = false;
+    for (final source in raw.split(RegExp(r'\r?\n'))) {
+      if (source.trimLeft().startsWith('```') ||
+          source.trimLeft().startsWith('~~~')) {
+        fenced = !fenced;
+        continue;
+      }
+      if (fenced) continue;
+      var line = source
+          .replaceAll(
+            RegExp(r'[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]'),
+            ' ',
+          )
+          .replaceAll(RegExp(r'<[^>]*>'), '')
+          .replaceAllMapped(
+            RegExp(r'!?\[([^\]]*)\]\([^)]*\)'),
+            (m) => m[1] ?? '',
+          )
+          .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)'), '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (line.isEmpty || RegExp(r'^[-*_=` ]+$').hasMatch(line)) continue;
+      if (line.length > 180) {
+        final short = StringBuffer();
+        for (final rune in line.runes) {
+          if (short.length + (rune > 0xffff ? 2 : 1) > 175) break;
+          short.writeCharCode(rune);
+        }
+        line = '$short\u2026';
+      }
+      lines.add(line);
+      if (lines.length >= 8) break;
+    }
+    return List.unmodifiable(lines);
+  }
 
   static OfficialRelease? parse(Object? json) {
     if (json is! Map<String, dynamic> ||
@@ -62,7 +103,7 @@ class OfficialRelease {
     // its canonical page, insist it agrees with our fixed, validated path.
     if (json.containsKey('html_url') && json['html_url'] != url.toString())
       return null;
-    return OfficialRelease._(version, url);
+    return OfficialRelease._(version, url, _plainNotes(json['body']));
   }
 }
 
@@ -132,6 +173,7 @@ class ReleaseUpdateChecker extends ChangeNotifier {
     DateTime Function()? clock,
     this.timeout = const Duration(seconds: 8),
     this.maxBodyBytes = 64 * 1024,
+    this.everyLaunch = false,
   }) : _transportFactory = transportFactory ?? GitHubReleaseTransport.new,
        _clock = clock ?? DateTime.now;
 
@@ -147,6 +189,8 @@ class ReleaseUpdateChecker extends ChangeNotifier {
   final DateTime Function() _clock;
   final Duration timeout;
   final int maxBodyBytes;
+  final bool everyLaunch;
+  bool _launchAttempted = false;
 
   bool _disposed = false, _started = false;
   bool initialized = false,
@@ -166,8 +210,10 @@ class ReleaseUpdateChecker extends ChangeNotifier {
     if (_disposed || _started) return;
     _started = true;
     try {
-      automatic = (await readSetting(enabledKey)) != 'false';
-      _dismissed = await readSetting(dismissedKey);
+      if (!everyLaunch) {
+        automatic = (await readSetting(enabledKey)) != 'false';
+        _dismissed = await readSetting(dismissedKey);
+      }
     } catch (_) {
       // Do not repeatedly hit the network if local throttle state is unavailable.
       automatic = false;
@@ -179,7 +225,11 @@ class ReleaseUpdateChecker extends ChangeNotifier {
   }
 
   Future<void> setAutomatic(bool value) async {
-    if (_disposed || !initialized || savingPreference || value == automatic)
+    if (everyLaunch ||
+        _disposed ||
+        !initialized ||
+        savingPreference ||
+        value == automatic)
       return;
     final before = automatic;
     savingPreference = true;
@@ -203,6 +253,7 @@ class ReleaseUpdateChecker extends ChangeNotifier {
     _dismissed = release.version.toString();
     notice = null;
     _changed();
+    if (everyLaunch) return;
     try {
       await writeSetting(dismissedKey, _dismissed!);
     } catch (_) {}
@@ -211,6 +262,8 @@ class ReleaseUpdateChecker extends ChangeNotifier {
   Future<void> check({bool manual = false}) async {
     if (_disposed || !initialized || checking || (!manual && !automatic))
       return;
+    if (everyLaunch && !manual && _launchAttempted) return;
+    if (everyLaunch && !manual) _launchAttempted = true;
     checking = true;
     if (manual) manualResult = null;
     _changed();
@@ -223,17 +276,19 @@ class ReleaseUpdateChecker extends ChangeNotifier {
           );
         return;
       }
-      final now = _clock().toUtc().millisecondsSinceEpoch;
-      final last = int.tryParse(await readSetting(lastCheckKey) ?? '');
-      if (_disposed || (!manual && !automatic)) return;
-      if (!manual &&
-          last != null &&
-          now >= last &&
-          now - last < checkInterval.inMilliseconds)
-        return;
-      // Save the attempt first, including failed/rate-limited checks.
-      await writeSetting(lastCheckKey, now.toString());
-      if (_disposed || (!manual && !automatic)) return;
+      if (!everyLaunch) {
+        final now = _clock().toUtc().millisecondsSinceEpoch;
+        final last = int.tryParse(await readSetting(lastCheckKey) ?? '');
+        if (_disposed || (!manual && !automatic)) return;
+        if (!manual &&
+            last != null &&
+            now >= last &&
+            now - last < checkInterval.inMilliseconds)
+          return;
+        // Save the attempt first, including failed/rate-limited checks.
+        await writeSetting(lastCheckKey, now.toString());
+        if (_disposed || (!manual && !automatic)) return;
+      }
       final result = await _fetch(current);
       if (_disposed) return;
       if (manual) {

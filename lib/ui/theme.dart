@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../data/accent_color.dart';
 
@@ -241,13 +240,13 @@ class FolioTheme {
       useMaterial3: true,
       splashFactory: NoSplash.splashFactory,
       colorScheme: cs,
-      fontFamily: Platform.isWindows ? 'Segoe UI' : null,
+      fontFamily: 'MangoInter',
       scaffoldBackgroundColor: cs.surface,
       dividerColor: cs.outlineVariant,
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 420),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-        textStyle: TextStyle(fontSize: 12, color: cs.onInverseSurface),
+        textStyle: TextStyle(fontFamily: 'MangoInter', fontSize: 12, color: cs.onInverseSurface),
         decoration: BoxDecoration(
           color: cs.inverseSurface,
           borderRadius: AppRadii.brXs,

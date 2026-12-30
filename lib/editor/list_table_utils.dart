@@ -211,6 +211,7 @@ class TableUtils {
     bool? toggleBold,
     bool? toggleItalic,
     String? align,
+    String? verticalAlign,
   }) {
     final list = coords.toList();
     if (list.isEmpty) return;
@@ -243,6 +244,11 @@ class TableUtils {
         } else {
           cur['align'] = align;
         }
+      }
+      if (verticalAlign == 'top') {
+        cur.remove('verticalAlign');
+      } else if (verticalAlign == 'middle' || verticalAlign == 'bottom') {
+        cur['verticalAlign'] = verticalAlign;
       }
       if (cur.isEmpty) {
         styles.remove(k);
@@ -528,7 +534,9 @@ class TableUtils {
     if (const {'left','center','right'}.contains(align)) {
       css.write('text-align:$align;');
     }
-    return css.isEmpty ? '' : ' style="$css"';
+    final vertical = style['verticalAlign'];
+    css.write('vertical-align:${const {'top','middle','bottom'}.contains(vertical) ? vertical : 'top'};');
+    return ' style="$css"';
   }
 
   static String exportHtml(

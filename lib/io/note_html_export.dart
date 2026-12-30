@@ -3,6 +3,14 @@ import '../editor/list_table_utils.dart';
 import '../editor/rich_text_utils.dart';
 import '../models.dart';
 
+class _HtmlListNode {
+  _HtmlListNode(this.block, this.index, this.depth);
+  final Map<String, dynamic> block;
+  final int index;
+  final int depth;
+  final List<_HtmlListNode> children = [];
+}
+
 /// Self-contained, readable note export, with a stylesheet-free clipboard mode.
 abstract final class NoteHtmlExport {
   static String toHtml(Note note, {bool fragmentOnly = false}) {
@@ -15,6 +23,31 @@ abstract final class NoteHtmlExport {
     }
     for (int i = 0; i < note.blocks.length; i++) {
       final b = note.blocks[i];
+      if (!fragmentOnly && _listKind(b) != null) {
+        final roots = <_HtmlListNode>[];
+        final stack = <_HtmlListNode>[];
+        var cursor = i;
+        for (; cursor < note.blocks.length; cursor++) {
+          final current = note.blocks[cursor];
+          final depth = ((current['indent'] as num?)?.toInt() ?? 0).clamp(0, 8);
+          final kind = _listKind(current);
+          while (stack.isNotEmpty && stack.last.depth >= depth) {
+            stack.removeLast();
+          }
+          final nestedPlain =
+              kind == null &&
+              stack.isNotEmpty &&
+              current['type'] == 'text' &&
+              current['quote'] != true;
+          if (kind == null && !nestedPlain) break;
+          final item = _HtmlListNode(current, cursor, depth);
+          (stack.isEmpty ? roots : stack.last.children).add(item);
+          stack.add(item);
+        }
+        _writeList(body, roots, note.blocks);
+        i = cursor - 1;
+        continue;
+      }
       switch (b['type']) {
         case 'divider':
           body.writeln('<hr/>');
@@ -45,9 +78,11 @@ abstract final class NoteHtmlExport {
               final tag = r == 0 ? 'th' : 'td';
               final row = cells[r] as List;
               for (int c = 0; c < row.length; c++) {
-                final style = cellStyles[TableUtils.key(r,c)] ?? const <String,dynamic>{};
+                final style =
+                    cellStyles[TableUtils.key(r, c)] ??
+                    const <String, dynamic>{};
                 body.writeln(
-                  '<$tag${TableUtils.htmlCellAttributes(style,(row[c] ?? '').toString())}>${TableUtils.htmlCellText((row[c] ?? '').toString(),style)}</$tag>',
+                  '<$tag${TableUtils.htmlCellAttributes(style, (row[c] ?? '').toString())}>${TableUtils.htmlCellText((row[c] ?? '').toString(), style)}</$tag>',
                 );
               }
               body.writeln('</tr>');
@@ -146,6 +181,68 @@ ${body.toString()}
 </article></main>
 </body>
 </html>''';
+  }
+
+  static String? _listKind(Map<String, dynamic> block) {
+    if (block['type'] == 'check') return 'check';
+    if (block['type'] != 'text' || block['quote'] == true) return null;
+    return switch (block['list']) {
+      'number' => 'number',
+      'dash' => 'dash',
+      'bullet' => 'bullet',
+      _ => null,
+    };
+  }
+
+  /// Serialize native block nesting into actual list structures; a malformed
+  /// indent jump becomes one valid nested level, never an empty filler item.
+  static void _writeList(
+    StringBuffer body,
+    List<_HtmlListNode> nodes,
+    List<Map<String, dynamic>> blocks,
+  ) {
+    String? openKind;
+    void close() {
+      if (openKind != null)
+        body.writeln(openKind == 'number' ? '</ol>' : '</ul>');
+      openKind = null;
+    }
+
+    for (final node in nodes) {
+      final b = node.block;
+      final kind = _listKind(b);
+      final inner = _inlineToHtml((b['text'] as String?) ?? '', _marksOf(b));
+      if (kind == null) {
+        close();
+        body.writeln('<p class="item-text"${_attributes(b)}>$inner</p>');
+        _writeList(body, node.children, blocks);
+        continue;
+      }
+      if (kind != openKind) {
+        close();
+        final tag = kind == 'number' ? 'ol' : 'ul';
+        body.writeln('<$tag class="note-list $kind">');
+        openKind = kind;
+      }
+      final value = kind == 'number'
+          ? ' value="${ListUtils.numberFor(blocks, node.index)}"'
+          : '';
+      body.writeln('<li$value${_attributes(b)}>');
+      if (kind == 'check') {
+        final id = 'mango-task-${node.index}';
+        final checked = b['done'] == true ? ' checked' : '';
+        final raw = ((b['text'] as String?) ?? '').trim();
+        final label = raw.isEmpty ? 'Task / Задача' : raw;
+        body.writeln(
+          '<div class="check-line"><input type="checkbox" id="$id"$checked aria-label="${_escHtml(label)}"/><label for="$id" class="item-text">$inner</label></div>',
+        );
+      } else {
+        body.writeln('<span class="item-text">$inner</span>');
+      }
+      _writeList(body, node.children, blocks);
+      body.writeln('</li>');
+    }
+    close();
   }
 
   static List<Map<String, dynamic>> _marksOf(Map<String, dynamic> b) =>
@@ -273,7 +370,7 @@ h3 { font-size:1.17rem; margin:1.3em 0 .45em; }
 p { margin:.6em 0; white-space:pre-wrap; }
 a { color:var(--accent); text-underline-offset:.2em; }
 blockquote { margin: .9em 0; padding:.65em 1em; background:#f7f4e9; border-inline-start:3px solid #d5a840; border-radius:4px 10px 10px 4px; white-space:pre-wrap; }
-hr { border:0; border-top:1px solid var(--line); margin:1.5em 0; }
+hr { border:0; height:1.2px; background:var(--line); margin:6px 0; inline-size:100%; }
 code { font: .9em ui-monospace,Consolas,monospace; background:#f3f0e8; border-radius:.25em; padding:.1em .25em; }
 mark { color:inherit; background:#ffeb9c; border-radius:.15em; }
 .check,.list-item { display:flex; gap:.6em; align-items:baseline; margin:.25em 0; white-space:pre-wrap; }
@@ -282,6 +379,19 @@ mark { color:inherit; background:#ffeb9c; border-radius:.15em; }
 .check-icon { flex:none; width:1em; height:1em; border:1px solid #ab8126; border-radius:50%; font-size:.96em; line-height:.9; text-align:center; }
 .done .check-icon { background:#ebca68; border-color:#ebca68; color:#43310c; }
 .marker { flex:none; color:var(--sub); min-inline-size:1em; }
+.note-list { margin:.25em 0; padding-inline-start:1.45em; white-space:normal; }
+.note-list > li { margin:.2em 0; }
+.note-list ul,.note-list ol { margin-block:.15em; }
+.note-list.dash { list-style-type:'–  '; }
+.note-list.check { display:block; list-style:none; padding-inline-start:0; white-space:normal; }
+.note-list .note-list.check { padding-inline-start:1.45em; }
+.note-list .item-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+.check-line { display:flex; align-items:baseline; gap:.55em; }
+.check-line input { flex:none; appearance:auto; accent-color:var(--accent); inline-size:1.05em; block-size:1.05em; margin:0; cursor:pointer; }
+.check-line label { flex:1; min-inline-size:0; cursor:pointer; }
+.check-line input:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+li:has(> .check-line > input:checked) .item-text { text-decoration:line-through; color:var(--sub); }
+
 .table-scroll { max-inline-size:100%; overflow-x:auto; margin:1em 0; border:1px solid var(--line); border-radius:12px; }
 table { border-collapse:collapse; min-inline-size:100%; }
 th,td { min-inline-size:8.5em; overflow-wrap:normal; padding:.55em .75em; text-align:start; border-inline-end:1px solid var(--line); border-block-end:1px solid var(--line); }

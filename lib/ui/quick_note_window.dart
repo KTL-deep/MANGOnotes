@@ -39,6 +39,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
   late Note note;
   late bool topMost;
   int _editorRev = 0;
+  final _messages = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
@@ -68,6 +69,14 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
               if (lib.saveFailed) await lib.retrySaving();
               await Native.tryCall('closeReply', {'ready': !lib.saveFailed});
               return lib.saveFailed ? 'failed' : 'ready';
+            case 'quickNoteHideRequested':
+              final token = data['token'];
+              if (token is! String || token.isEmpty) return 'failed';
+              final ready = await _flushForHide();
+              await Native.tryCall('quickNoteHideReply', {
+                'token':token, 'ready':ready,
+              });
+              return ready ? 'ready' : 'failed';
             case 'reload':
               await lib.reloadFromDisk(activeNoteId: note.id);
               final refreshed = lib.notes
@@ -83,6 +92,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
               final forceNew = data['forceNew'] == true;
               final captureClip = data['captureClipboard'] == true;
               final uri = data['uri'] as String?;
+              if (!await _flushForHide()) return 'failed';
               await lib.reloadFromDisk(activeNoteId: note.id);
               if (forceNew) {
                 setState(() {
@@ -255,13 +265,28 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
     if (mounted) setState(() => topMost = actual);
   }
 
+  Future<bool> _flushForHide() async {
+    var ready=false;
+    try {
+      await lib.flush();
+      if (lib.saveFailed) await lib.retrySaving();
+      ready=!lib.saveFailed;
+    } catch (_) { /* Keep the editable draft open. */ }
+    if (!ready && mounted) {
+      _messages.currentState?.showSnackBar(SnackBar(
+        content:Text(lib.t('Could not save the note. It remains open.',
+            'Не удалось сохранить заметку. Она осталась открыта.')),
+      ));
+    }
+    return ready;
+  }
+
   Future<void> _hideQuickNote() async {
-    await lib.flush();
-    await Native.hideQuickNote();
+    if (await _flushForHide()) await Native.hideQuickNote();
   }
 
   Future<void> _openInMainEditor() async {
-    await lib.flush();
+    if (!await _flushForHide()) return;
     await Native.focusMainWindow(noteId: note.id);
     await Native.hideQuickNote();
   }
@@ -275,6 +300,7 @@ class _QuickNoteAppState extends State<QuickNoteApp> {
         : ThemeMode.system;
 
     return MaterialApp(
+      scaffoldMessengerKey: _messages,
       title: lib.t('Quick Note', 'Быстрая заметка'),
       debugShowCheckedModeBanner: false,
       themeMode: mode,

@@ -17,6 +17,7 @@ import 'editor/file_drop_target.dart';
 import 'editor/inline_tag.dart';
 import 'data/image_cache.dart';
 import 'ui/pdf_preview.dart';
+import 'ui/expanded_image_viewer.dart';
 import 'ui/voice_note.dart';
 import 'ui/optional_transcription.dart';
 import 'data/shortcut_config.dart';
@@ -1207,6 +1208,7 @@ class NoteEditorState extends State<NoteEditor> {
   // Explicit whole-item mode supports non-contiguous rows without using
   // EditableText's per-paragraph selection (or toggling task completion).
   Set<String>? _pickedListItems;
+  String? _pickedRangeStart;
   final _itemSelectionFocus = FocusNode(debugLabel: 'list-item-selection');
   bool get _canPickListItems => _canFind && !note.locked;
 
@@ -1218,7 +1220,8 @@ class NoteEditorState extends State<NoteEditor> {
         !_editableVisibleBlocks().contains(block)) return;
     if (controllers.values.any((c) => (c.value.isComposingRangeValid && !c.value.composing.isCollapsed))) return;
     _clearBlockRange();
-    setState(() => _pickedListItems = {block['id'] as String});
+    _pickedRangeStart = block['id'] as String;
+    setState(() => _pickedListItems = {_pickedRangeStart!});
     _itemSelectionFocus.requestFocus();
   }
 
@@ -1228,7 +1231,21 @@ class NoteEditorState extends State<NoteEditor> {
     setState(() {
       final id = block['id'] as String;
       if (!_pickedListItems!.add(id)) _pickedListItems!.remove(id);
+      _pickedRangeStart = id;
     });
+    _itemSelectionFocus.requestFocus();
+  }
+
+  void _extendPickedRange(Map<String, dynamic> end) {
+    if (!_canPickListItems || _pickedListItems == null) return;
+    final rows = note.blocks;
+    final start = rows.indexWhere((b) => b['id'] == _pickedRangeStart);
+    final stop = rows.indexOf(end);
+    if (start < 0 || stop < 0) return;
+    final span = rows.sublist(start < stop ? start : stop, (start > stop ? start : stop) + 1);
+    final visible = _editableVisibleBlocks().toSet();
+    if (span.any((b) => !_isListItem(b) || !visible.contains(b))) return;
+    setState(() => _pickedListItems!.addAll(span.map((b) => b['id'] as String)));
     _itemSelectionFocus.requestFocus();
   }
 
@@ -1910,6 +1927,18 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
+  RegExpMatch? _noteTrigger(MarkController c, String prefix) {
+    final hit=RegExp(r'(?:>>([^>\n]{0,40})|\[\[([^\[\]\n|]{0,80}))$').firstMatch(prefix);
+    if(hit==null || hit.group(2)==null)return hit;
+    if(_hasComposition(c.value) || c.pendingStyles.contains('mono') ||
+        (hit.start>0 && (prefix[hit.start-1]=='!' || prefix[hit.start-1]=='\\')) ||
+        c.marks.any((m)=>(m['a'] as int)<prefix.length && (m['b'] as int)>hit.start &&
+            (m['s']=='mono'||LinkUtils.isLinkStyle(m['s'] as String))))return null;
+    final lineStart=hit.start==0?0:prefix.lastIndexOf('\n',hit.start-1)+1;
+    if('`'.allMatches(prefix.substring(lineStart,hit.start)).length.isOdd)return null;
+    return hit;
+  }
+
   void _updateInlineCompletions(MarkController c) {
     final selection = c.selection;
     final offset = selection.baseOffset;
@@ -1928,11 +1957,11 @@ class NoteEditorState extends State<NoteEditor> {
     final prefix = c.text.substring(0, offset);
 
     // Explicit >> note/section links and # tags remain available.
-    final linkMatch = RegExp(r'>>([^\n]{0,40})$').firstMatch(prefix);
+    final linkMatch = _noteTrigger(c,prefix);
     if (linkMatch != null) {
       final targets = LinkUtils.searchTargets(
         lib.notes,
-        linkMatch.group(1)!,
+        linkMatch.group(1) ?? linkMatch.group(2)!,
         excludeNoteId: note.id,
         limit: 8,
       );
@@ -1998,8 +2027,9 @@ class NoteEditorState extends State<NoteEditor> {
     if (c == null || b == null || !c.selection.isValid) return;
     final offset = c.selection.baseOffset.clamp(0, c.text.length);
     final prefix = c.text.substring(0, offset);
-    final triggerIdx = prefix.lastIndexOf('>>');
-    if (triggerIdx < 0) return;
+    final trigger = _noteTrigger(c,prefix);
+    if (trigger == null) return;
+    final triggerIdx = trigger.start;
     final label = target.displayLabel;
     final markStyle = LinkUtils.encodeNoteLink(
       target.noteId,
@@ -3630,6 +3660,7 @@ class NoteEditorState extends State<NoteEditor> {
   TextStyle _titleTextStyle() {
     final phone = MediaQuery.sizeOf(context).width < 700;
     return TextStyle(
+      fontFamily: 'MangoInter',
       fontSize: phone ? 30 : 40,
       fontWeight: FontWeight.w600,
       // Preserve compact title rhythm with a non-forced strut.
@@ -3649,6 +3680,7 @@ class NoteEditorState extends State<NoteEditor> {
       _ => 17.0,
     };
     return TextStyle(
+      fontFamily: 'MangoInter',
       fontSize: fontSize,
       fontWeight: lvl <= 2 ? FontWeight.w600 : FontWeight.normal,
       fontStyle: isQuote ? FontStyle.italic : null,
@@ -5124,6 +5156,18 @@ class NoteEditorState extends State<NoteEditor> {
       case 'divider':
         break;
     }
+    // The writable paragraph after a divider is the insertion point, not a
+    // spacer. Use the same paragraph split and caret semantics as paste.
+    if (type == 'table') {
+      final anchor = activeBlock;
+      final index = anchor == null ? -1 : note.blocks.indexOf(anchor);
+      if (anchor != null && anchor['type'] == 'text' && index > 0 &&
+          note.blocks[index - 1]['type'] == 'divider') {
+        final current = controller(anchor);
+        if (_hasComposition(current.value)) return;
+        if (_pasteMarkdownBlocks(anchor, current, [block])) return;
+      }
+    }
     final insertIdx = activeId == null
         ? note.blocks.length
         : (note.blocks.indexWhere((b) => b['id'] == activeId) + 1)
@@ -5695,7 +5739,13 @@ class NoteEditorState extends State<NoteEditor> {
   bool _applyVisualInput(Map<String,dynamic> b,MarkController c) {
     if(_hasComposition(c.value)) return false;
     if(handleAutoDividerShortcut(b,c) || handleAutoListShortcut(b,c))return true;
-    final res=VisualInline.tryComplete(c.value,c.marks);
+    final res=VisualInline.tryComplete(c.value,c.marks,noteStyle:(target,alias) {
+      final title=target.toLowerCase();
+      final hits=lib.notes.where((n)=>!n.purged && n.deleted==null && !n.locked &&
+          n.effectiveTitle.toLowerCase()==title).take(2).toList();
+      if(hits.length!=1)return null;
+      return LinkUtils.encodeNoteLink(hits.single.id,autoTitle:!alias);
+    });
     if(res==null)return false;
     c.marks=res.marks;
     c._mergeAdjacentMarks();
@@ -8133,6 +8183,7 @@ class NoteEditorState extends State<NoteEditor> {
                     (double.tryParse(kind.substring(5)) ?? 17) > 17);
           }) ? const StrutStyle(forceStrutHeight: false) : null,
           style: TextStyle(
+            fontFamily: 'MangoInter',
             fontSize: 17,
             height: isListOrCheck
                 ? 1.25
@@ -8183,13 +8234,24 @@ class NoteEditorState extends State<NoteEditor> {
           );
         }
 
-        Widget marker(Widget child) => range?.wholeItem == true
+        Widget marker(Widget child) {
+          if (Theme.of(context).platform == TargetPlatform.android && _canPickListItems &&
+              _pickedListItems == null) {
+            child = GestureDetector(
+              key: ValueKey('pick-marker-${b['id']}'),
+              behavior: HitTestBehavior.opaque,
+              onLongPress: () => _startItemSelection(b),
+              child: ConstrainedBox(constraints: const BoxConstraints(minWidth: 28), child: child),
+            );
+          }
+          return range?.wholeItem == true
             ? ColoredBox(
                 key: ValueKey('selected-item-marker-${b['id']}'),
                 color: highlightColor,
                 child: child,
               )
             : child;
+        }
 
         Widget contentRow = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8332,6 +8394,8 @@ class NoteEditorState extends State<NoteEditor> {
               key: ValueKey('pick-list-item-${b['id']}'),
               behavior: HitTestBehavior.opaque,
               onTap: () => _togglePickedItem(b),
+              onLongPress: Theme.of(context).platform == TargetPlatform.android
+                  ? () => _extendPickedRange(b) : null,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: picked ? highlightColor.withValues(alpha: .13) : null,
@@ -8459,35 +8523,7 @@ class NoteEditorState extends State<NoteEditor> {
           void openFullImage() {
             showDialog(
               context: context,
-              builder: (_) => Dialog(
-                backgroundColor: Colors.transparent,
-                insetPadding: const EdgeInsets.all(24),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    color: cs.surface,
-                    child: Stack(
-                      children: [
-                        InteractiveViewer(
-                          maxScale: 5.0,
-                          child: Image(
-                            image: provider,
-                            gaplessPlayback: true,
-                          ),
-                        ),
-                        Positioned(
-                          right: 8,
-                          top: 8,
-                          child: IconButton.filledTonal(
-                            onPressed: () => Navigator.pop(context),
-                            icon: const Icon(Icons.close),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              builder: (_) => ExpandedImageViewer(image: provider),
             );
           }
 

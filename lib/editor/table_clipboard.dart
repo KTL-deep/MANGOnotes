@@ -142,6 +142,7 @@ typedef _Cell = ({String text, Map<String, dynamic> style});
 _Cell? _htmlCell(dom.Element cell) {
   var bold = false, italic = false;
   String? align;
+  String? verticalAlign;
   final ancestors = <dom.Element>[];
   for (dom.Element? e = cell; e != null; e = e.parent) {
     ancestors.add(e);
@@ -151,6 +152,8 @@ _Cell? _htmlCell(dom.Element cell) {
     (bold, italic) = _style(e, bold, italic);
     final a = _css(e)['text-align'] ?? e.attributes['align']?.toLowerCase();
     if (const {'left', 'center', 'right'}.contains(a)) align = a;
+    final v = _css(e)['vertical-align'] ?? e.attributes['valign']?.toLowerCase();
+    if (const {'top', 'middle', 'bottom'}.contains(v)) verticalAlign = v;
   }
   final buf = StringBuffer();
   var allBold = true, allItalic = true, any = false, boundary = false;
@@ -220,6 +223,8 @@ _Cell? _htmlCell(dom.Element cell) {
       if (any ? allBold : bold) 'bold': true,
       if (any ? allItalic : italic) 'italic': true,
       if (align != null) 'align': align,
+      if (verticalAlign == 'middle' || verticalAlign == 'bottom')
+        'verticalAlign': verticalAlign,
     },
   );
 }

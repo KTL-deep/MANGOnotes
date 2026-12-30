@@ -38,7 +38,6 @@ import 'ui/mobile_new_folder_sheet.dart';
 import 'ui/motion.dart';
 import 'ui/note_window.dart';
 import 'ui/quick_note_window.dart';
-import 'ui/release_update_widgets.dart';
 import 'ui/share_link_sheet.dart';
 import 'ui/smart_folder_dialog.dart';
 import 'ui/split_divider.dart';
@@ -47,6 +46,7 @@ import 'ui/system_folders_motion.dart';
 import 'ui/tag_color_picker.dart';
 import 'ui/tag_pill.dart';
 import 'ui/compact_settings_switch.dart';
+import 'ui/centered_update_notice.dart';
 import 'ui/optional_transcription.dart';
 import 'ui/theme.dart';
 import 'ui/custom_accent_dialog.dart';
@@ -60,7 +60,7 @@ import 'ui/voice_capture.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.8',
+  defaultValue: '1.13.0',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -319,9 +319,11 @@ class Home extends StatefulWidget {
   final VoiceAudioBackend? voiceCaptureBackend;
   final bool enableReleaseChecks;
   final ReleaseUpdateChecker? updateChecker;
+  final Duration releaseStartupDelay;
   final AutomaticUpdateController? automaticUpdateController;
   const Home({super.key, required this.lib, this.voiceCaptureBackend,
-    this.enableReleaseChecks = false, this.updateChecker, this.automaticUpdateController});
+    this.enableReleaseChecks = false, this.updateChecker, this.automaticUpdateController,
+    this.releaseStartupDelay=const Duration(seconds:5)});
   @override
   State<Home> createState() => _HomeState();
 }
@@ -333,6 +335,106 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Library get lib => widget.lib;
   late final ReleaseUpdateChecker? _releaseChecker;
   late final AutomaticUpdateController? _automaticUpdater;
+  final _shownUpdateVersions=<String>{};
+  Timer? _noticeTimer, _releaseStartupTimer;
+  bool _releaseDelayElapsed=false,_releaseDiscoveryStarted=false;
+  void _startReleaseDiscoveryWhenReady() {
+    if(!mounted||!_releaseDelayElapsed||_releaseDiscoveryStarted||!_voiceForeground)return;
+    final lifecycle=WidgetsBinding.instance.lifecycleState;
+    if(lifecycle!=null&&lifecycle!=AppLifecycleState.resumed)return;
+    _releaseDiscoveryStarted=true;
+    final checker=_releaseChecker;if(checker!=null)unawaited(checker.start());
+  }
+  bool _noticeOpen=false;
+  bool _noticeQueued=false;
+  bool get _updateNoticeSafe {
+    if(!mounted || !_voiceForeground || !_updateActivityIdle ||
+        _updateHandoffActive || _focusActive || selected?.locked==true ||
+        lib.saving || lib.saveFailed || lib.syncing || lib.changingSyncProvider ||
+        lib.syncPending || ModalRoute.of(context)?.isCurrent!=true ||
+        MediaQuery.viewInsetsOf(context).bottom>0)return false;
+    final lifecycle=WidgetsBinding.instance.lifecycleState;
+    if(lifecycle!=null && lifecycle!=AppLifecycleState.resumed)return false;
+    final node=FocusManager.instance.primaryFocus;
+    if(node?.context?.widget is EditableText || node?.context?.findAncestorWidgetOfExactType<EditableText>()!=null)return false;
+    return !(editor.currentState?.controllers.values.any((c)=>
+        c.value.isComposingRangeValid&&!c.value.composing.isCollapsed)??false);
+  }
+
+  void _scheduleUpdateNotice() {
+    final release=_releaseChecker?.notice;
+    if(!mounted || release==null||_shownUpdateVersions.contains(release.version.toString())||_noticeOpen||_noticeQueued)return;
+    _noticeQueued=true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _noticeQueued=false;
+      if(!mounted)return;
+      unawaited(_showUpdateNotice());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _showUpdateNotice() async {
+    final release=_releaseChecker?.notice;
+    if(!mounted||release==null||_noticeOpen||_shownUpdateVersions.contains(release.version.toString()))return;
+    if(!_updateNoticeSafe) {
+      _noticeTimer??=Timer(const Duration(seconds:2),() {
+        _noticeTimer=null;
+        _scheduleUpdateNotice();
+      });
+      return;
+    }
+    _noticeTimer?.cancel();
+    _noticeTimer=null;
+    _noticeOpen=true;
+    _shownUpdateVersions.add(release.version.toString());
+    var deferred=false;
+    void defer() {
+      if(deferred)return;
+      deferred=true;
+      final auto=_automaticUpdater;
+      if(auto!=null)unawaited(auto.deferSession(release));
+    }
+    try {
+      final accepted=await showDialog<bool>(context:context,
+        builder:(_)=>CenteredUpdateNotice(release:release,t:lib.t,automatic:_automaticUpdater,onLater:defer,
+        onUpdate:()async {
+          final auto=_automaticUpdater;
+          if(auto!=null && auto.manualOnly && auto.initialized && auto.supported && !auto.revocationUncertain && !auto.enabled && auto.phase!=AutomaticUpdatePhase.failed) {
+            if(!_updateActivityIdle||lib.saving||lib.saveFailed||lib.syncing||selected?.locked==true)return false;
+            await auto.authorizeManual(release);
+            return false;
+          }
+          return true;
+        }));
+      if(mounted) {
+        if(accepted==true) await _applyNoticeUpdate(release);
+        else defer();
+      }
+    } finally {
+      _noticeOpen=false;
+      if(mounted)_scheduleUpdateNotice();
+    }
+  }
+
+  Future<void> _applyNoticeUpdate(OfficialRelease release) async {
+    final auto=_automaticUpdater;
+    if(auto!=null && auto.manualOnly && auto.enabled &&
+        auto.release?.version.compareTo(release.version)==0) {
+      if(auto.androidReady) {
+        await auto.requestAndroidInstall();
+        if(mounted && auto.installResult!=AutomaticInstallResult.launched) {
+          // Explicit failed/permission handoff can be retried from the same
+          // dialog; no automatic installation attempt on resume.
+          _shownUpdateVersions.remove(release.version.toString());
+        }
+        return;
+      }
+      if(auto.phase==AutomaticUpdatePhase.ready && auto.kind!=AutomaticUpdateKind.androidArm64)return;
+      await auto.cancel();
+    }
+    await _openOfficialRelease(release);
+  }
+
   bool _updateHandoffActive = false;
   DialogRoute<void>? _updateHandoffRoute;
   Timer? _updateHandoffPoll;
@@ -429,15 +531,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  void _observeUpdateRelease() {
-    final releases = [_releaseChecker?.notice, _releaseChecker?.manualResult?.release]
-        .whereType<OfficialRelease>();
-    OfficialRelease? newest;
-    for (final release in releases) {
-      if (newest == null || release.version.compareTo(newest.version) > 0) newest = release;
-    }
-    _automaticUpdater?.observeRelease(newest);
-  }
+  void _observeUpdateRelease() => _scheduleUpdateNotice();
   Future<void> _openOfficialRelease(OfficialRelease release) async {
     // This Home checker is enabled only on the supported native hosts.
     // Use the existing bridge directly so simulated Android/Windows widget
@@ -906,28 +1000,34 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _releaseChecker = widget.updateChecker ?? (widget.enableReleaseChecks &&
         lib.dataDirectory.isNotEmpty ? ReleaseUpdateChecker(
           currentVersion: kAppVersion, readSetting: lib.db.getSetting,
-          writeSetting: lib.db.setting,
+          writeSetting: lib.db.setting, everyLaunch:true,
         ) : null);
     _automaticUpdater = widget.automaticUpdateController ??
       (widget.enableReleaseChecks && lib.dataDirectory.isNotEmpty ? AutomaticUpdateController(
         backend: NativeAutomaticUpdateBackend(
           currentVersion: kAppVersion,
           databaseSchema: () => lib.schemaVersion,
-          readOptIn: () async => await lib.db.getSetting(AutomaticUpdateController.enabledKey) == 'true',
+          readOptIn: () async => await _automaticUpdater?.hasManualConsent() ?? false,
+          manualConsentNonce:()=>_automaticUpdater?.manualConsentNonce,
           isForeground: () => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
           beginAndroidHandoff: () => _beginUpdateHandoff(showBarrier: true),
           endAndroidHandoff: _endAndroidUpdateHandoff,
         ),
-        readSetting: lib.db.getSetting, writeSetting: lib.db.setting,
+        readSetting: lib.db.getSetting, writeSetting: lib.db.setting, manualOnly:true,
       ) : null);
+    _releaseChecker?.addListener(_observeUpdateRelease);
     if (_automaticUpdater != null) {
-      _releaseChecker?.addListener(_observeUpdateRelease);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_automaticUpdater.start());
       });
     }
     if (_releaseChecker != null) WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_releaseChecker.start());
+      if(!mounted)return;
+      _releaseStartupTimer=Timer(widget.releaseStartupDelay,() {
+        _releaseStartupTimer=null;
+        _releaseDelayElapsed=true;
+        _startReleaseDiscoveryWhenReady();
+      });
     });
     FocusManager.instance.addLateKeyEventHandler(_focusEscapeFallback);
     _workspaceVoice = VoiceCaptureController(
@@ -1633,6 +1733,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _voiceForeground = true;
+      _startReleaseDiscoveryWhenReady();
       if (_updateHandoffActive) unawaited(_pollUpdateHandoff());
       else _deliverWidgetVoiceOnResume();
     }
@@ -3337,10 +3438,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
-                  if (_releaseChecker != null && !focusActive)
-                    ReleaseUpdateNotice(checker: _releaseChecker,
-                      automatic: _automaticUpdater,
-                      translate: lib.t, openRelease: _openOfficialRelease),
                   if (lib.status.isNotEmpty)
                     MaterialBanner(
                       content: Text(lib.status),
@@ -6923,10 +7020,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       style: const TextStyle(fontSize: 11),
                     ),
                   ],
-                  if (_releaseChecker != null)
-                    ReleaseUpdateSettings(checker: _releaseChecker,
-                      automatic: _automaticUpdater,
-                      translate: lib.t, openRelease: _openOfficialRelease),
                   if (recognitionLegalNotice != null)
                     recognitionLegalNotice!(context, lib.t),
                   const SizedBox(height: PanelSpacing.tight),
@@ -7031,7 +7124,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _updateHandoffPoll?.cancel();
-    if (_automaticUpdater != null) _releaseChecker?.removeListener(_observeUpdateRelease);
+    _noticeTimer?.cancel();
+    _releaseStartupTimer?.cancel();
+    _releaseChecker?.removeListener(_observeUpdateRelease);
     _releaseChecker?.dispose();
     _automaticUpdater?.dispose();
     FocusManager.instance.removeLateKeyEventHandler(_focusEscapeFallback);

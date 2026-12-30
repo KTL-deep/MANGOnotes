@@ -47,6 +47,7 @@ class Fixture {
     String current = '1.12.6',
     Duration timeout = const Duration(seconds: 1),
     int cap = 65536,
+    bool everyLaunch = false,
   }) => ReleaseUpdateChecker(
     currentVersion: current,
     readSetting: (key) async => settings[key],
@@ -56,6 +57,7 @@ class Fixture {
     clock: () => now,
     timeout: timeout,
     maxBodyBytes: cap,
+    everyLaunch: everyLaunch,
     transportFactory: () {
       final t = FakeTransport(response);
       requests.add(t);
@@ -72,6 +74,55 @@ class Fixture {
 }
 
 void main() {
+  test(
+    'Every cold launch ignores old toggles/dismiss/throttle, checks exactly once',
+    () async {
+      final f = Fixture();
+      f.settings[ReleaseUpdateChecker.enabledKey] = 'false';
+      f.settings[ReleaseUpdateChecker.dismissedKey] = '1.13.0';
+      f.settings[ReleaseUpdateChecker.lastCheckKey] = f.now
+          .toUtc()
+          .millisecondsSinceEpoch
+          .toString();
+      var c = f.checker(everyLaunch: true);
+      await c.start();
+      expect(c.notice?.version.toString(), '1.13.0');
+      expect(f.requests, hasLength(1));
+      await c.start();
+      await c.check();
+      expect(f.requests, hasLength(1));
+      await c.dismiss();
+      c.dispose();
+      expect(f.settings[ReleaseUpdateChecker.dismissedKey], '1.13.0');
+      c = f.checker(everyLaunch: true);
+      await c.start();
+      expect(c.notice, isNotNull);
+      expect(f.requests, hasLength(2));
+      c.dispose();
+      f.assertClosed();
+    },
+  );
+
+  test(
+    'release notes remain bounded plain text and cannot replace canonical URL',
+    () {
+      final parsed = OfficialRelease.parse({
+        ...release('v1.13.0'),
+        'body':
+            '# Changes\n- Fixed [note](https://bad.example)\n<script>alert(1)</script>\n' +
+            ('x' * 300) +
+            '\n' +
+            List.filled(20, 'extra').join('\n'),
+      })!;
+      expect(parsed.notes.length, 8);
+      expect(parsed.notes[1], 'Fixed note');
+      expect(parsed.notes.join(' '), isNot(contains('https://bad.example')));
+      expect(parsed.notes.join(' '), isNot(contains('<script>')));
+      expect(parsed.notes.every((l) => l.length <= 180), true);
+      expect(parsed.url.host, 'github.com');
+    },
+  );
+
   test('Strict stable SemVer, numeric ordering, both canonical tag forms', () {
     expect(
       StableReleaseVersion.parse(

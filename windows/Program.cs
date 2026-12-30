@@ -107,6 +107,59 @@ internal sealed class FlutterWindow : Form
     readonly System.Windows.Forms.Timer redraw = new() { Interval = 16 };
     System.Windows.Forms.Timer? qnAnimTimer;
     bool qnAnimating;
+    bool qnTargetHidden;
+    string? qnHideToken;
+    TaskCompletionSource<bool>? qnHideReply;
+    public bool QuickNoteHidePending => qnHideReply != null;
+    public bool QuickNotePresented => !IsDisposed && Visible &&
+        WindowState != FormWindowState.Minimized && !qnTargetHidden;
+
+    public async Task<bool> RequestQuickNoteHideAsync()
+    {
+        if (!isQuickNote || !QuickNotePresented || QuickNoteHidePending ||
+            closingRequested || manager.UpdateExitInProgress || messenger == IntPtr.Zero)
+            return false;
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = Guid.NewGuid().ToString("N");
+        qnHideReply = reply;
+        qnHideToken = token;
+        // Freeze edits while the existing note save queue drains.
+        Enabled = false;
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new { @event = "quickNoteHideRequested", token });
+            if (!Engine.FlutterDesktopMessengerSend(messenger, "folio/native", bytes, (nuint)bytes.Length))
+                return false;
+            await Task.WhenAny(reply.Task, Task.Delay(15000));
+            if (IsDisposed || manager.UpdateExitInProgress || closingRequested ||
+                !reply.Task.IsCompletedSuccessfully || !reply.Task.Result)
+                return false;
+            AnimateQuickNoteHide();
+            return true;
+        }
+        finally
+        {
+            if (qnHideReply == reply)
+            {
+                qnHideReply = null;
+                qnHideToken = null;
+                if (!IsDisposed && !manager.UpdateExitInProgress && !closingRequested &&
+                    !qnTargetHidden)
+                    Enabled = true;
+            }
+        }
+    }
+
+    bool AcceptQuickNoteHideReply(JsonElement args)
+    {
+        if (!isQuickNote || qnHideReply == null ||
+            !args.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.String ||
+            token.GetString() != qnHideToken)
+            return false;
+        var ready = args.TryGetProperty("ready", out var value) && value.ValueKind == JsonValueKind.True;
+        return qnHideReply.TrySetResult(ready);
+    }
+
     int qnRestingTop;
     readonly Icon? windowIcon;
 
@@ -319,6 +372,9 @@ internal sealed class FlutterWindow : Form
     public void AnimateQuickNoteShow()
     {
         if (IsDisposed) return;
+        qnHideReply?.TrySetResult(false);
+        qnTargetHidden = false;
+        if (!manager.UpdateExitInProgress && !closingRequested) Enabled = true;
         StopQuickNoteAnimation();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         if (capture || secondaryQa || !SystemInformation.IsMenuAnimationEnabled)
@@ -368,7 +424,8 @@ internal sealed class FlutterWindow : Form
 
     public void AnimateQuickNoteHide()
     {
-        if (IsDisposed || !Visible) return;
+        if (IsDisposed || !Visible || qnTargetHidden) return;
+        qnTargetHidden = true;
         PersistGeometry(force: true);
         StopQuickNoteAnimation();
         if (capture || secondaryQa || !SystemInformation.IsMenuAnimationEnabled)
@@ -754,6 +811,15 @@ internal sealed class FlutterWindow : Form
                             value = manager.OpenWindowCount;
                             break;
                         }
+                    case "qaToggleQuickNote":
+                        value = arguments.Contains("--qa") && await manager.ToggleQuickNoteWindowAsync();
+                        break;
+                    case "qaMinimizeQuickNote":
+                        value = arguments.Contains("--qa") && manager.MinimizeQuickNoteForQa();
+                        break;
+                    case "quickNoteHideReply":
+                        value = AcceptQuickNoteHideReply(a);
+                        break;
                     case "hideQuickNote":
                         value = manager.HideQuickNoteWindow();
                         break;
@@ -966,7 +1032,7 @@ internal sealed class FlutterWindow : Form
         if (isQuickNote && !arguments.Contains("--secondary-qa"))
         {
             e.Cancel = true;
-            AnimateQuickNoteHide();
+            await RequestQuickNoteHideAsync();
             return;
         }
         if (messenger == IntPtr.Zero || controller == IntPtr.Zero)

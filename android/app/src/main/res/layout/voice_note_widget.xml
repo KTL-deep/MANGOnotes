@@ -9,7 +9,7 @@
       android:layout_width="24dp" android:layout_height="24dp"
       android:src="@drawable/widget_ic_voice"
       android:contentDescription="@null" android:importantForAccessibility="no" />
-  <TextView android:id="@+id/widget_voice_caption"
+  <TextView android:fontFamily="@font/mango_inter" android:id="@+id/widget_voice_caption"
       android:visibility="gone" android:layout_width="match_parent"
       android:layout_height="wrap_content" android:gravity="center"
       android:text="@string/widget_voice_action" android:textSize="11sp"
