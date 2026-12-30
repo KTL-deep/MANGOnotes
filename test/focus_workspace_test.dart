@@ -971,7 +971,8 @@ void main() {
     );
     await _tap(tester, _k('focus-export'));
     await _tap(tester, _k('export-send-copy'));
-    await _tap(tester, _k('export-fmt-clipboard'));
+    expect(_k('export-note-dialog'), findsNothing);
+    expect(_k('export-fmt-clipboard'), findsNothing);
     if (Platform.isWindows) {
       final clipboard = calls.singleWhere(
         (c) => c['method'] == 'writeClipboardRich',
@@ -1132,6 +1133,25 @@ void main() {
     ('phone', const Size(390, 844)),
   ]) {
     testWidgets('Export and Share are separate on $label', (tester) async {
+      final calls = <Map<String, dynamic>>[];
+      final plainCopies = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockDecodedMessageHandler(Native.channel, (data) async {
+        final call = jsonDecode(data!) as Map<String, dynamic>;
+        calls.add(call);
+        return '{"value":true}';
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          plainCopies.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockDecodedMessageHandler(Native.channel, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      int copyCount() => calls.where((c) => c['method'] == 'writeClipboardRich').length + plainCopies.length;
       final lib = await _open(tester, size);
       await lib.preference('showGlobalTags', 'false');
       await tester.pumpAndSettle();
@@ -1164,12 +1184,16 @@ void main() {
       Navigator.of(tester.element(find.text('Дублировать'))).pop();
       await tester.pumpAndSettle();
       await _tap(tester,export);
+      expect(_k('export-fmt-markdown'), findsOneWidget);
+      expect(_k('export-fmt-text'), findsOneWidget);
+      expect(_k('export-fmt-html'), findsOneWidget);
+      expect(_k('export-fmt-pdf'), findsOneWidget);
+      expect(copyCount(), 0);
       await _tap(tester,_k('export-send-copy'));
-      expect(find.text('Отправить копию'), findsOneWidget);
-      expect(_k('export-fmt-clipboard'), findsOneWidget);
-      expect(_k('export-fmt-pdf'), findsNothing);
-      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
-      await tester.pumpAndSettle();
+      expect(_k('export-note-dialog'), findsNothing);
+      expect(_k('export-fmt-clipboard'), findsNothing);
+      expect(find.text('Скопировать текст'), findsNothing);
+      expect(copyCount(), 1);
 
       final note = lib.notes.firstWhere((note) => note.id == 'sample');
       final unsupported = <String, dynamic>{
@@ -1183,10 +1207,10 @@ void main() {
       await _tap(tester, find.text('Редактировать вместе…'));
       expect(find.text('Эту заметку нельзя редактировать вместе'), findsOneWidget);
       await _tap(tester, find.text('Отправить копию'));
-      expect(_k('export-note-dialog'), findsOneWidget);
+      expect(_k('export-note-dialog'), findsNothing);
       expect(jsonEncode(note.content()), before);
-      Navigator.of(tester.element(_k('export-note-dialog'))).pop();
-      await tester.pumpAndSettle();
+      expect(copyCount(), 2);
+      expect(calls.where((c) => c['method'] == 'export'), isEmpty);
     });
   }
 

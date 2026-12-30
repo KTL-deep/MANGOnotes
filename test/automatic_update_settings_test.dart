@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:folio/ui/compact_settings_switch.dart';
 import 'package:folio/data/automatic_update_controller.dart';
 import 'package:folio/data/release_update_checker.dart';
 import 'package:folio/ui/release_update_widgets.dart';
@@ -147,7 +148,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:AutomaticUpdateSection(controller:c,
       translate:(en,_)=>en,openRelease:(_) async{}))));
     await tester.pumpAndSettle();await tester.tap(key('release-auto-install-toggle'));await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(key('release-auto-install-toggle')).value,true);
+    expect(tester.widget<CompactSettingsSwitch>(key('release-auto-install-toggle')).value,true);
     expect(find.textContaining('Could not save the setting or confirm cancellation'),findsOneWidget);
     expect(key('release-auto-retry-disable'),findsOneWidget);expect(c.allowAutomaticInstallOnExit,false);
     await tester.pumpWidget(const SizedBox.shrink());c.dispose();
@@ -178,9 +179,9 @@ void main() {
           automatic:c,translate:(en,_)=>en,openRelease:(_) async{})))));
       await tester.pumpAndSettle();
       final toggle=key('release-auto-install-toggle');
-      expect(tester.widget<SwitchListTile>(toggle).value,false);
-      expect(tester.widget<SwitchListTile>(key('release-update-automatic')).value,true);
-      expect(tester.widget<SwitchListTile>(toggle).onChanged==null,kind==null);
+      expect(tester.widget<CompactSettingsSwitch>(toggle).value,false);
+      expect(tester.widget<CompactSettingsSwitch>(key('release-update-automatic')).value,true);
+      expect(tester.widget<CompactSettingsSwitch>(toggle).onChanged==null,kind==null);
       if(kind!=null){
         await tester.ensureVisible(toggle);await tester.tap(toggle);await tester.pumpAndSettle();
         expect(c.phase,AutomaticUpdatePhase.ready);expect(b.installs,0);
@@ -216,7 +217,7 @@ void main() {
     final toggle=key('release-auto-install-toggle');await tester.ensureVisible(toggle);await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(b.prepares,1);expect(auto.phase,AutomaticUpdatePhase.ready);expect(b.installs,0);
-    expect(tester.widget<SwitchListTile>(key('release-update-automatic')).value,true);
+    expect(tester.widget<CompactSettingsSwitch>(key('release-update-automatic')).value,true);
     expect(find.textContaining('normal safe exit'),findsOneWidget);
     expect(tester.takeException(),isNull);
     Navigator.of(tester.element(key('settings-dialog'))).pop();await tester.pumpAndSettle();

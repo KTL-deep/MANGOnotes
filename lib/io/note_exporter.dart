@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import '../editor/list_table_utils.dart';
+import '../editor/table_clipboard.dart';
 import '../editor/rich_text_utils.dart';
 import '../models.dart';
 import '../platform.dart';
@@ -62,13 +63,32 @@ class NoteExporter {
           final cells = (b['cells'] as List?) ?? const [];
           if (cells.isNotEmpty) {
             final colCount = (cells.first as List).length;
+            final styles = TableUtils.stylesOf(b);
+            String delimiter(int c) {
+              final alignments = {
+                for (int r = 0; r < cells.length; r++)
+                  styles[TableUtils.key(r,c)]?['align'] ?? 'left',
+              };
+              if (alignments.length != 1) return '---';
+              return switch (alignments.single) {
+                'center' => ':---:',
+                'right' => '---:',
+                _ => '---',
+              };
+            }
             for (int r = 0; r < cells.length; r++) {
-              final row = (cells[r] as List)
-                  .map((c) => c.toString().replaceAll('|', '\\|').replaceAll('\n', '<br>'))
-                  .join(' | ');
+              final rawRow = cells[r] as List;
+              final row = [
+                for (int c = 0; c < rawRow.length; c++)
+                  encodeMarkdownTableCell(
+                    (rawRow[c] ?? '').toString(),
+                    bold: styles[TableUtils.key(r,c)]?['bold'] == true,
+                    italic: styles[TableUtils.key(r,c)]?['italic'] == true,
+                  ),
+              ].join(' | ');
               buf.writeln('| $row |');
               if (r == 0) {
-                buf.writeln('| ${List.filled(colCount, '---').join(' | ')} |');
+                buf.writeln('| ${List.generate(colCount,delimiter).join(' | ')} |');
               }
             }
             buf.writeln();
@@ -153,9 +173,7 @@ class NoteExporter {
           buf.writeln('$indent$box ${b['text'] ?? ''}');
         case 'table':
           final cells = (b['cells'] as List?) ?? const [];
-          for (final row in cells) {
-            buf.writeln((row as List).map((c) => c.toString()).join('\t'));
-          }
+          if (cells.isNotEmpty) buf.writeln(TableUtils.exportTsv(TableUtils.cellsOf(b)));
           buf.writeln();
         case 'link':
           final title = (b['title'] as String?)?.trim() ?? '';

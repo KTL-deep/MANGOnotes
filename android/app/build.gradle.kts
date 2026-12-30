@@ -91,8 +91,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = flutter.targetSdkVersion
-        versionCode = 55
-        versionName = "1.12.7"
+        versionCode = 56
+        versionName = "1.12.8"
         resValue("string", "mango_update_key_id", updateKeyId)
         resValue("string", "mango_update_public_spki", updatePublicSpki)
         ndk { abiFilters.addAll(androidAbis) }

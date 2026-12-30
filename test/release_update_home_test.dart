@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:folio/ui/compact_settings_switch.dart';
 import 'package:folio/data/release_update_checker.dart';
 import 'package:folio/library.dart';
 import 'package:folio/main.dart' as app;
@@ -101,9 +102,9 @@ void main() {
         final toggle = key('release-update-automatic');
         await tester.ensureVisible(toggle);
         await tester.pumpAndSettle();
-        expect(tester.widget<SwitchListTile>(toggle).value, true);
+        expect(tester.widget<CompactSettingsSwitch>(toggle).value, true);
         await tap(tester, toggle);
-        expect(tester.widget<SwitchListTile>(toggle).value, false);
+        expect(tester.widget<CompactSettingsSwitch>(toggle).value, false);
         expect(f.settings[ReleaseUpdateChecker.enabledKey], 'false');
         final manual = key('release-update-check');
         await tap(tester, manual);

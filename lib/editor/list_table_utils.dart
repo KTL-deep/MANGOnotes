@@ -1,3 +1,5 @@
+import 'table_clipboard.dart';
+
 typedef PastedListPrefix = ({String kind, int length, int indent, bool done});
 
 /// Pure deterministic utilities for multi-level lists, checklist sorting,
@@ -405,55 +407,80 @@ class TableUtils {
     return true;
   }
 
-  /// Parses TSV data (such as copied from Excel / Google Sheets) into a 2D matrix.
-  static List<List<String>> parseTsv(String raw) {
-    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final lines = normalized.split('\n');
-    while (lines.isNotEmpty && lines.last.isEmpty) {
-      lines.removeLast();
-    }
-    if (lines.isEmpty) return const [];
-    final rows = [for (final l in lines) l.split('\t')];
-    final maxCols = rows
-        .map((r) => r.length)
-        .reduce((a, b) => a > b ? a : b);
-    return [
-      for (final r in rows)
-        [...r, for (int i = r.length; i < maxCols; i++) ''],
-    ];
-  }
+  /// Parse exact rectangular Excel TSV, including quoted multiline cells.
+  static List<List<String>> parseTsv(String raw) =>
+      parseTsvTable(raw, requireGrid: false)?.cells ?? const [];
 
-  /// Pastes a TSV matrix into [block] starting at ([startRow], [startCol]),
-  /// auto-expanding rows and columns as needed.
+  /// Pasting into an existing table accepts a single row/column and does not
+  /// silently discard malformed input. Callers can preserve it as literal text.
   static bool pasteTsv(
     Map<String, dynamic> block,
     String tsv, {
     int startRow = 0,
     int startCol = 0,
   }) {
-    final incoming = parseTsv(tsv);
-    if (incoming.isEmpty) return false;
+    final incoming = parseTsvTable(tsv, requireGrid: false);
+    return incoming != null &&
+        pasteTable(block, incoming, startRow: startRow, startCol: startCol);
+  }
+
+  /// Place verified cells at the selected anchor. Keep existing cell styles
+  /// unless the rich incoming table provides an explicit supported style.
+  static bool pasteTable(
+    Map<String, dynamic> block,
+    ClipboardTable incoming, {
+    int startRow = 0,
+    int startCol = 0,
+  }) {
     final cells = cellsOf(block);
-    final neededRows = startRow + incoming.length;
-    final neededCols = startCol + incoming.first.length;
-    final curCols = cells.isEmpty ? 0 : cells.first.length;
+    final matrix = incoming.cells;
+    if (startRow < 0 || startCol < 0 || cells.isEmpty ||
+        cells.first.isEmpty || matrix.isEmpty || matrix.first.isEmpty ||
+        matrix.any((r) => r.length != matrix.first.length)) return false;
+    final curRows = cells.length;
+    final curCols = cells.first.length;
+    final neededRows = startRow + matrix.length;
+    final neededCols = startCol + matrix.first.length;
+    final targetRows = neededRows > curRows ? neededRows : curRows;
     final targetCols = neededCols > curCols ? neededCols : curCols;
+    // New contents are bounded without reducing a previously large table.
+    if (targetRows > (curRows > maxClipboardTableRows
+            ? curRows : maxClipboardTableRows) ||
+        targetCols > (curCols > maxClipboardTableColumns
+            ? curCols : maxClipboardTableColumns) ||
+        targetRows * targetCols >
+            (curRows * curCols > maxClipboardTableCells
+                ? curRows * curCols : maxClipboardTableCells)) return false;
     for (final r in cells) {
       while (r.length < targetCols) {
         r.add('');
       }
     }
-    while (cells.length < neededRows) {
+    while (cells.length < targetRows) {
       cells.add(List<String>.filled(targetCols, '', growable: true));
     }
-    for (int r = 0; r < incoming.length; r++) {
-      for (int c = 0; c < incoming[r].length; c++) {
-        cells[startRow + r][startCol + c] = incoming[r][c];
+    final styles = stylesOf(block);
+    for (var r = 0; r < matrix.length; r++) {
+      for (var c = 0; c < matrix[r].length; c++) {
+        cells[startRow + r][startCol + c] = matrix[r][c];
+        final incomingStyle = incoming.cellStyles[key(r,c)];
+        if (incomingStyle != null && incomingStyle.isNotEmpty) {
+          styles[key(startRow + r,startCol + c)] = {
+            ...?styles[key(startRow + r,startCol + c)],
+            ...incomingStyle,
+          };
+        }
       }
     }
     writeCells(block, cells);
+    writeStyles(block, styles);
     return true;
   }
+
+  static String encodeTsvCell(String value) =>
+      value.contains(RegExp(r'["\t\r\n]'))
+          ? '"${value.replaceAll('"', '""')}"'
+          : value;
 
   static String exportTsv(
     List<List<String>> cells, {
@@ -474,13 +501,39 @@ class TableUtils {
       for (int r = startR; r <= endR; r++)
         [
           for (int c = startC; c <= endC; c++)
-            cells[r][c].replaceAll('\t', ' ').replaceAll('\n', ' '),
+            encodeTsvCell(cells[r][c]),
         ].join('\t'),
     ].join('\n');
   }
 
+  static String htmlCellText(String value, Map<String, dynamic> style) {
+    var text = value
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .replaceAll('\n', '<br>');
+    if (style['bold'] == true) text = '<b>$text</b>';
+    if (style['italic'] == true) text = '<i>$text</i>';
+    return text;
+  }
+
+  static String htmlCellAttributes(Map<String, dynamic> style, String value) {
+    final align = style['align'];
+    final css = StringBuffer();
+    if (value.contains('\t') || value.contains('  ') || value.trim() != value) {
+      css.write('white-space:pre-wrap;');
+    }
+    if (const {'left','center','right'}.contains(align)) {
+      css.write('text-align:$align;');
+    }
+    return css.isEmpty ? '' : ' style="$css"';
+  }
+
   static String exportHtml(
     List<List<String>> cells, {
+    Map<String, Map<String, dynamic>> cellStyles = const {},
     int? r1,
     int? r2,
     int? c1,
@@ -494,17 +547,13 @@ class TableUtils {
       startC,
       cells.first.length - 1,
     );
-    String esc(String s) => s
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('\n', '<br>');
     final buf = StringBuffer('<table>');
     for (int r = startR; r <= endR; r++) {
       buf.write('<tr>');
       for (int c = startC; c <= endC; c++) {
         final tag = r == 0 ? 'th' : 'td';
-        buf.write('<$tag>${esc(cells[r][c])}</$tag>');
+        final style = cellStyles[key(r,c)] ?? const <String,dynamic>{};
+        buf.write('<$tag${htmlCellAttributes(style,cells[r][c])}>${htmlCellText(cells[r][c],style)}</$tag>');
       }
       buf.write('</tr>');
     }

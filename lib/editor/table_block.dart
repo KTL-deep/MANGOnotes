@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import '../data/search_query.dart';
 import '../ui/search_highlight.dart';
 import '../platform.dart';
 import 'list_table_utils.dart';
+import 'table_clipboard.dart';
 import 'selection_menu.dart';
 
 /// Full-featured interactive table block supporting cell/range/row/column/all
@@ -152,6 +154,12 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     final altPressed = HardwareKeyboard.instance.isAltPressed;
     final shiftPressed = HardwareKeyboard.instance.isShiftPressed;
 
+    if (ctrlPressed && !altPressed && !shiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      if (event is KeyDownEvent) unawaited(_pasteClipboardAt(r,c));
+      return KeyEventResult.handled;
+    }
+
     // Alt + Enter -> newline inside cell
     if (altPressed && !ctrlPressed && event.logicalKey == LogicalKeyboardKey.enter) {
       final ctrl = _ctrlFor(r, c);
@@ -230,6 +238,10 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     }
   }
 
+  // Compact rails are real layout dimensions, not just thinner glyphs.
+  static const double _rowSelectionRailWidth = 14;
+  static const double _columnSelectionRailHeight = 12;
+  static const double _tableWidthResizeZone = 12;
   static const double _defaultColWidth = 165.0;
   static const double _minColWidth = 72.0;
   static const double _maxColWidth = 540.0;
@@ -247,7 +259,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
       }
     } else if (effWidth != null && effWidth.isFinite && colCount > 0) {
       // By default, fit the table cleanly to the available screen/editor width.
-      const handlesReserve = 42.0; // 26px row handle + 12px right resize handle + border
+      const handlesReserve = _rowSelectionRailWidth + _tableWidthResizeZone + 4;
       final targetCol = ((effWidth - handlesReserve) / colCount)
           .clamp(_minColWidth, _maxColWidth);
       return List<double>.filled(colCount, targetCol);
@@ -424,10 +436,12 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
             c1: minCol,
             c2: maxCol,
           );
+    final styles = TableUtils.stylesOf(widget.block);
     final html = entireTable
-        ? TableUtils.exportHtml(matrix)
+        ? TableUtils.exportHtml(matrix,cellStyles: styles)
         : TableUtils.exportHtml(
             matrix,
+            cellStyles: styles,
             r1: minRow,
             r2: maxRow,
             c1: minCol,
@@ -446,18 +460,49 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
     }
   }
 
-  Future<void> pasteFromExcel() async {
+  Future<void> pasteFromExcel() =>
+      _pasteClipboardAt(anchorRow, anchorCol, explicit: true);
+
+  Future<void> _pasteClipboardAt(int r, int c, {bool explicit = false}) async {
+    final block = widget.block;
+    final restore = widget.restoreVersion;
+    final structure = _structureVersion;
+    final controller = _ctrlFor(r,c);
+    final before = controller.value;
+    final origin = (anchorRow, anchorCol, endRow, endCol);
     final clip = await Native.readClipboardRich();
-    if (clip.text.isEmpty) return;
-    setState(() {
-      TableUtils.pasteTsv(
-        widget.block,
-        clip.text,
-        startRow: anchorRow,
-        startCol: anchorCol,
-      );
-      _resetControllers();
-    });
+    if (!mounted || !identical(widget.block,block) ||
+        widget.restoreVersion != restore || _structureVersion != structure ||
+        (anchorRow, anchorCol, endRow, endCol) != origin ||
+        controller.value != before) return;
+    final html = clip.html;
+    final hasHtmlTable = html != null &&
+        RegExp(r'<table\b',caseSensitive:false).hasMatch(html);
+    final incoming = hasHtmlTable
+        ? parseHtmlTable(html, plainText: clip.text)
+        : ((explicit || clip.text.contains('\t'))
+            ? parseTsvTable(clip.text,requireGrid:false)
+            : null);
+    if (incoming != null &&
+        (explicit || hasHtmlTable ||
+            incoming.cells.length * incoming.cells.first.length > 1) &&
+        TableUtils.pasteTable(block,incoming,startRow:r,startCol:c)) {
+      setState(_resetControllers);
+      widget.onChanged();
+      _focusCell(r,c);
+      return;
+    }
+    // A non-table or unsupported fragment remains literal. Do not lose data
+    // because parsing failed, or because a grid would exceed table bounds.
+    final text = clip.text.isNotEmpty ? clip.text : html ?? '';
+    if (text.isEmpty) return;
+    final selection = before.selection;
+    final start = selection.isValid ? selection.start : before.text.length;
+    final end = selection.isValid ? selection.end : start;
+    final next = before.text.replaceRange(start,end,text);
+    controller.value = TextEditingValue(text:next,
+        selection:TextSelection.collapsed(offset:start+text.length));
+    (rawCells[r] as List)[c] = next;
     widget.onChanged();
   }
 
@@ -521,7 +566,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                         '$blockId-${widget.restoreVersion}-$_structureVersion',
                       ),
                       columnWidths: {
-                        0: const FixedColumnWidth(26),
+                        0: const FixedColumnWidth(_rowSelectionRailWidth),
                         for (int c = 0; c < colCount; c++)
                           c + 1: FixedColumnWidth(widths[c]),
                       },
@@ -545,10 +590,10 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                             key: ValueKey('tbl-all-$blockId'),
                             onTap: selectAll,
                             child: SizedBox(
-                              height: 22,
+                              height: _columnSelectionRailHeight,
                               child: Icon(
                                 Icons.select_all,
-                                size: 13,
+                                size: 11,
                                 color: (minRow == 0 &&
                                         maxRow == rowCount - 1 &&
                                         minCol == 0 &&
@@ -561,7 +606,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                         ),
                         for (int c = 0; c < colCount; c++)
                           SizedBox(
-                            height: 22,
+                            height: _columnSelectionRailHeight,
                             child: Stack(
                               children: [
                                 Positioned.fill(
@@ -701,7 +746,7 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
                       onHorizontalDragEnd: (_) => widget.onChanged(),
                       onDoubleTap: resetTableWidths,
                       child: Container(
-                        width: 12,
+                        width: _tableWidthResizeZone,
                         alignment: Alignment.center,
                         child: Container(
                           width: 3,
@@ -977,7 +1022,18 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
         ),
         child: TextFormField(
           key: ValueKey('$blockId-$r-$c'),
-          contextMenuBuilder:documentSelectionToolbar,
+          contextMenuBuilder: (context,state) =>
+              AdaptiveTextSelectionToolbar.buttonItems(
+                anchors:state.contextMenuAnchors,
+                buttonItems:documentSelectionItems(context,state.contextMenuButtonItems)
+                    .map((item) => item.type == ContextMenuButtonType.paste
+                      ? ContextMenuButtonItem(type:item.type,label:item.label,
+                          onPressed:() {
+                            state.hideToolbar();
+                            unawaited(_pasteClipboardAt(r,c));
+                          })
+                      : item).toList(),
+              ),
           controller: ctrl,
           focusNode: _focusFor(r, c),
           maxLines: null,
@@ -995,19 +1051,18 @@ class TableBlockWidgetState extends State<TableBlockWidget> {
             focusedBorder: InputBorder.none,
           ),
           onChanged: (v) {
-            if (v.contains('\t')) {
-              // Automatically parse pasted TSV / Excel matrix!
-              setState(() {
-                TableUtils.pasteTsv(
-                  widget.block,
-                  v,
-                  startRow: r,
-                  startCol: c,
-                );
-                _resetControllers();
-              });
-              widget.onChanged();
-              return;
+            // IMEs can commit plain text directly. Only recognize an unambiguous
+            // grid into an empty cell; literal tabs in existing cells stay intact.
+            if (((rawCells[r] as List)[c] ?? '').toString().isEmpty &&
+                v.contains('\t')) {
+              final incoming = parseTsvTable(v);
+              if (incoming != null &&
+                  TableUtils.pasteTable(widget.block,incoming,startRow:r,startCol:c)) {
+                setState(_resetControllers);
+                widget.onChanged();
+                _focusCell(r,c);
+                return;
+              }
             }
             (rawCells[r] as List)[c] = v;
             widget.onChanged();

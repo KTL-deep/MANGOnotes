@@ -60,7 +60,7 @@ import 'ui/voice_capture.dart';
 final captureKey = GlobalKey();
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.12.7',
+  defaultValue: '1.12.8',
 );
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -5931,9 +5931,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
       return;
     }
-    final dialogTitle = share
-        ? lib.t('Send a copy', 'Отправить копию')
-        : lib.t('Export note', 'Экспорт заметки');
+    final dialogTitle = lib.t('Export note', 'Экспорт заметки');
     Widget buildExportOptions(BuildContext ctx) {
       final cs = Theme.of(ctx).colorScheme;
       Widget option(
@@ -5965,55 +5963,45 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (share)
-            option(
-              NoteExportFormat.clipboard,
-              AppIcons.copy,
-              lib.t('Copy text', 'Скопировать текст'),
-              lib.t(
-                'Paste it into a message or email',
-                'Затем вставьте в сообщение или письмо',
-              ),
-            )
-          else ...[
-            option(
-              NoteExportFormat.markdown,
-              Icons.code_rounded,
-              'Markdown (.md)',
-              lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
-            ),
-            option(
-              NoteExportFormat.text,
-              Icons.notes_rounded,
-              lib.t('Plain text (.txt)', 'Текст (.txt)'),
-              lib.t('Clean universal text format', 'Чистый универсальный текст'),
-            ),
-            option(
-              NoteExportFormat.html,
-              Icons.html_rounded,
-              'HTML (.html)',
-              lib.t('Standalone note with formatting and images', 'Отдельная заметка с оформлением и картинками'),
-            ),
-            option(
-              NoteExportFormat.pdf,
-              Icons.picture_as_pdf_rounded,
-              'PDF (.pdf)',
-              lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
-            ),
-            const Divider(height: 8),
-            option(
-              NoteExportFormat.clipboard,
-              AppIcons.share,
-              lib.t('Send a copy', 'Отправить копию'),
-              lib.t('Copy formatted text','Скопировать текст с оформлением'),
-              actionKey:'export-send-copy',
-            ),
-          ],
+          option(
+            NoteExportFormat.markdown,
+            Icons.code_rounded,
+            'Markdown (.md)',
+            lib.t('Headings, lists, tables, links', 'Заголовки, списки, таблицы, ссылки'),
+          ),
+          option(
+            NoteExportFormat.text,
+            Icons.notes_rounded,
+            lib.t('Plain text (.txt)', 'Текст (.txt)'),
+            lib.t('Clean universal text format', 'Чистый универсальный текст'),
+          ),
+          option(
+            NoteExportFormat.html,
+            Icons.html_rounded,
+            'HTML (.html)',
+            lib.t('Standalone note with formatting and images', 'Отдельная заметка с оформлением и картинками'),
+          ),
+          option(
+            NoteExportFormat.pdf,
+            Icons.picture_as_pdf_rounded,
+            'PDF (.pdf)',
+            lib.t('A4 with selectable text and clickable links', 'A4 с выделяемым текстом и активными ссылками'),
+          ),
+          const Divider(height: 8),
+          option(
+            NoteExportFormat.clipboard,
+            AppIcons.share,
+            lib.t('Send a copy', 'Отправить копию'),
+            lib.t('To clipboard', 'В буфер обмена'),
+            actionKey:'export-send-copy',
+          ),
         ],
       );
     }
 
-    final NoteExportFormat? format = AppMotion.useMobileMotion(context)
+    final NoteExportFormat? format = share
+        ? NoteExportFormat.clipboard
+        : AppMotion.useMobileMotion(context)
         ? await AppMotion.showStackedSheet<NoteExportFormat>(
             context: context,
             maxHeightFactor: 0.78,
@@ -6085,7 +6073,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               title: Row(
                 children: [
-                  Icon(share ? AppIcons.share : AppIcons.export, size: 20),
+                  Icon(AppIcons.export, size: 20),
                   const SizedBox(width: 10),
                   Expanded(child: Text(dialogTitle)),
                 ],
@@ -6101,10 +6089,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
           );
     if (format == null || !mounted || n.locked || n.purged || n.deleted != null) return;
-    if (!share && format == NoteExportFormat.clipboard) {
-      await showExportNoteDialog(n,share:true);
-      return;
-    }
     await guard(() async {
       await lib.flush();
       await lib.ensureNoteAttachmentsLoaded(

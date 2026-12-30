@@ -150,12 +150,19 @@ class _AttachmentsCatalogViewState extends State<AttachmentsCatalogView> {
                     if (image != null)
                       SizedBox(
                         height: 300,
-                        child: InteractiveViewer(
-                          maxScale: 5,
-                          child: Image(
-                            image: image,
-                            errorBuilder: (_, _, _) =>
-                                const Icon(Icons.broken_image_outlined),
+                        // Clip the fixed viewport, not the transformed picture:
+                        // zoom and pan must respect the same rounded image edge
+                        // as the note editor without scaling the corner radius.
+                        child: ClipRRect(
+                          borderRadius: AppRadii.brMd,
+                          clipBehavior: Clip.antiAlias,
+                          child: InteractiveViewer(
+                            maxScale: 5,
+                            child: Image(
+                              image: image,
+                              errorBuilder: (_, _, _) =>
+                                  const Icon(Icons.broken_image_outlined),
+                            ),
                           ),
                         ),
                       ),

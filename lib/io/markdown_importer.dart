@@ -1,4 +1,5 @@
 import '../editor/link_utils.dart';
+import '../editor/table_clipboard.dart';
 import '../models.dart';
 
 /// Result of importing a Markdown document into MANGOnotes' native block model.
@@ -28,9 +29,14 @@ class MarkdownImporter {
   static final RegExp _numberRe = RegExp(r'^([ \t]*)\d+[.)]\s+(.*)$');
   static final RegExp _quoteRe = RegExp(r'^>\s?(.*)$');
   static final RegExp _fenceRe = RegExp(r'^\s*(`{3,}|~{3,})');
-  static final RegExp _tableSepRe = RegExp(
-    r'^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$',
-  );
+  static final RegExp _possibleTableDivider = RegExp(r'^[-:| \t]+$');
+
+  static bool _looksLikeTableStart(List<String> lines, int i) =>
+      i + 1 < lines.length &&
+      lines[i].contains('|') &&
+      lines[i + 1].contains('|') &&
+      lines[i + 1].contains('-') &&
+      _possibleTableDivider.hasMatch(lines[i + 1]);
 
   /// Returns a native fragment only if the clipboard actually contains Markdown.
   /// Unlike file imports, paste never consumes a heading or frontmatter as
@@ -38,8 +44,32 @@ class MarkdownImporter {
   static List<Map<String, dynamic>>? parseClipboard(String raw) {
     final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     if (normalized.trim().isEmpty) return null;
+    final tsv = parseTsvTable(raw);
+    if (tsv != null) return [tsv.toBlock(id: uid())];
     final lines = normalized.split('\n');
-    final hasBlockSyntax = lines.any((line) {
+    // Reject a malformed/oversize table as a whole clipboard fragment rather
+    // than interpreting selected parts as Markdown and losing cell boundaries.
+    // Fenced code is literal and excluded from structural table detection.
+    var validTable = false;
+    String? fence;
+    for (var i = 0; i < lines.length; i++) {
+      final match = _fenceRe.firstMatch(lines[i]);
+      if (match != null) {
+        final marker = match.group(1)![0];
+        if (fence == null) {
+          fence = marker;
+        } else if (fence == marker) {
+          fence = null;
+        }
+        continue;
+      }
+      if (fence != null || !_looksLikeTableStart(lines, i)) continue;
+      final table = parseMarkdownTableAt(lines, i);
+      if (table == null) return null;
+      validTable = true;
+      i += table.consumed - 1;
+    }
+    final hasBlockSyntax = validTable || lines.any((line) {
       final trimmed = line.trim();
       return _headingRe.hasMatch(trimmed) ||
           _checkRe.hasMatch(line) ||
@@ -48,8 +78,7 @@ class MarkdownImporter {
           _numberRe.hasMatch(line) ||
           _hrRe.hasMatch(line) ||
           _fenceRe.hasMatch(line) ||
-          _quoteRe.hasMatch(trimmed) ||
-          _tableSepRe.hasMatch(line);
+          _quoteRe.hasMatch(trimmed);
     });
     if (!hasBlockSyntax && !_inlineTokenRe.hasMatch(normalized)) return null;
     return parse(normalized, asFragment: true).blocks;
@@ -153,32 +182,12 @@ class MarkdownImporter {
         continue;
       }
 
-      // GFM Table: header row + separator row (`| --- | --- |`)
-      if (line.contains('|') &&
-          i + 1 < lines.length &&
-          _tableSepRe.hasMatch(lines[i + 1])) {
-        final rows = <List<String>>[];
-        rows.add(_splitTableRow(line));
-        i += 2; // skip header + separator
-        while (i < lines.length &&
-            lines[i].trim().isNotEmpty &&
-            lines[i].contains('|')) {
-          rows.add(_splitTableRow(lines[i]));
-          i++;
-        }
-        final cols = rows.fold<int>(2, (m, r) => r.length > m ? r.length : m);
-        final normalizedCells = [
-          for (final r in rows)
-            [
-              for (int c = 0; c < cols; c++)
-                c < r.length ? _parseInline(r[c]).text : '',
-            ],
-        ];
-        blocks.add({
-          'id': uid(),
-          'type': 'table',
-          'cells': normalizedCells,
-        });
+      // Standard GFM table with strict rectangular header/separator and
+      // lossless escaping, using the same native clipboard parser.
+      final table = parseMarkdownTableAt(lines, i);
+      if (table != null) {
+        blocks.add(table.table.toBlock(id: uid()));
+        i += table.consumed;
         continue;
       }
 
@@ -319,9 +328,7 @@ class MarkdownImporter {
             _bulletRe.hasMatch(next) ||
             _dashRe.hasMatch(next) ||
             _numberRe.hasMatch(next) ||
-            (next.contains('|') &&
-                i + 1 < lines.length &&
-                _tableSepRe.hasMatch(lines[i + 1]))) {
+            parseMarkdownTableAt(lines, i) != null) {
           break;
         }
         paraLines.add(next);
@@ -367,13 +374,6 @@ class MarkdownImporter {
       return s.substring(1, s.length - 1);
     }
     return s;
-  }
-
-  static List<String> _splitTableRow(String line) {
-    var s = line.trim();
-    if (s.startsWith('|')) s = s.substring(1);
-    if (s.endsWith('|')) s = s.substring(0, s.length - 1);
-    return s.split('|').map((c) => c.trim()).toList();
   }
 
   static final RegExp _inlineTokenRe = RegExp(

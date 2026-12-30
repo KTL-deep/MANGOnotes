@@ -7,7 +7,7 @@ param(
   [switch]$VersionedSetup,
   [string]$CandidateSetupInventory,
   [string]$PreviousVersion = '1.12.6',
-  [string]$CandidateVersion = '1.12.7'
+  [string]$CandidateVersion = '1.12.8'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {

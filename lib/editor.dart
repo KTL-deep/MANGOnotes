@@ -31,6 +31,7 @@ import 'editor/visual_inline.dart';
 import 'editor/rich_text_utils.dart';
 import 'editor/spell_dialog.dart';
 import 'editor/table_block.dart';
+import 'editor/table_clipboard.dart';
 import 'editor/title_capitalization.dart';
 import 'library.dart';
 import 'models.dart';
@@ -2490,6 +2491,21 @@ class NoteEditorState extends State<NoteEditor> {
     active = c;
     activeId = b['id'] as String;
     if (Platform.isWindows) {
+      // Excel and other spreadsheet apps can publish both an HTML/TSV table
+      // and a bitmap. Prefer the actual table before the attachment fallback.
+      // A malformed HTML table also stays textual rather than silently becoming
+      // a picture. Preserve the existing attachment priority for ordinary paste.
+      final clip = await Native.readClipboardRich();
+      if (!stillTarget()) return;
+      final normalized = clip.text.replaceAll(RegExp(r'\r\n?'), '\n');
+      final tableCandidate = _hasTableMarkup(clip.html) ||
+          parseTsvTable(clip.text) != null ||
+          (normalized.length <= 2 * 1024 * 1024 &&
+              parseMarkdownTableAt(normalized.split('\n'), 0) != null);
+      if (tableCandidate) {
+        await pasteWithMode('original', targetBlock: b, clipboard: clip);
+        return;
+      }
       final pastedFile = await pasteClipboardAttachment();
       if (pastedFile || !stillTarget()) return;
     }
@@ -4635,9 +4651,25 @@ class NoteEditorState extends State<NoteEditor> {
     }
   }
 
+  static bool _hasTableMarkup(String? html) =>
+      html != null && RegExp(r'<table\b', caseSensitive: false).hasMatch(html);
+
+  bool _isTableLiteralContext(Map<String, dynamic> block, MarkController c) {
+    final selection = c.selection;
+    final start = selection.isValid ? selection.start : c.text.length;
+    final end = selection.isValid ? selection.end : start;
+    return c.pendingStyles.contains('mono') || block['quote'] == true ||
+        c.marks.any((m) =>
+            (m['s'] == 'mono' || LinkUtils.isLinkStyle(m['s'] as String)) &&
+            (start == end
+                ? (m['a'] as int) <= start && (m['b'] as int) >= start
+                : (m['a'] as int) < end && (m['b'] as int) > start));
+  }
+
   Future<void> pasteWithMode(
     String mode, {
     Map<String, dynamic>? targetBlock,
+    ({String text, String? html})? clipboard,
   }) async {
     if (!_canFind || _rangeAnchor != null) return;
     if (targetBlock == null) _ensureActiveTextBlock();
@@ -4647,7 +4679,7 @@ class NoteEditorState extends State<NoteEditor> {
     final c = controller(b);
     final savedValue = c.value;
     final restoreVersion = _restoreVersion;
-    final clip = await Native.readClipboardRich();
+    final clip = clipboard ?? await Native.readClipboardRich();
     if (!mounted || !identical(note, targetNote) || !_canFind ||
         _rangeAnchor != null || restoreVersion != _restoreVersion ||
         !note.blocks.contains(b) || c.value != savedValue ||
@@ -4658,12 +4690,32 @@ class NoteEditorState extends State<NoteEditor> {
     var text = clip.text;
     var marks = <Map<String, dynamic>>[];
     if (mode == 'original') {
+      final literalTable = _isTableLiteralContext(b, c);
       final stored = RichClipboard.matchStored(text);
-      if (stored != null) {
+      final html = clip.html;
+      final hasHtmlTable = _hasTableMarkup(html);
+      // The DOM parser only accepts an entire, bounded, lossless table.
+      // Prefer its verified cells/styles to a flattened text or bitmap flavor.
+      final htmlTable = !literalTable && hasHtmlTable
+          ? parseHtmlTable(html!, plainText: text.isEmpty ? null : text)
+          : null;
+      final table = htmlTable ??
+          (!literalTable && !hasHtmlTable && stored == null
+              ? parseTsvTable(text)
+              : null);
+      if (table != null &&
+          _pasteMarkdownBlocks(b, c, [table.toBlock(id: uid())])) {
+        return;
+      }
+      if (hasHtmlTable) {
+        // Unsupported/mixed/over-limit HTML retains its original plain flavor.
+        // If no plain flavor exists, keep the exact HTML as inert text rather
+        // than concatenate unrelated cell values and lose boundaries.
+        if (text.isEmpty) text = html!;
+      } else if (stored != null) {
         marks = stored;
       } else {
         final normalizedPlain = text.replaceAll(RegExp(r'\r\n?'), '\n');
-        final html = clip.html;
         // Rich clipboard HTML is inert, bounded formatting metadata. Strip
         // embedded/non-content elements and preserve readable block boundaries
         // for the rare clipboard which carries HTML without a plain flavour.
@@ -4683,7 +4735,13 @@ class NoteEditorState extends State<NoteEditor> {
             : null;
         // The actual plain clipboard may contain genuine Markdown which is
         // lost by a platform's flattened HTML representation. Prefer it.
-        final fragment = MarkdownImporter.parseClipboard(text);
+        final candidateFragment = MarkdownImporter.parseClipboard(text);
+        // An unsupported/mixed HTML table or literal code/link context must
+        // never be reinterpreted as a different table using its flattened text.
+        final fragment = (literalTable || hasHtmlTable) &&
+                candidateFragment?.any((block) => block['type'] == 'table') == true
+            ? null
+            : candidateFragment;
         final single = fragment?.length == 1 ? fragment!.single : null;
         if (single != null && single['type'] != 'divider' &&
             single['type'] != 'table' && parsed != null &&

@@ -37,14 +37,17 @@ abstract final class NoteHtmlExport {
                   ? '<table>'
                   : '<div class="table-scroll" tabindex="0" role="region" aria-label="Table / Таблица"><table>',
             );
+            final cellStyles = TableUtils.stylesOf(b);
             for (int r = 0; r < cells.length; r++) {
               if (r == 0) body.writeln('<thead>');
               if (r == 1) body.writeln('<tbody>');
               body.writeln('<tr>');
               final tag = r == 0 ? 'th' : 'td';
-              for (final cell in cells[r] as List) {
+              final row = cells[r] as List;
+              for (int c = 0; c < row.length; c++) {
+                final style = cellStyles[TableUtils.key(r,c)] ?? const <String,dynamic>{};
                 body.writeln(
-                  '<$tag>${_escHtml(cell.toString()).replaceAll('\n', '<br/>')}</$tag>',
+                  '<$tag${TableUtils.htmlCellAttributes(style,(row[c] ?? '').toString())}>${TableUtils.htmlCellText((row[c] ?? '').toString(),style)}</$tag>',
                 );
               }
               body.writeln('</tr>');
