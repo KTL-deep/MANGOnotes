@@ -3,6 +3,14 @@ $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:MANGO_SYNTHETIC_SETUP_QA -cne '1' -or $env:MANGO_UPDATE_SIGNING_KEY){throw 'Disposable CI-only Setup fixture builder'}
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $commit=(git -C $repo rev-parse HEAD).Trim()
+# The production version is not a fixture identity. Read the one exact stable
+# version line from the candidate and substitute only that line in each
+# detached worktree. Keep both synthetic release identities and codes fixed.
+$versionPattern='(?m)^version:[ \t]*(?<version>(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))\+(?<code>[1-9][0-9]{0,8})[ \t]*(?=\r?$)'
+$baseText=[IO.File]::ReadAllText((Join-Path $repo 'pubspec.yaml'))
+$baseVersions=[regex]::Matches($baseText,$versionPattern)
+if($baseVersions.Count -ne 1 -or [regex]::Matches($baseText,'(?m)^version[ \t]*:').Count -ne 1){throw 'Expected exactly one stable candidate version in pubspec.yaml'}
+$baseVersionLine=$baseVersions[0].Value
 $runner=(Resolve-Path $env:RUNNER_TEMP).Path
 $fixturePath=[IO.Path]::GetFullPath($Fixture)
 if(!($fixturePath.StartsWith($runner.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) -or (Test-Path -LiteralPath $fixturePath)){throw 'Fixture must be a new runner-temp directory'}
@@ -34,8 +42,13 @@ try {
     $dest=New-Item -ItemType Directory -Path (Join-Path $fixturePath $edition.Name)
     Copy-Item -LiteralPath $public -Destination (Join-Path $src 'assets/update/publisher-public.pem') -Force
     $pub=Join-Path $src 'pubspec.yaml';$text=[IO.File]::ReadAllText($pub)
-    if($text -notmatch '(?m)^version: 1\.12\.8\+56\r?$'){throw 'Unexpected fixture base version'}
-    $text=[regex]::Replace($text,'(?m)^version: 1\.12\.8\+56\r?$',("version: "+$edition.Version+'+'+$edition.Code))
+    $versionMatches=[regex]::Matches($text,$versionPattern)
+    if($versionMatches.Count -ne 1 -or [regex]::Matches($text,'(?m)^version[ \t]*:').Count -ne 1 -or $versionMatches[0].Value -cne $baseVersionLine){throw 'Detached fixture source version differs from candidate'}
+    $versionMatch=$versionMatches[0]
+    $replacement='version: '+$edition.Version+'+'+$edition.Code
+    $text=$text.Substring(0,$versionMatch.Index)+$replacement+$text.Substring($versionMatch.Index+$versionMatch.Length)
+    $substituted=[regex]::Matches($text,$versionPattern)
+    if($substituted.Count -ne 1 -or $substituted[0].Value -cne $replacement){throw 'Synthetic fixture version substitution failed'}
     [IO.File]::WriteAllText($pub,$text,[Text.UTF8Encoding]::new($false))
     Push-Location $src
     try {
