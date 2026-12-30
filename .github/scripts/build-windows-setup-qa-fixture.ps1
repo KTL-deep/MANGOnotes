@@ -34,8 +34,8 @@ try {
     $dest=New-Item -ItemType Directory -Path (Join-Path $fixturePath $edition.Name)
     Copy-Item -LiteralPath $public -Destination (Join-Path $src 'assets/update/publisher-public.pem') -Force
     $pub=Join-Path $src 'pubspec.yaml';$text=[IO.File]::ReadAllText($pub)
-    if($text -notmatch '(?m)^version: 1\.12\.7\+55\r?$'){throw 'Unexpected fixture base version'}
-    $text=[regex]::Replace($text,'(?m)^version: 1\.12\.7\+55\r?$',("version: "+$edition.Version+'+'+$edition.Code))
+    if($text -notmatch '(?m)^version: 1\.12\.8\+56\r?$'){throw 'Unexpected fixture base version'}
+    $text=[regex]::Replace($text,'(?m)^version: 1\.12\.8\+56\r?$',("version: "+$edition.Version+'+'+$edition.Code))
     [IO.File]::WriteAllText($pub,$text,[Text.UTF8Encoding]::new($false))
     Push-Location $src
     try {

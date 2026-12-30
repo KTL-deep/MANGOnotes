@@ -301,10 +301,7 @@ class Native {
   }
 
   static Future<({String text, String? html})> readClipboardRich() async {
-    if (!Platform.isWindows && !Platform.isAndroid) {
-      final clip = await Clipboard.getData(Clipboard.kTextPlain);
-      return (text: clip?.text ?? '', html: null);
-    }
+    // Probe the native channel; unsupported hosts safely fall back to plain text.
     final res = await tryCall('readClipboardRich');
     if (res is Map) {
       return (
